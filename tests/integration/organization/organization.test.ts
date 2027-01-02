@@ -16,11 +16,13 @@ import { attachmentBindingState, enableAttachmentV2ForTest, seedAttachmentSet } 
 import { localSeedLevels } from "../../../fixtures/organization/builders/local-seed-levels";
 import {packageGrantStore,readCompanyPackageGrants} from "@erpx/commercial-server/public/package-grants";
 import {getPerson,peopleSummary} from "@erpx/people-payroll-server/public/people-payroll";
-import {peopleReferenceRows} from "@erpx/people-payroll-server/public/people-purchases";
+import {requirePeopleCurrentAuthority} from "@erpx/people-payroll-server/public/people-purchases";
+import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
+import {nativePeoplePayrollReadAll} from "../../../modules/people-payroll/server/src/adapters/native-people-payroll-read";
 import {changeAppointment} from '@erpx/organization-server/public/department-authority';
 import {assertion} from '@erpx/workflow-server/public/command-assertions';
 import {nativeOrgStatement} from '../../../modules/organization/server/src/adapters/native-organization-owner-write';
-import {changeVersionGuardSource} from '../../../modules/organization/server/src/adapters/organization-read-tail-sources-r39';
 import {nativeOrganizationChangeNotice} from '../../../modules/organization/server/src/adapters/native-organization-change-notice';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:db,files:env.H001_FILES}),runtimeEnv:async()=>env}));
@@ -35,7 +37,7 @@ async function cancelNodeChangeOracle(db: CancelDb,actor:WorkContext,id:string,e
   if(!['draft','submitted','rejected'].includes(current.state))throw new ApiError(409,'CHANGE_LOCKED','This organization change can no longer be cancelled.');
   const version=expectedVersion+1,input={expectedVersion},now=Date.now();
   return commitWorkflowCommand(db,actor,key,'organization.node-change.cancel',input,id,version,{id,version,state:'cancelled'},[
-    assertion(db,key,'change-version',changeVersionGuardSource("state IN ('draft','submitted','rejected')"),[id,actor.companyId,expectedVersion]),
+    assertion(db,key,'change-version',`EXISTS(SELECT 1 FROM organization_node_changes WHERE id=? AND company_id=? AND version=? AND state IN ('draft','submitted','rejected'))`,[id,actor.companyId,expectedVersion]),
     await nativeOrgStatement(db,actor.companyId,'change_cancel',[version,now,id,actor.companyId],key,now),
     await nativeOrgStatement(db,actor.companyId,'change_event_insert',[`org-change-event-${key}`,id,actor.companyId,'cancelled',actor.userId,version,JSON.stringify(input),now],key,now),
     await nativeOrganizationChangeNotice(db,actor,id,key,'cancelled'),
@@ -46,6 +48,13 @@ const level=(n:number)=>`org-level-${f.company}-${n}`;
 beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);await applyMigrations(env.CONTROL_DB,env.CONTROL_TEST_MIGRATIONS);enableAttachmentV2ForTest();});
 afterEach(()=>vi.unstubAllEnvs());
 async function purchasePeople(packageId='people',state:'active'|'draining'='active',endsAt:number|null=null){const store=packageGrantStore(db,{authorize:async(_tx,company)=>{if(company!==f.company)throw Error('FICTIONAL_PEOPLE_PROVIDER_SCOPE');return {userId:'isolated-people-core-provider'};},obligations:async()=>{throw Error('No inactive cutover witness');}}),previous=(await readCompanyPackageGrants(db,f.company)).find(row=>row.packageId===packageId);return store.apply({expectedVersion:previous?.version??0,idempotencyKey:key(),grant:{companyId:f.company,packageId,packageVersion:1,state,startsAt:0,endsAt,version:(previous?.version??0)+1,reason:'Reviewed isolated People owner purchase',evidence:'test:people-directory-owner'}});}
+type ReferenceRow={id:string;name:string;engagement_id:string;company_id:string;branch_id:string|null;department_id:string|null;job_title:string};
+async function referenceRows(actor:WorkContext,kind:"worker"|"learner"){
+ const mode=await peoplePackageEnforcementMode();
+ await checkPurchasedCapability(db,mode,{companyId:actor.companyId,capability:kind==="worker"?"people.worker-reference":"people.learner-reference",purpose:"history"});
+ if(mode!=="disabled")await requirePeopleCurrentAuthority(db,actor,`people-reference:${key()}`,"records.read");
+ return (await nativePeoplePayrollReadAll<ReferenceRow>("people_payroll_rd_people_reference_rows",[actor.companyId,actor.branchId,actor.branchId,actor.departmentId,actor.departmentId],db)).results;
+}
 beforeEach(async()=>{
   f=await expenseFixture(false);hr=await f.member("hr","hr_admin");
   await installStaffLevels(db,f.owner,key());
@@ -72,10 +81,10 @@ function draft(extra:Record<string,unknown>={}) {return directoryUpdateSchema.pa
 it('People core requires its full directory purchase and preserves Projects and Learning included reference facts',async()=>{
  await changeAppointment(db,f.owner,{kind:'hr',departmentId:null,positionId:null,personId:`person-${hr.userId}`,expectedVersion:0,reason:'Appoint the actual Company HR owner for private People readers'},key());
  const input=draft(),command=key();vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await expect(saveDirectoryPerson(hr,null,input,command)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await expect(getPerson(hr,`person-${f.claimant.userId}`)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
- await purchasePeople('projects');const workers=await peopleReferenceRows(hr,'worker');expect(workers.some(row=>row.id===`person-${f.claimant.userId}`)).toBe(true);expect(workers.every(row=>!('email'in row)&&!('phone'in row)&&!('base_amount_minor'in row))).toBe(true);await expect(peopleReferenceRows(hr,'learner')).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await purchasePeople('learn');expect((await peopleReferenceRows(hr,'learner')).map(row=>row.id)).toEqual(workers.map(row=>row.id));
+ await purchasePeople('projects');const workers=await referenceRows(hr,'worker');expect(workers.some(row=>row.id===`person-${f.claimant.userId}`)).toBe(true);expect(workers.every(row=>!('email'in row)&&!('phone'in row)&&!('base_amount_minor'in row))).toBe(true);await expect(referenceRows(hr,'learner')).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});await purchasePeople('learn');expect((await referenceRows(hr,'learner')).map(row=>row.id)).toEqual(workers.map(row=>row.id));
  vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','shadow');const observation=vi.spyOn(console,'info').mockImplementation(()=>{});try{expect((await saveDirectoryPerson(hr,null,input,command)).id).toBe(`person-${command}`);expect(observation.mock.calls.some(args=>String(args[0]).includes('commercial.purchase.shadow'))).toBe(true);}finally{observation.mockRestore();}
  vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');await purchasePeople();const original=await saveDirectoryPerson(hr,null,input,command);expect(original.id).toBe(`person-${command}`);await purchasePeople('people','draining');expect(await saveDirectoryPerson(hr,null,input,command)).toEqual(original);await expect(saveDirectoryPerson(hr,original.id,{...input,legalName:'Changed while draining',expectedVersion:1},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});expect((await getPerson(hr,original.id)).person.id).toBe(original.id);expect((await peopleSummary(f.owner)).payrollRuns).toBe(0);
- await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(hr.assignmentId).run();await expect(getPerson(hr,original.id)).rejects.toMatchObject({code:'PEOPLE_ACCESS_CHANGED'});await expect(peopleReferenceRows(hr,'worker')).rejects.toMatchObject({code:'PEOPLE_ACCESS_CHANGED'});
+ await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(hr.assignmentId).run();await expect(getPerson(hr,original.id)).rejects.toMatchObject({code:'PEOPLE_ACCESS_CHANGED'});await expect(referenceRows(hr,'worker')).rejects.toMatchObject({code:'PEOPLE_ACCESS_CHANGED'});
 });
 it.each(['source','authority','expiry'] as const)('People core rolls deferred %s changes back with original record, placement, receipt, audit and outbox',async(change)=>{
  const input=draft(),command=key(),id=`person-${command}`,fn=`people_core_${key().replaceAll('-','')}`;await purchasePeople('people','active',change==='expiry'?Date.now()+1300:null);vi.stubEnv('ERPX_PEOPLE_PACKAGE_ENFORCEMENT','enforced');const original=await db.prepare('SELECT revoked_at,version FROM assignments WHERE id=?').bind(hr.assignmentId).first();

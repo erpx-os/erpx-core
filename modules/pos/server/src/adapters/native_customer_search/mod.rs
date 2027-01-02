@@ -14,9 +14,10 @@ pub mod postgres;
 pub use application::{CustomerFuture, PosCustomerReader, search};
 pub use domain::{
     CustomerActorDecision, CustomerPackageDecision, CustomerRow, CustomerSearchQuery, ROW_KEYS,
-    forbidden, invalid, valid_row, validate,
+    valid_row, validate,
 };
 pub use http::{
-    CustomerSearchTarget, router, router_for_holdings, router_with_reader, router_with_readers,
+    CustomerSearchTarget, router, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_reader_and_actor, router_with_readers, router_with_readers_and_actor,
 };
-pub use postgres::{Bind, CUSTOMER_SEARCH_SQL, PgCustomerSearchReader, render};
+pub use postgres::{CUSTOMER_SEARCH_SQL, PgCustomerSearchReader, render};

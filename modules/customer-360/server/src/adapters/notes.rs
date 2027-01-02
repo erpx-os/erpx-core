@@ -2,7 +2,7 @@
 //! composition; this adapter only executes the closed, scoped projection.
 use crate::domain::notes::{
     CustomerNoteHistoryRow, CustomerNoteOrder, CustomerNoteRow, CustomerNoteSource,
-    CustomerNotesView, customer_unavailable,
+    CustomerNotesView, customer_source_required, customer_unavailable,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
@@ -70,7 +70,24 @@ async fn order_source(
     .fetch_optional(&mut *c)
     .await?;
     let Some(row) = row else {
-        return Err(customer_unavailable().into());
+        let purchase = sqlx::query(
+            "SELECT 1 FROM commerce_orders \
+             WHERE id=$1 AND company_id=$2 AND kind='purchase' \
+               AND ($3::text IS NULL OR branch_id=$3) \
+               AND ($4::text IS NULL OR department_id=$4)",
+        )
+        .bind(order_id)
+        .bind(&actor.company_id)
+        .bind(&actor.branch_id)
+        .bind(&actor.department_id)
+        .fetch_optional(&mut *c)
+        .await?;
+        return Err(if purchase.is_some() {
+            customer_source_required()
+        } else {
+            customer_unavailable()
+        }
+        .into());
     };
     Ok(CustomerNoteOrder {
         id: row.try_get("id")?,

@@ -125,7 +125,7 @@ fn valid_email(value: &str) -> bool {
         return false;
     };
     if local.is_empty()
-        || local.len() > 64
+        || chars_len(local) > 64
         || local.starts_with('.')
         || local.ends_with('.')
         || local.contains("..")
@@ -139,7 +139,7 @@ fn valid_email(value: &str) -> bool {
     labels.len() >= 2
         && labels.iter().all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && chars_len(label) <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -147,7 +147,7 @@ fn valid_email(value: &str) -> bool {
                 && !label.ends_with('-')
         })
         && labels.last().is_some_and(|label| {
-            label.len() >= 2 && label.bytes().all(|byte| byte.is_ascii_alphabetic())
+            chars_len(label) >= 2 && label.bytes().all(|byte| byte.is_ascii_alphabetic())
         })
 }
 
@@ -479,7 +479,9 @@ pub(crate) fn legacy_privacy_identity(
         input: Input<'a>,
     }
     let (Some(role), Some(revision), Some(assignment_version)) = (
-        actor.role.as_deref(), actor.authority_revision, actor.assignment_version,
+        actor.role.as_deref(),
+        actor.authority_revision,
+        actor.assignment_version,
     ) else {
         return Ok(None);
     };
@@ -487,7 +489,11 @@ pub(crate) fn legacy_privacy_identity(
         actor: actor.user_id.as_str(),
         assignment: actor.assignment_id.as_str(),
         role,
-        authority: Authority { session_id: session.as_str(), revision, assignment_version },
+        authority: Authority {
+            session_id: session.as_str(),
+            revision,
+            assignment_version,
+        },
         company: actor.company_id.as_str(),
         branch: actor.branch_id.as_ref().map(RecordId::as_str),
         department: actor.department_id.as_ref().map(RecordId::as_str),
@@ -498,7 +504,9 @@ pub(crate) fn legacy_privacy_identity(
             expected_version: input.expected_version,
             reason: &input.reason,
         },
-    }).map(Some).map_err(|_| readback_invalid())
+    })
+    .map(Some)
+    .map_err(|_| readback_invalid())
 }
 
 pub(crate) fn legacy_privacy_authority_matches(
@@ -511,7 +519,8 @@ pub(crate) fn legacy_privacy_authority_matches(
         && authority["revision"].as_i64() == actor.authority_revision
         && authority["assignmentVersion"].as_i64() == actor.assignment_version
         && authority.get("branchId") == Some(&json!(actor.branch_id.as_ref().map(RecordId::as_str)))
-        && authority.get("departmentId") == Some(&json!(actor.department_id.as_ref().map(RecordId::as_str)))
+        && authority.get("departmentId")
+            == Some(&json!(actor.department_id.as_ref().map(RecordId::as_str)))
 }
 
 pub fn create_plan(
@@ -582,7 +591,7 @@ pub fn privacy_plan(
         privacy_requested_by,
         reason: input.reason.clone(),
         action: input.action,
-        erased_email: format!("{}@erased.invalid", row.id),
+        erased_email: erased_email(&row.id),
         event_id: format!("candidate-privacy-{key}"),
         now,
     })
@@ -700,4 +709,65 @@ pub fn privacy_view_with_purchase(
         view["purchase"] = privacy_purchase_json(purchase);
     }
     Ok(view)
+}
+
+pub const ERASED_NAME: &str = "Erased recruitment contact";
+
+pub fn erased_email(candidate_id: &str) -> String {
+    format!("{candidate_id}@erased.invalid")
+}
+
+pub fn is_erased(status: &str) -> bool {
+    status == "erased"
+}
+
+pub fn redact_identity(
+    status: &str,
+    candidate_id: &str,
+    legal_name: &mut String,
+    email: &mut String,
+    phone: &mut Option<String>,
+) {
+    if is_erased(status) {
+        *legal_name = ERASED_NAME.to_owned();
+        *email = erased_email(candidate_id);
+        *phone = None;
+    }
+}
+
+pub fn redacted_name(status: &str, candidate_name: &str) -> String {
+    if is_erased(status) {
+        ERASED_NAME.to_owned()
+    } else {
+        candidate_name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erased_identity_is_replaced_and_active_identity_is_preserved() {
+        let mut name = "Real Person".to_owned();
+        let mut email = "real@example.test".to_owned();
+        let mut phone = Some("+66000000000".to_owned());
+        redact_identity("erased", "cand-1", &mut name, &mut email, &mut phone);
+        assert_eq!(name, ERASED_NAME);
+        assert_eq!(email, "cand-1@erased.invalid");
+        assert_eq!(phone, None);
+
+        let mut name = "Real Person".to_owned();
+        let mut email = "real@example.test".to_owned();
+        let mut phone = Some("+66000000000".to_owned());
+        redact_identity("active", "cand-1", &mut name, &mut email, &mut phone);
+        assert_eq!(name, "Real Person");
+        assert_eq!(email, "real@example.test");
+        assert_eq!(phone.as_deref(), Some("+66000000000"));
+
+        redact_identity("withdrawn", "cand-1", &mut name, &mut email, &mut phone);
+        assert_eq!(name, "Real Person");
+        assert_eq!(redacted_name("erased", "Real Person"), ERASED_NAME);
+        assert_eq!(redacted_name("active", "Real Person"), "Real Person");
+    }
 }

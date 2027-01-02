@@ -47,11 +47,11 @@
 //! Support portal projection/acknowledgement and portal private files consume
 //! that proof only. An absent, expired, revoked, unverified or wrong-Holding
 //! session fails closed; there is no TS fallback and no HTTP-header identity.
-pub use crate::adapters::portal_session::PgPortalEnrollment;
-pub use crate::application::portal_session::{
+pub use crate::portal_session::postgres::PgPortalEnrollment;
+pub use crate::portal_session::app::{
     PortalEnrollmentSource, PortalSessionFuture, PortalSessionVerifier, resolve_portal_customer,
 };
-pub use crate::domain::portal_session::{
+pub use crate::portal_session::model::{
     MAX_EMAIL, MAX_HOLDING_ID, MAX_HOLDING_SLUG, MAX_PORTAL_AUDIENCE, MAX_PORTAL_TOKEN,
     PortalCustomerProof, PortalCustomerRequest, PortalSessionEvidence, email_unverified,
     invalid_request, normalize_email, not_found, proof_is_current, session_required,

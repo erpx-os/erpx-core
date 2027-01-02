@@ -88,7 +88,7 @@ pub trait PeopleRelationshipRepository {
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Bound the reviewed source so a preview cannot fingerprint an unbounded scan.
@@ -270,8 +270,9 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
+    let result_json = receipt.result_json.ok_or_else(readback_invalid)?;
     let parsed: Value =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(&result_json).map_err(|_| readback_invalid())?;
     if parsed["id"].as_str() != Some(receipt.record_id.as_str()) {
         return Err(readback_invalid());
     }
@@ -585,7 +586,7 @@ mod tests {
                         operation: RELATIONSHIP_APPLY_OPERATION.into(),
                         actor_id: actor.user_id.as_str().to_owned(),
                         record_id: plan.id.clone(),
-                        result_json: result.to_string(),
+                        result_json: Some(result.to_string()),
                         authority_json: actor.authority_json(),
                     },
                 );

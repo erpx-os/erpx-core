@@ -21,7 +21,7 @@ type LearningWorkspace = { courses: LearningRow[]; assignments: LearningAssignme
 export type LearningExecutiveEvidenceMetric = "learning-completions" | "overdue-required-learning";
 export function createLearningExecutiveEvidence(ports: { authorize: LearningCommandPorts["authorize"]; error: LearningCommandPorts["error"]; completions(actor: WorkContext, id: string, range: { from: number; toExclusive: number }): Promise<LearningRow | null>; overdue(actor: WorkContext, id: string): Promise<LearningRow | null> }) {
   return async (actor: WorkContext, metric: LearningExecutiveEvidenceMetric, recordId: string, range?: { from: number; toExclusive: number }) => {
-    ports.authorize(actor); const id = z.string().min(1).max(200).parse(recordId);
+    ports.authorize(actor); const id = z.string().min(1).refine((value) => [...value].length <= 200).parse(recordId);
     if (metric === "learning-completions") { if (!range) throw ports.error({ status: 422, code: "EVIDENCE_FILTER_REQUIRED", message: "A completion date range is required." }); return ports.completions(actor, id, range); }
     return ports.overdue(actor, id);
   };

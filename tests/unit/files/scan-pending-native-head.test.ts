@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 const scanPendingSql = (attachmentRef: string) =>
   (JSON.parse(readFileSync(resolve(__dirname, '../../../modules/files/server/src/adapters/scan-pending-head-sources.json'), 'utf8')) as { scanPending: string }).scanPending.replace('{attachmentRef}', attachmentRef);
@@ -8,9 +8,8 @@ const rootDir = resolve(__dirname, '../../..');
 const srcRoot = resolve(rootDir, 'modules/files/server/src');
 const src = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
 
-/** The retired TypeScript literal, pinned byte-exact from before the cut. */
-const RETIRED = (ref: string) =>
-  `EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=${ref}.id AND scan.state IN ('pending','running','error'))`;
+const CURRENT = (ref: string) =>
+  `EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id=${ref}.id AND scan.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=scan.attachment_id AND newer.attempt>scan.attempt))`;
 
 const tsFiles = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
   const path = resolve(dir, entry.name);
@@ -18,26 +17,26 @@ const tsFiles = (dir: string): string[] => readdirSync(dir, { withFileTypes: tru
 });
 
 describe('Files scan-pending bind witness is native-owned', () => {
-  test('the TS helper renders the retired statement byte-exactly from the contract', () => {
+  test('scanPendingSql renders the current latest-attempt predicate exactly from the contract without double expansion', () => {
     for (const ref of ['a', 'source', 'attachment']) {
-      expect(scanPendingSql(ref)).toBe(RETIRED(ref));
+      expect(scanPendingSql(ref)).toBe(CURRENT(ref));
     }
-    expect(scanPendingSql('a')).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|LOCK\s+TABLE/i);
+    const rendered = scanPendingSql('a');
+    expect(rendered.split('{attachmentRef}')).toHaveLength(1);
+    expect(rendered.replace('{attachmentRef}', 'source')).toBe(rendered);
+    expect((rendered.match(/a\.id/g) ?? []).length).toBe(1);
+    expect((rendered.match(/NOT EXISTS\(SELECT 1 FROM attachment_scan_attempts newer/g) ?? []).length).toBe(1);
+    expect(rendered).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|LOCK\s+TABLE/i);
   });
 
-  test('no statement token remains in the TypeScript helper', () => {
-    const helper = src('adapters/scan-pending-dedupe-sql.ts');
-    for (const token of ['SELECT', 'INSERT', 'DELETE', 'UPDATE ']) expect(helper).not.toContain(token);
-    expect(helper).toContain('scan-pending-head-sources.json');
-    expect(helper).not.toContain('import contract from');
-    expect(helper).not.toContain('head.replace("{attachmentRef}", attachmentRef)');
-    expect(helper).not.toContain('prepare(');
-    expect(helper).not.toContain('.bind(');
+  test('no TypeScript helper remains to carry a statement token', () => {
+    expect(existsSync(resolve(srcRoot, 'adapters/scan-pending-dedupe-sql.ts'))).toBe(false);
   });
 
-  test('the statement token lives in the Rust-owned contract and native port', () => {
+  test('the current latest-attempt statement token lives in the Rust-owned contract and native port', () => {
     const json = JSON.parse(src('adapters/scan-pending-head-sources.json'));
-    expect(json.scanPending).toBe(RETIRED('{attachmentRef}'));
+    expect(json.scanPending).toBe(CURRENT('{attachmentRef}'));
+    expect(json.scanPending.split('{attachmentRef}')).toHaveLength(2);
     const rust = src('adapters/scan_pending_head.rs');
     expect(rust).toContain('include_str!("scan-pending-head-sources.json")');
     expect(rust).toContain('pub fn scan_pending_head()');

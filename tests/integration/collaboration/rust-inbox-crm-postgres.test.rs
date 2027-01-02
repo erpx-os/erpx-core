@@ -31,9 +31,11 @@ async fn seed(pool: &DatabasePool) {
          ('co','company','co','Co',NULL,'co',NULL,'active',1), \
          ('br','branch','br','Br','co','co',NULL,'active',1); \
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
-         ('*','crm_reader','CRM reader',false,1,'active'); \
+         ('*','crm_reader','CRM reader',false,1,'active'), \
+         ('*','crm_reader_b','CRM reader B',false,1,'active'); \
          INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
-         ('*','crm_reader',1,'[\"commerce.read\",\"commerce.sales\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0); \
+         ('*','crm_reader',1,'[\"commerce.read\",\"commerce.sales\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0), \
+         ('*','crm_reader_b',1,'[\"commerce.read\",\"commerce.sales\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0); \
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
          ('grant-1','user-1','crm_reader','[]','co',0,9007199254740991,1,'holding'); \
          INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES \
@@ -89,18 +91,24 @@ async fn composed_target(
     source_type: &str,
     source_id: &str,
     branch_id: Option<&str>,
+    assignment_id: Option<&str>,
+    role: Option<&str>,
     mode: Option<PackageEnforcementMode>,
 ) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
-    let (company_id, user_id, source_type, source_id, branch_id) = (
+    let (company_id, user_id, source_type, source_id, branch_id, assignment_id, role) = (
         company_id.to_owned(),
         user_id.to_owned(),
         source_type.to_owned(),
         source_id.to_owned(),
         branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+        role.map(str::to_owned),
     );
     run(pool, move |connection| {
         Box::pin(async move {
-            let mut delegate = CrmInboxTargets::new(branch_id.as_deref(), None);
+            let mut delegate = CrmInboxTargets::new(branch_id.as_deref(), None)
+                .assignment(assignment_id.as_deref())
+                .role(role.as_deref());
             if let Some(mode) = mode {
                 delegate = delegate.enforcement_mode(mode);
             }
@@ -121,7 +129,17 @@ fn visible(
     source_id: &str,
 ) -> impl std::future::Future<Output = Option<InboxTarget>> {
     async move {
-        composed_target(pool, company_id, user_id, source_type, source_id, Some("br"), None)
+        composed_target(
+            pool,
+            company_id,
+            user_id,
+            source_type,
+            source_id,
+            Some("br"),
+            Some("grant-1"),
+            Some("crm_reader"),
+            None,
+        )
             .await
             .unwrap()
     }
@@ -191,6 +209,8 @@ async fn missing_link_stays_invisible_and_missing_sources_are_denied() {
                         "crm_lead",
                         source_id,
                         Some("br"),
+                        Some("grant-1"),
+                        Some("crm_reader"),
                         None,
                     )
                     .await,
@@ -218,6 +238,8 @@ async fn out_of_scope_and_unauthorized_readers_are_denied() {
                     "crm_lead",
                     "lead-1",
                     Some("elsewhere"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
                     None,
                 )
                 .await,
@@ -228,7 +250,17 @@ async fn out_of_scope_and_unauthorized_readers_are_denied() {
         );
         assert!(
             matches!(
-                composed_target(pool.clone(), "foreign", "user-1", "crm_lead", "lead-1", Some("br"), None)
+                composed_target(
+                    pool.clone(),
+                    "foreign",
+                    "user-1",
+                    "crm_lead",
+                    "lead-1",
+                    Some("br"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
+                    None,
+                )
                     .await,
                 Err(PgTransactionError::Business(ref error))
                     if error.code == "CRM_SOURCE_NOT_FOUND"
@@ -238,7 +270,7 @@ async fn out_of_scope_and_unauthorized_readers_are_denied() {
         // No current commerce.read assignment: authority fails.
         assert!(
             matches!(
-                composed_target(pool.clone(), "co", "user-2", "crm_lead", "lead-1", Some("br"), None)
+                composed_target(pool.clone(), "co", "user-2", "crm_lead", "lead-1", Some("br"), None, None, None)
                     .await,
                 Err(PgTransactionError::Business(ref error))
                     if error.code == "CRM_ACCESS_CHANGED"
@@ -270,6 +302,8 @@ async fn opportunity_rule_needs_reviewed_finance_linkage() {
                     "crm_lead",
                     "lead-opp-bare",
                     Some("br"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
                     None,
                 )
                 .await,
@@ -293,6 +327,8 @@ async fn unpurchased_company_is_denied_with_the_retained_code() {
             "crm_lead",
             "lead-1",
             Some("br"),
+            Some("grant-1"),
+            Some("crm_reader"),
             Some(PackageEnforcementMode::Enforced),
         )
         .await;
@@ -321,6 +357,8 @@ async fn unknown_sources_fail_closed_without_inventing_links() {
                     "future_source",
                     "x",
                     Some("br"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
                     None,
                 )
                 .await,
@@ -338,6 +376,8 @@ async fn unknown_sources_fail_closed_without_inventing_links() {
                     "support_ticket",
                     "t-1",
                     Some("br"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
                     None,
                 )
                 .await,
@@ -361,7 +401,9 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
                         let mut targets = PgInboxTargets::with_delegate(
                             None,
                             None,
-                            CrmInboxTargets::new(Some("br"), None),
+                            CrmInboxTargets::new(Some("br"), None)
+                                .assignment(Some("grant-1"))
+                                .role(Some("crm_reader")),
                         );
                         let resolved = targets
                             .target(connection, "co", "user-1", "crm_lead", "lead-1", 0)
@@ -392,6 +434,109 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
                 .await
                 .unwrap();
         assert_eq!((leads, activities), (4, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn same_delivery_hidden_after_revocation_and_role_change() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        assert!(
+            visible(pool.clone(), "co", "user-1", "crm_lead", "lead-1")
+                .await
+                .is_some(),
+            "signed delivery must resolve before revocation"
+        );
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "crm_lead",
+                    "lead-1",
+                    Some("br"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
+                    None,
+                )
+                .await,
+                Err(PgTransactionError::Business(ref error))
+                    if error.code == "CRM_ACCESS_CHANGED"
+            ),
+            "revoked signed assignment must hide the same delivery"
+        );
+        sqlx::query("UPDATE assignments SET revoked_at=NULL, role='crm_reader_b' WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "crm_lead",
+                    "lead-1",
+                    Some("br"),
+                    Some("grant-1"),
+                    Some("crm_reader"),
+                    None,
+                )
+                .await,
+                Err(PgTransactionError::Business(ref error))
+                    if error.code == "CRM_ACCESS_CHANGED"
+            ),
+            "role swapped on the signed assignment must hide the same delivery"
+        );
+        assert!(
+            matches!(
+                composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "crm_lead",
+                    "lead-1",
+                    Some("br"),
+                    Some("grant-1"),
+                    None,
+                    None,
+                )
+                .await,
+                Err(PgTransactionError::Business(ref error))
+                    if error.code == "CRM_ACCESS_CHANGED"
+            ),
+            "pinned assignment without the signed role must fail closed"
+        );
+        assert!(
+            composed_target(pool.clone(), "co", "user-1", "crm_lead", "lead-1", Some("br"), None, None, None)
+                .await
+                .unwrap()
+                .is_some(),
+            "unpinned resolve must still see the delivery through the swapped role"
+        );
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "crm_lead",
+                "lead-1",
+                Some("br"),
+                Some("grant-1"),
+                Some("crm_reader_b"),
+                None,
+            )
+            .await
+            .unwrap()
+            .is_some(),
+            "delivery must resolve again under the new signed role"
+        );
     })
     .await;
 }

@@ -409,11 +409,13 @@ async fn replay_returns_the_original_receipt_and_conflicts_on_a_new_request() {
     .unwrap();
     fake.receipt = Some(ReceiptSnapshot {
         request_hash: DIGEST.into(),
-        result_json: first.to_string(),
+        result_json: Some(first.to_string()),
         operation: "talent.candidate.create".into(),
         actor_id: "recruiter".into(),
         record_id: "talent-candidate-talent-candidate-test-0005".into(),
-        authority_json: r#"{"companyId":"company","assignmentId":"assignment-recruiter"}"#.into(),
+        authority_json: Some(
+            r#"{"companyId":"company","assignmentId":"assignment-recruiter"}"#.into(),
+        ),
     });
     let replay = create_candidate(
         &mut fake,

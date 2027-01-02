@@ -3,7 +3,7 @@ import { Button, Field, Select, Table, TableFrame, TextInput } from "@erpx/platf
 import { FeaturePage } from "@erpx/platform-shared-ui/components/features/feature-page";
 import { FinanceWorkspace, financeStyles as styles } from "@erpx/finance-ui/components/finance-workspace";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
-import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
+import { publicScope, requireWorkContext, currentSession } from "@erpx/identity-access-server/public/authorization";
 import {nativeFinanceReport} from "@erpx/finance-ui/lib/native-finance-report";
 import {nativeJournalList} from "@erpx/finance-ui/lib/native-journal-list";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
@@ -62,7 +62,7 @@ export default async function ReportsPage({
     : undefined;
   const native = await nativeJournalList(nativeActor, holdingSlug, { chart: query.chart }).catch((error) => pageError(error, holdingSlug));
   const data = native ?? (await pageError(new ApiError(503, "NATIVE_FINANCE_UNAVAILABLE", "The native Finance journal-list service is unavailable."), holdingSlug));
-  const nativeReport = await nativeFinanceReport(nativeActor, holdingSlug, {
+  const nativeReport = await nativeFinanceReport((await currentSession()).requestHeaders, nativeActor, holdingSlug, {
     chartId: String(data.chart.id),
     periodId: query.periodId || undefined,
     startDate: query.startDate || undefined,

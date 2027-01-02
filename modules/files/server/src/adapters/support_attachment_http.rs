@@ -150,7 +150,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -276,9 +276,9 @@ fn command_facts<'a>(
     Ok(key)
 }
 
-fn key_only<'a>(
+fn key_only(
     target: &SupportAttachmentHttpTarget,
-    headers: &'a HeaderMap,
+    headers: &HeaderMap,
 ) -> Result<(), BusinessError> {
     let key = unique_header(headers, "idempotency-key")?.ok_or_else(|| {
         BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
@@ -301,7 +301,7 @@ async fn json_body<const LIMIT: usize, T: serde::de::DeserializeOwned>(
 }
 
 fn valid_media_type(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_MEDIA_TYPE && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= MAX_MEDIA_TYPE && !value.contains('\0')
 }
 
 async fn create_set(
@@ -325,12 +325,12 @@ async fn create_set(
         let input: SupportAttachmentSetRequest = json_body::<CREATE_LIMIT, _>(request).await?;
         if input.target_type != "support_ticket"
             || input.expected_target_version < 1
-            || input.target_id.len() > 180
+            || input.target_id.chars().count() > 180
             || RecordId::new(input.target_id.as_str()).is_err()
             || input
                 .component_ref
                 .as_deref()
-                .is_some_and(|value| value.trim().encode_utf16().count() > 180)
+                .is_some_and(|value| value.trim().chars().count() > 180)
         {
             return Err(request_invalid());
         }
@@ -367,7 +367,7 @@ async fn reserve(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if set_id.len() > 180 {
+        if set_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(set_id.as_str()).map_err(|_| request_invalid())?;
@@ -382,15 +382,18 @@ async fn reserve(
         .to_owned();
         let input: SupportAttachmentFileRequest = json_body::<RESERVE_LIMIT, _>(request).await?;
         if input.filename.trim().is_empty()
-            || input.filename.trim().encode_utf16().count() > 255
+            || input.filename.trim().chars().count() > 255
             || !valid_media_type(&input.media_type)
             || !(1..=UPLOAD_LIMIT as i64).contains(&input.bytes)
             || input
                 .caption
                 .as_deref()
-                .is_some_and(|value| value.trim().encode_utf16().count() > 1000)
+                .is_some_and(|value| value.trim().chars().count() > 1000)
             || input.supersedes_link_id.as_deref().is_some_and(|value| {
-                value.is_empty() || value.len() > 180 || value.contains('/') || value.contains('\\')
+                value.is_empty()
+                    || value.chars().count() > 180
+                    || value.contains('/')
+                    || value.contains('\\')
             })
         {
             return Err(request_invalid());
@@ -423,7 +426,7 @@ async fn complete(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if upload_id.len() > 180 {
+        if upload_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;
@@ -471,7 +474,7 @@ async fn scan(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if upload_id.len() > 180 {
+        if upload_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;

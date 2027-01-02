@@ -322,8 +322,9 @@ async fn pg_inbox_targets_resolve_owned_sources_and_fail_closed() {
             PgUnitOfWork::new(pool)
                 .run(TransactionOptions::default(), move |c| {
                     Box::pin(async move {
-                        let scope =
-                            InboxScope::new("company", "owner", "grant-owner", now).unwrap();
+                        let scope = InboxScope::new("company", "owner", "grant-owner", now)
+                            .unwrap()
+                            .assignment_version(1);
                         let mut targets = PgInboxTargets::new(Some("branch"), None)
                             .assignment(Some("grant-owner"));
                         let mut unit = PgInboxUnit::new(c, scope, &mut targets);
@@ -347,6 +348,141 @@ async fn pg_inbox_targets_resolve_owned_sources_and_fail_closed() {
             page.items[0].source.as_ref().unwrap()["kind"],
             "collaboration_action"
         );
+
+        for (company, version) in [("company", 2), ("company", 0), ("other-company", 1)] {
+            let denied = {
+                let pool = pool.clone();
+                PgUnitOfWork::new(pool)
+                    .run(TransactionOptions::default(), move |c| {
+                        Box::pin(async move {
+                            let scope =
+                                InboxScope::new(company, "owner", "grant-owner", now)
+                                    .unwrap()
+                                    .assignment_version(version);
+                            let mut targets = PgInboxTargets::new(Some("branch"), None)
+                                .assignment(Some("grant-owner"));
+                            let mut unit = PgInboxUnit::new(c, scope, &mut targets);
+                            unit.notifications(InboxNotificationQuery {
+                                view: Some("all".into()),
+                                category: None,
+                                search: String::new(),
+                                cursor: None,
+                                limit: 10,
+                            })
+                            .await
+                        })
+                    })
+                    .await
+            };
+            let code = if company == "company" {
+                "INBOX_SOURCE_CHANGED"
+            } else {
+                "MEMBERSHIP_REQUIRED"
+            };
+            assert!(
+                matches!(denied, Err(PgTransactionError::Business(error)) if error.code == code),
+                "expected {code} for company={company} version={version}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pinned_notice_and_delegate_reject_revoked_assignment() {
+    if !configured() {
+        eprintln!("skipping collaboration_work_pg: ERPX_TEST_ADMIN_URL is not configured");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        let now: i64 =
+            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        setup(&pool, now).await;
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,version,scope_kind,scope_node_id) \
+             VALUES('grant-owner-b','owner','collaboration_pg_unit','[\"collaboration\"]','company','branch',$1,$2,1,'branch','branch')",
+        )
+        .bind(now - 60_000)
+        .bind(now + 3_600_000)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let (notice_before, delegated_before) = {
+            let pool = pool.clone();
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |c| {
+                    Box::pin(async move {
+                        let mut notice_targets =
+                            PgInboxTargets::new(Some("branch"), None)
+                                .assignment(Some("grant-owner"))
+                                .selected_at(now);
+                        let notice = notice_targets
+                            .target(c, "company", "owner", "notice", "notice-inbox-1", 1)
+                            .await?;
+                        let mut delegated_targets = PgInboxTargets::with_delegate(
+                            Some("branch"),
+                            None,
+                            Delegated,
+                        )
+                        .assignment(Some("grant-owner"))
+                        .selected_at(now);
+                        let delegated = delegated_targets
+                            .target(c, "company", "owner", "support_ticket", "ticket-1", 3)
+                            .await?;
+                        Ok::<_, Error>((notice, delegated))
+                    })
+                })
+                .await
+                .unwrap()
+        };
+        assert!(notice_before.is_some());
+        assert_eq!(
+            delegated_before.expect("pinned delegated target").href.as_deref(),
+            Some("/delegated/support_ticket/ticket-1")
+        );
+        sqlx::query("UPDATE assignments SET revoked_at=$1 WHERE id='grant-owner'")
+            .bind(now)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let (notice_after, delegated_after, notice_unpinned_after) = {
+            let pool = pool.clone();
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |c| {
+                    Box::pin(async move {
+                        let mut notice_targets =
+                            PgInboxTargets::new(Some("branch"), None)
+                                .assignment(Some("grant-owner"))
+                                .selected_at(now);
+                        let notice = notice_targets
+                            .target(c, "company", "owner", "notice", "notice-inbox-1", 1)
+                            .await?;
+                        let mut delegated_targets = PgInboxTargets::with_delegate(
+                            Some("branch"),
+                            None,
+                            Delegated,
+                        )
+                        .assignment(Some("grant-owner"))
+                        .selected_at(now);
+                        let delegated = delegated_targets
+                            .target(c, "company", "owner", "support_ticket", "ticket-1", 3)
+                            .await?;
+                        let mut unpinned_targets = PgInboxTargets::new(Some("branch"), None);
+                        let unpinned = unpinned_targets
+                            .target(c, "company", "owner", "notice", "notice-inbox-1", 1)
+                            .await?;
+                        Ok::<_, Error>((notice, delegated, unpinned))
+                    })
+                })
+                .await
+                .unwrap()
+        };
+        assert!(notice_after.is_none());
+        assert!(delegated_after.is_none());
+        assert!(notice_unpinned_after.is_some());
     })
     .await;
 }
@@ -366,6 +502,7 @@ async fn pg_collaboration_unit_applies_reads_and_replays_owner_commands() {
         setup(&pool, now).await;
         let scope = CollaborationScope::new("company", "owner", "grant-owner", now)
             .unwrap()
+            .assignment_version(1)
             .branch(Some("branch"));
         let key = CommandKey::new("collaboration-unit-0001").unwrap();
         let change = Change::CreateCard {
@@ -430,6 +567,7 @@ async fn pg_collaboration_unit_applies_reads_and_replays_owner_commands() {
                 .run(TransactionOptions::default(), move |c| {
                     let scope = scope.clone();
                     Box::pin(async move {
+                        erpx_collaboration_server::public::collaboration_work::lock_collaboration_work_sources(c).await?;
                         let mut sources = Sources;
                         read_scope_card(c, scope, &mut sources, "action-card-collaboration-unit-0001")
                             .await
@@ -486,6 +624,7 @@ async fn pg_collaboration_unit_applies_reads_and_replays_owner_commands() {
                 .run(TransactionOptions::default(), move |c| {
                     let scope = scope.clone();
                     Box::pin(async move {
+                        erpx_collaboration_server::public::collaboration_work::lock_collaboration_work_sources(c).await?;
                         let mut sources = Sources;
                         execute_scope(
                             c,
@@ -520,6 +659,7 @@ async fn pg_collaboration_unit_applies_reads_and_replays_owner_commands() {
             let pool = pool.clone();
             let reviewer = CollaborationScope::new("company", "reviewer", "grant-reviewer", now)
                 .unwrap()
+                .assignment_version(1)
                 .branch(Some("branch"));
             PgUnitOfWork::new(pool)
                 .run(TransactionOptions::default(), move |c| {
@@ -551,7 +691,44 @@ async fn pg_collaboration_unit_applies_reads_and_replays_owner_commands() {
             denied,
             Err(PgTransactionError::Business(error))
                 if error.code == "ACTION_CARD_OWNER_REQUIRED"
-                || error.code == "ACTION_CARD_STATE_CHANGED"
+        ));
+
+        let stale = {
+            let pool = pool.clone();
+            let stale = CollaborationScope::new("company", "owner", "grant-owner", now)
+                .unwrap()
+                .assignment_version(2)
+                .branch(Some("branch"));
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |c| {
+                    let stale = stale.clone();
+                    Box::pin(async move {
+                        erpx_collaboration_server::public::collaboration_work::lock_collaboration_work_sources(c).await?;
+                        let mut sources = Sources;
+                        execute_scope(
+                            c,
+                            stale,
+                            CommandKey::new("collaboration-unit-stale").unwrap(),
+                            &mut sources,
+                            Change::ChangeCard {
+                                id: "action-card-collaboration-unit-0001".into(),
+                                expected_version: 2,
+                                action: CardAction::Complete,
+                                owner_id: None,
+                                due_at: None,
+                                evidence: Some("Stale assignment version".into()),
+                                reason: "Attempted completion".into(),
+                            },
+                        )
+                        .await
+                    })
+                })
+                .await
+        };
+        assert!(matches!(
+            stale,
+            Err(PgTransactionError::Business(error))
+                if error.code == "COLLABORATION_SOURCE_CHANGED"
         ));
 
         let counts: (i64, i64, i64, i64) = sqlx::query_as(

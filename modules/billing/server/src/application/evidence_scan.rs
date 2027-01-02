@@ -206,11 +206,13 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
+    type Retried = Vec<(String, String, i64, Option<String>, i64)>;
+
     struct FakeRepo {
         jobs: VecDeque<ScanJob>,
         source: Option<EvidenceSource>,
         completed: Mutex<Vec<String>>,
-        retried: Mutex<Vec<(String, String, i64, Option<String>, i64)>>,
+        retried: Mutex<Retried>,
         marked: Mutex<Vec<String>>,
     }
 

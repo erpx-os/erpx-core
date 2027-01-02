@@ -1,7 +1,8 @@
 //! Files-side Messaging quarantine, scan and variant policy. No database.
 use erpx_files_server::public::messaging_files::{
-    messaging_storage_quota_exceeded, messaging_upload_ids, valid_messaging_attachment_source,
-    validate_messaging_upload, MessagingFileVariant, MAX_MESSAGING_FILE_BYTES,
+    MessagingSource, messaging_storage_quota_exceeded, messaging_upload_ids,
+    valid_messaging_attachment_source, validate_messaging_upload, MessagingFileVariant,
+    MAX_MESSAGING_FILE_BYTES,
 };
 
 fn checksum() -> String {
@@ -27,14 +28,16 @@ fn only_original_and_preview_variants_are_accepted() {
 fn only_clean_available_sources_are_readable() {
     let checksum = checksum();
     assert!(valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        None,
-        None,
-        Some(512),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(512),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
     // Quarantined, unscanned, malware-rejected and destroyed sources all fail.
     for state in [
@@ -45,55 +48,65 @@ fn only_clean_available_sources_are_readable() {
         "destroyed",
     ] {
         assert!(!valid_messaging_attachment_source(
-            Some(state),
-            Some(1),
-            Some(1),
-            None,
-            None,
-            Some(512),
-            Some(&checksum),
-            Some("application/pdf"),
+            MessagingSource {
+                source_state: Some(state),
+                scanned_at: Some(1),
+                scanner_definition_at: Some(1),
+                revoked_at: None,
+                destroyed_at: None,
+                bytes: Some(512),
+                checksum_sha256: Some(&checksum),
+                media_type: Some("application/pdf"),
+            },
         ));
     }
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        None,
-        Some(1),
-        None,
-        None,
-        Some(512),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: None,
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(512),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        None,
-        None,
-        None,
-        Some(512),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: None,
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(512),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        Some(1),
-        None,
-        Some(512),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: Some(1),
+            destroyed_at: None,
+            bytes: Some(512),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        None,
-        Some(1),
-        Some(512),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: Some(1),
+            bytes: Some(512),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
 }
 
@@ -101,44 +114,52 @@ fn only_clean_available_sources_are_readable() {
 fn source_metadata_is_bounded_and_typed() {
     let checksum = checksum();
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        None,
-        None,
-        Some(0),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(0),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        None,
-        None,
-        Some(MAX_MESSAGING_FILE_BYTES as i64 + 1),
-        Some(&checksum),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(MAX_MESSAGING_FILE_BYTES as i64 + 1),
+            checksum_sha256: Some(&checksum),
+            media_type: Some("application/pdf"),
+        },
     ));
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        None,
-        None,
-        Some(512),
-        Some("not-a-checksum"),
-        Some("application/pdf"),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(512),
+            checksum_sha256: Some("not-a-checksum"),
+            media_type: Some("application/pdf"),
+        },
     ));
     assert!(!valid_messaging_attachment_source(
-        Some("available"),
-        Some(1),
-        Some(1),
-        None,
-        None,
-        Some(512),
-        Some(&checksum),
-        Some(""),
+        MessagingSource {
+            source_state: Some("available"),
+            scanned_at: Some(1),
+            scanner_definition_at: Some(1),
+            revoked_at: None,
+            destroyed_at: None,
+            bytes: Some(512),
+            checksum_sha256: Some(&checksum),
+            media_type: Some(""),
+        },
     ));
 }
 

@@ -139,7 +139,7 @@ describe('nativeMarketingGuard caller context', () => {
     const caller = fakeDb('caller');
     const result = await guard(captured).withContext({ holdingId: 'holding-9', companyId: 'company-1', db: asDb(caller), key: 'caller-key', now: 12345 }).run();
     expect(result).toBe(workflow.result);
-    expect(bodies).toEqual([{ kind: 'marketing_guard_form_content_exists' }]);
+    expect(bodies).toEqual([{ kind: 'marketing_guard_form_content_exists', scope: { companyId: 'company-1' } }]);
     expect(workflow.calls).toHaveLength(1);
     expect(workflow.calls[0]).toMatchObject({
       id: 'caller-key',

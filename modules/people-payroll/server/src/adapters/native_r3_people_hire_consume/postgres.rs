@@ -41,7 +41,7 @@ pub const SQL_PERSON: &str =
     "SELECT id,version,status,merged_into_id FROM hr_people WHERE id=$1 AND company_id=$2";
 /// Workflow replay read (binds `[key]`).
 pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+    "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json FROM command_receipts WHERE command_id=$1";
 /// `pp_lock_advisory` (binds `[lockKey]`).
 pub const SQL_LOCK_ADVISORY: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1,0))";
 /// `talent_rd_consume_hire_candidate_lock` (binds `[candidateId]`).
@@ -160,16 +160,64 @@ fn guard_failed(code: &'static str, message: &'static str, kind: FailureKind) ->
     err(kind, code, message)
 }
 
+struct StoredReceipt {
+    hash: String,
+    operation: String,
+    actor_id: String,
+    record_id: String,
+    company_id: Option<String>,
+}
+
+struct ReceiptScope<'a> {
+    operation: &'a str,
+    actor_id: Option<&'a str>,
+    company_id: Option<&'a str>,
+    record_id: Option<&'a str>,
+}
+
+fn receipt_company(authority_json: Option<&str>) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(authority_json?).ok()?;
+    value.get("companyId")?.as_str().map(ToOwned::to_owned)
+}
+
+fn stored_receipt(
+    row: &sqlx::postgres::PgRow,
+) -> Result<(StoredReceipt, Option<String>), BusinessError> {
+    let authority: Option<String> = optional_text(row, "authority_json")?;
+    Ok((
+        StoredReceipt {
+            hash: text(row, "request_hash")?,
+            operation: text(row, "operation")?,
+            actor_id: text(row, "actor_id")?,
+            record_id: text(row, "record_id")?,
+            company_id: receipt_company(authority.as_deref()),
+        },
+        optional_text(row, "result_json")?,
+    ))
+}
+
 fn prior_result(
-    stored_hash: &str,
+    stored: &StoredReceipt,
     raw: Option<String>,
     expected: &str,
+    scope: &ReceiptScope<'_>,
 ) -> Result<ConsumeResult, BusinessError> {
-    if stored_hash != expected {
+    if stored.hash != expected
+        || stored.operation != scope.operation
+        || scope
+            .actor_id
+            .is_some_and(|actor| actor != stored.actor_id)
+        || scope
+            .company_id
+            .is_some_and(|company| Some(company) != stored.company_id.as_deref())
+        || scope
+            .record_id
+            .is_some_and(|record| record != stored.record_id)
+    {
         return Err(conflict());
     }
-    let text = raw.ok_or_else(unavailable)?;
-    serde_json::from_str(&text).map_err(|_| unavailable())
+    let raw_text = raw.ok_or_else(unavailable)?;
+    serde_json::from_str(&raw_text).map_err(|_| unavailable())
 }
 
 /// One Pg store implementing the consume reads and the staged unit.
@@ -328,6 +376,7 @@ impl HireConsumeUnit for PgHireConsume {
         let key = key.to_owned();
         let hash = request_hash.to_owned();
         Box::pin(async move {
+            let record = format!("hire-consumption-{key}");
             let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
                 .bind(&key)
                 .fetch_optional(self.pool.raw())
@@ -335,10 +384,14 @@ impl HireConsumeUnit for PgHireConsume {
                 .map_err(|_| unavailable())?;
             match &row {
                 Some(row) => {
-                    let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-                    let raw: Option<String> =
-                        row.try_get("result_json").map_err(|_| unavailable())?;
-                    Ok(Some(prior_result(&stored, raw, &hash)?))
+                    let (stored, raw) = stored_receipt(row)?;
+                    let scope = ReceiptScope {
+                        operation: OPERATION,
+                        actor_id: None,
+                        company_id: None,
+                        record_id: Some(&record),
+                    };
+                    Ok(Some(prior_result(&stored, raw, &hash, &scope)?))
                 }
                 None => Ok(None),
             }
@@ -386,11 +439,14 @@ impl HireConsumeUnit for PgHireConsume {
                         .await
                         .map_err(|_| biz(unavailable()))?;
                     if let Some(row) = &prior {
-                        let stored: String =
-                            row.try_get("request_hash").map_err(|_| biz(unavailable()))?;
-                        let raw: Option<String> =
-                            row.try_get("result_json").map_err(|_| biz(unavailable()))?;
-                        let result = prior_result(&stored, raw, &hash).map_err(biz)?;
+                        let (stored, raw) = stored_receipt(row).map_err(biz)?;
+                        let scope = ReceiptScope {
+                            operation: OPERATION,
+                            actor_id: Some(&actor.user_id),
+                            company_id: Some(&actor.company_id),
+                            record_id: Some(&plan.result.id),
+                        };
+                        let result = prior_result(&stored, raw, &hash, &scope).map_err(biz)?;
                         return Ok(result);
                     }
                     let source = &plan.source;
@@ -703,6 +759,7 @@ mod tests {
         assert!(SQL_RECEIPT_INSERT.contains("talent_hire_consumption_receipts"));
         assert!(SQL_RECEIPT_INSERT.ends_with("VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"));
         assert!(GUARD9_SOURCE.contains("o.status='accepted'"));
+        assert!(SQL_REPLAY.contains("operation,actor_id,record_id,authority_json"));
         assert_eq!(ALL_STATEMENTS.len(), 18);
     }
 
@@ -746,9 +803,18 @@ mod tests {
         let _: Value = serde_json::json!({"ok": true});
     }
 
-    #[test]
-    fn replay_result_round_trips() {
-        let result = ConsumeResult {
+    fn stored() -> StoredReceipt {
+        StoredReceipt {
+            hash: "h".into(),
+            operation: OPERATION.into(),
+            actor_id: "user-1".into(),
+            record_id: "hire-consumption-key-0001".into(),
+            company_id: Some("acme-co".into()),
+        }
+    }
+
+    fn result() -> ConsumeResult {
+        ConsumeResult {
             id: "hire-consumption-key-0001".into(),
             handoff_id: "h-1".into(),
             person_id: "person-hire-key-0001".into(),
@@ -757,12 +823,72 @@ mod tests {
             status: "consumed".into(),
             version: 1,
             reconciled: false,
-        };
+        }
+    }
+
+    fn full_scope() -> ReceiptScope<'static> {
+        ReceiptScope {
+            operation: OPERATION,
+            actor_id: Some("user-1"),
+            company_id: Some("acme-co"),
+            record_id: Some("hire-consumption-key-0001"),
+        }
+    }
+
+    #[test]
+    fn replay_result_round_trips() {
+        let result = result();
         let raw = serde_json::to_string(&result).unwrap();
-        assert_eq!(prior_result("h", Some(raw.clone()), "h").unwrap(), result);
         assert_eq!(
-            prior_result("x", Some(raw), "h").unwrap_err().code,
+            prior_result(&stored(), Some(raw.clone()), "h", &full_scope()).unwrap(),
+            result
+        );
+        let mut wrong_hash = stored();
+        wrong_hash.hash = "x".into();
+        assert_eq!(
+            prior_result(&wrong_hash, Some(raw), "h", &full_scope())
+                .unwrap_err()
+                .code,
             "IDEMPOTENCY_CONFLICT"
+        );
+    }
+
+    #[test]
+    fn replay_rejects_cross_scope_reuse_before_decode() {
+        let raw = serde_json::to_string(&result()).unwrap();
+        let mut wrong_operation = stored();
+        wrong_operation.operation = "people.other.consume".into();
+        let mut wrong_actor = stored();
+        wrong_actor.actor_id = "user-2".into();
+        let mut wrong_company = stored();
+        wrong_company.company_id = Some("other-co".into());
+        let mut wrong_record = stored();
+        wrong_record.record_id = "hire-consumption-other".into();
+        for stored_row in [wrong_operation, wrong_actor, wrong_company, wrong_record] {
+            assert_eq!(
+                prior_result(&stored_row, Some(raw.clone()), "h", &full_scope())
+                    .unwrap_err()
+                    .code,
+                "IDEMPOTENCY_CONFLICT"
+            );
+        }
+        let mut wrong_actor = stored();
+        wrong_actor.actor_id = "user-2".into();
+        assert_eq!(
+            prior_result(&wrong_actor, Some("not-json".into()), "h", &full_scope())
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let partial_scope = ReceiptScope {
+            operation: OPERATION,
+            actor_id: None,
+            company_id: None,
+            record_id: Some("hire-consumption-key-0001"),
+        };
+        assert_eq!(
+            prior_result(&stored(), Some(raw), "h", &partial_scope).unwrap(),
+            result()
         );
     }
 }

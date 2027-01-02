@@ -428,6 +428,58 @@ pub struct CostPlan {
     pub now: i64,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ActualsTotals {
+    pub approved_minutes: i64,
+    pub cost_by_currency: std::collections::BTreeMap<String, String>,
+}
+
+pub fn approved_work_log_minutes(rows: &[WorkLogRow]) -> Result<i64, BusinessError> {
+    let mut total = 0_i64;
+    for row in rows {
+        if row.state == "approved" {
+            total = total.checked_add(row.minutes).ok_or_else(totals_invalid)?;
+        }
+    }
+    Ok(total)
+}
+
+pub fn approved_cost_by_currency(
+    rows: &[CostAllocationRow],
+) -> Result<std::collections::BTreeMap<String, String>, BusinessError> {
+    let mut totals: std::collections::BTreeMap<String, i128> = std::collections::BTreeMap::new();
+    for row in rows {
+        if row.state != "approved" || row.journal_status != "posted" {
+            continue;
+        }
+        if !valid_currency_code(&row.currency) {
+            return Err(totals_invalid());
+        }
+        let amount: i128 = row.amount_minor.parse().map_err(|_| totals_invalid())?;
+        if amount <= 0 {
+            return Err(totals_invalid());
+        }
+        let entry = totals.entry(row.currency.clone()).or_insert(0);
+        *entry = entry.checked_add(amount).ok_or_else(totals_invalid)?;
+    }
+    Ok(totals
+        .into_iter()
+        .map(|(currency, amount)| (currency, amount.to_string()))
+        .collect())
+}
+
+pub fn totals_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PROJECT_ACTUALS_VALUE_INVALID",
+        "The recorded project actuals are outside the supported range.",
+    )
+}
+
+fn valid_currency_code(value: &str) -> bool {
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
 pub fn missing_project() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "PROJECT_NOT_FOUND", "Project not found.")
 }
@@ -766,5 +818,78 @@ mod tests {
         assert!(!valid_work_date("2026-02-30"));
         assert!(!valid_work_date("2026-2-3"));
         assert_eq!(today_utc(TimestampMillis::new(0)), "1970-01-01");
+    }
+
+    fn log(state: &str, minutes: i64) -> WorkLogRow {
+        WorkLogRow {
+            id: "log-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            user_id: "user-1".to_owned(),
+            work_date: "2026-01-10".to_owned(),
+            minutes,
+            state: state.to_owned(),
+            version: 1,
+            reviewed_by: None,
+            rejection_reason: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            is_actor: true,
+            can_review: false,
+        }
+    }
+
+    fn alloc(
+        state: &str,
+        journal_status: &str,
+        currency: &str,
+        amount_minor: &str,
+    ) -> CostAllocationRow {
+        CostAllocationRow {
+            id: "alloc-1".to_owned(),
+            project_id: "project-1".to_owned(),
+            journal_line_id: "line-1".to_owned(),
+            amount_minor: amount_minor.to_owned(),
+            amount: String::new(),
+            state: state.to_owned(),
+            version: 1,
+            created_by: "user-1".to_owned(),
+            approved_by: None,
+            rejection_reason: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            journal_id: "journal-1".to_owned(),
+            journal_number: "JV-1".to_owned(),
+            entry_date: "2026-01-10".to_owned(),
+            currency: currency.to_owned(),
+            journal_status: journal_status.to_owned(),
+            account_code: "5100".to_owned(),
+            account_name: "Site costs".to_owned(),
+            can_review: false,
+            is_creator: true,
+        }
+    }
+
+    #[test]
+    fn approved_totals_follow_state_posted_and_currency() {
+        let logs = vec![
+            log("approved", 90),
+            log("submitted", 30),
+            log("approved", 45),
+            log("rejected", 10),
+        ];
+        assert_eq!(approved_work_log_minutes(&logs).unwrap(), 135);
+        let costs = vec![
+            alloc("approved", "posted", "THB", "12500"),
+            alloc("approved", "posted", "THB", "2500"),
+            alloc("approved", "posted", "USD", "700"),
+            alloc("approved", "reversed", "THB", "9999"),
+            alloc("draft", "posted", "THB", "1111"),
+        ];
+        let totals = approved_cost_by_currency(&costs).unwrap();
+        assert_eq!(totals.get("THB").unwrap(), "15000");
+        assert_eq!(totals.get("USD").unwrap(), "700");
+        assert_eq!(totals.len(), 2);
+        let bad = vec![alloc("approved", "posted", "thb", "100")];
+        assert!(approved_cost_by_currency(&bad).is_err());
     }
 }

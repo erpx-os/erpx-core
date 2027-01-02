@@ -199,19 +199,21 @@ describe('native collaboration handbook page reads',()=>{
     const foreign=createNativeHandbookReads(pageTransport({data:{}}).client,new Headers({host:'northstar.example.test'}),'acme','acme');
     await expect(foreign.handbookList(pageActor)).rejects.toMatchObject({status:503,code:'NATIVE_HANDBOOK_AUTHORITY_INVALID'});
   });
-  it('routes every Handbook SSR reader through the strict selector',()=>{
+  it('retires the TypeScript handbook presenter to the Dioxus record and editor',()=>{
     for(const path of [
       'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/handbook/[id]/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/knowledge/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/handbook/drafts/_screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/handbook/editors/_screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/handbook/published/_screen.tsx',
-    ]){
-      const source=readFileSync(new URL(`../../../${path}`,import.meta.url),'utf8');
-      expect(source).toContain('@erpx/collaboration-ui/lib/native-handbook-page');
-      expect(source).toMatch(/handbookReads\(\s*actor\s*,\s*holdingSlug\s*\)/);
-      expect(source).not.toContain('collaborationPresentationQueries');
-    }
+      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/handbook/loading.tsx',
+      'products/apps/ui/src/routes/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/page.tsx',
+      'products/apps/ui/src/routes/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/[recordSection]/page.tsx',
+      'apps/launcher/src/app/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/page.tsx',
+      'apps/launcher/src/app/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/[recordSection]/page.tsx',
+      'modules/records/ui/src/components/loaders/workplace--handbook-controls.tsx',
+    ])expect(existsSync(new URL(`../../../${path}`,import.meta.url)),path).toBe(false);
+    const record=readFileSync(new URL('../../../products/apps/ui-dioxus/src/handbook.rs',import.meta.url),'utf8');
+    expect(record).toContain('pub fn HandbookRecord');
+    expect(record).toContain('pub fn HandbookUpdateForm');
+    expect(record).toContain('pub fn HandbookCompose');
+    expect(record).toMatch(/if !detail\.editor \{/);
   });
 });
 describe('handbook read selection',()=>{

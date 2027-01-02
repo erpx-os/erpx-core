@@ -36,7 +36,9 @@ use crate::adapters::native_support_read_sql::{
     RD_EVIDENCE_ELIGIBILITY, RD_INCIDENT_BY_ID, RD_INCIDENT_WORK, RD_SESSION_BY_ID,
     RD_SESSION_TARGET_ELIGIBLE, RD_TICKET_BY_ID, RD_TICKET_WORK, read_statement,
 };
-use crate::adapters::support_command_receipt::{replay_support_receipt, support_request_hash};
+use crate::adapters::support_command_receipt::{
+    SupportRequestHash, replay_support_receipt, support_request_hash,
+};
 use crate::adapters::support_ticket_read::{read_incident_links, read_session_capabilities};
 use crate::application::incident::{IncidentPorts, IncidentTicketSnapshot};
 use crate::application::session::{SessionPorts, SessionTicketSnapshot};
@@ -51,12 +53,10 @@ use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+type IncidentSourceRow = (String, String, Option<String>, Option<String>, String, i64);
+
 fn unavailable(code: &'static str, message: &'static str) -> Error {
     BusinessError::new(FailureKind::Unavailable, code, message).into()
-}
-
-fn forbidden(code: &'static str, message: &'static str) -> Error {
-    BusinessError::new(FailureKind::Forbidden, code, message).into()
 }
 
 /// Renumber a registered plan's `?` placeholders to `$n` in bind order.
@@ -269,17 +269,17 @@ impl TicketPorts for PgTicketPorts<'_> {
         record_id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = support_request_hash(
-            &actor.user_id,
-            &self.assignment_id,
-            &self.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &self.assignment_id,
+            role: &self.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        );
+        });
         replay_support_receipt(
             self.connection,
             key,
@@ -439,7 +439,7 @@ impl<'c> PgTicketPorts<'c> {
             let source_version = input["sourceVersion"]
                 .as_i64()
                 .ok_or_else(ticket_changed)?;
-            let order: Option<(String, Option<String>, String)> = sqlx::query_as(
+            let order: Option<(Option<String>, Option<String>, String)> = sqlx::query_as(
                 "SELECT o.branch_id,o.department_id,o.party_id FROM commerce_orders o JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id WHERE o.id=$1 AND o.version=$2 AND o.company_id=$3 AND o.kind IN ('sales','quote') AND p.kind='customer' AND ($4::text IS NULL OR o.branch_id=$4) AND ($5::text IS NULL OR o.department_id=$5)",
             )
             .bind(plan.order_id.as_deref().ok_or_else(ticket_changed)?)
@@ -449,7 +449,7 @@ impl<'c> PgTicketPorts<'c> {
             .bind(actor.department_id.as_deref())
             .fetch_optional(&mut *self.connection)
             .await?;
-            let Some((branch_id, department_id, customer_id)) = order else {
+            let Some((Some(branch_id), department_id, customer_id)) = order else {
                 return Err(BusinessError::new(
                     FailureKind::NotFound,
                     "SUPPORT_ORDER_SOURCE_UNAVAILABLE",
@@ -521,7 +521,7 @@ impl<'c> PgTicketPorts<'c> {
             .bind(plan.source_record_json.as_deref())
             .execute(&mut *self.connection)
             .await?;
-        sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'report',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
+        sqlx::query("INSERT INTO support_ticket_events(id,ticket_id,version,action,actor_id,reason,owner_id,due_date,status,created_at,evidence_json) SELECT $1,id,version,'create',$2,$3,owner_id,due_date,status,updated_at,$4::jsonb FROM support_tickets WHERE id=$5")
             .bind(&event_id)
             .bind(&plan.created_by)
             .bind(&plan.issue)
@@ -917,17 +917,17 @@ impl IncidentPorts for PgIncidentPorts<'_> {
         record_id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = support_request_hash(
-            &actor.user_id,
-            &self.assignment_id,
-            &self.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &self.assignment_id,
+            role: &self.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        );
+        });
         replay_support_receipt(
             self.connection,
             key,
@@ -1136,7 +1136,7 @@ impl<'c> PgIncidentPorts<'c> {
         key: &str,
         plan: &crate::domain::incident::IncidentCreatePlan,
     ) -> Result<(), Error> {
-        let source: Option<(String, String, Option<String>, Option<String>, String, i64)> =
+        let source: Option<IncidentSourceRow> =
             sqlx::query_as(
                 "SELECT id,company_id,branch_id,department_id,source_kind,version FROM support_tickets WHERE id=$1 AND company_id=$2",
             )
@@ -1448,17 +1448,17 @@ impl SessionPorts for PgSessionPorts<'_> {
         record_id: &str,
         input: &Value,
     ) -> Result<Option<Value>, BusinessError> {
-        let hash = support_request_hash(
-            &actor.user_id,
-            &self.assignment_id,
-            &self.role,
-            &actor.company_id,
-            actor.branch_id.as_deref(),
-            actor.department_id.as_deref(),
+        let hash = support_request_hash(&SupportRequestHash {
+            actor_id: &actor.user_id,
+            assignment_id: &self.assignment_id,
+            role: &self.role,
+            company_id: &actor.company_id,
+            branch_id: actor.branch_id.as_deref(),
+            department_id: actor.department_id.as_deref(),
             operation,
             record_id,
             input,
-        );
+        });
         replay_support_receipt(
             self.connection,
             key,
@@ -1879,12 +1879,8 @@ impl<'c> PgSessionPorts<'c> {
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
+    use crate::pg_fixture as fixture;
     use super::*;
     use crate::application::ticket::work as ticket_work;
     use crate::domain::incident::IncidentPermissions;
@@ -2046,7 +2042,7 @@ mod tests {
                         created_by: "agent-user".into(),
                         created_at: NOW,
                         updated_at: NOW,
-                        event_action: "report",
+                        event_action: "create",
                     },
                     &serde_json::json!({}),
                 )
@@ -2498,7 +2494,6 @@ mod tests {
             use crate::domain::ticket::{TicketCreate, plan_create};
             let actor = ticket_actor();
 
-            // General creation: triage row + report event + triage
             // notifications to eligible managers other than creator.
             let mut transaction = connection.begin().await.unwrap();
             let mut ports = PgTicketPorts::new(&mut transaction, "a-agent", "support-role", NOW);
@@ -2525,7 +2520,7 @@ mod tests {
             .fetch_one(&mut *ports.connection)
             .await
             .unwrap();
-            assert_eq!(event, ("report".into(), 1));
+            assert_eq!(event, ("create".into(), 1));
             let notified: Vec<String> = sqlx::query_scalar(
                 "SELECT user_id FROM staff_notifications WHERE record_id='ticket-create-general-1' ORDER BY user_id",
             )
@@ -3080,7 +3075,7 @@ mod tests {
                 company_id: "company".into(),
                 branch_id: Some("branch-1".into()),
                 department_id: Some("dept-1".into()),
-                permissions: privileges.clone(),
+                permissions: privileges,
                 same_person_ids: Vec::new(),
             };
             let manager = IncidentActor {

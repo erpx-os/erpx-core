@@ -1,4 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { getURLFromRedirectError } from 'next/dist/client/components/redirect';
@@ -29,6 +31,7 @@ vi.mock("@erpx/identity-access-server/public/directory-lookup", () => ({ routedC
 vi.mock("@erpx/platform-runtime-server/public/presentation-configuration", () => ({ publicBetaEnabled: async () => false }));
 vi.mock("@erpx/identity-access-ui/lib/auth-client", () => ({ authClient: { signIn: { email: vi.fn() } } }));
 
+const rustEntry = () => readFileSync(resolve(__dirname, '../../../modules/identity-access/server/src/adapters/account_entry_http.rs'), 'utf8');
 const origin = 'https://account-dev-erpx.jesadakorn.com';
 const query = (): EntryPageSearchParams => ({ widget: 'account-roles', tag: ['one', 'two'], companyId: 'acme-co', role: ['employee', 'reviewer'], from: '/holdings/acme/home?view=mine', code: 'private-code', state: 'private-state', token: 'private-token', session_token: 'private-session', _rsc: 'private-rsc' });
 const deniedReads = [reads.choices, reads.preferences, reads.access, reads.security, reads.profile, reads.products, reads.existing, reads.admin, reads.provider];
@@ -88,13 +91,21 @@ it('retains original no-query defaults and fails closed for control characters o
     expect(productEntrySsoHref({ widget: value })).toBe('/sso/start');
   }
 });
-it.each(['/my-access', '/security', '/my-profile'] as const)('preserves the actual unauthenticated %s Server-page return and blocks private reads', async path => {
-  const page = path === '/my-access' ? (await import('@erpx/product-account-ui/routes/my-access/page')).default : path === '/security' ? (await import('@erpx/product-account-ui/routes/security/page')).default : (await import('@erpx/product-account-ui/routes/my-profile/page')).default;
-  const redirect = new URL(await redirectFrom(() => page({ searchParams: Promise.resolve(query()) })), origin);
-  expect(redirect.pathname).toBe('/login');
-  assertQuery(redirect.searchParams.get('next')!, path);
-  expect(reads.session).toHaveBeenCalledTimes(1);
-  for (const read of deniedReads) expect(read).not.toHaveBeenCalled();
+it.each(['/my-access', '/security', '/my-profile'] as const)('pins the native account launch allowlist, credential strip and signed-out login bridge for %s', path => {
+  const http = rustEntry();
+  expect(http).toContain('const LAUNCH_CREDENTIALS: [&str; 5] = ["code", "state", "token", "session_token", "_rsc"];');
+  expect(http).toContain(`"${path}"`);
+  expect(http).toContain('if !LAUNCH_SELF_PATHS.contains(&pathname.as_str())');
+  expect(http).toContain('strip_credentials(&mut url);');
+  const handler = http.slice(http.indexOf('async fn launch_handler'), http.indexOf('pub fn account_launch_router'));
+  expect(handler.indexOf('account_workspace_target(&pairs[0].1)')).toBeGreaterThan(-1);
+  expect(handler.indexOf('account_workspace_target(&pairs[0].1)')).toBeLessThan(handler.indexOf('.execute(AccountLaunchRequest'));
+  expect(handler).toContain('error.message == "UNAUTHENTICATED"');
+  expect(handler).toContain('account_workspace_login_return(&destination)');
+  expect(handler).toContain('"{}/login?next={encoded}"');
+  expect(http).toContain('fn account_workspace_target_admits_only_self_paths_and_strips_credentials');
+  expect(http).toContain('fn account_workspace_signed_out_redirects_through_login_bridge');
+  expect(http).toContain('fn account_workspace_signed_in_redirects_to_clean_self_target');
 });
 it.each(['apps', 'admin', 'finance'])('preserves %s root query through its actual Server-page SSO redirect without selecting a role', async host => {
   state.host = `${host}-dev-erpx.jesadakorn.com`;
@@ -106,18 +117,22 @@ it.each(['apps', 'admin', 'finance'])('preserves %s root query through its actua
   expect(reads.session).toHaveBeenCalledTimes(1);
   for (const read of deniedReads) expect(read).not.toHaveBeenCalled();
 });
-it('retains the exact legacy self-profile query in its existing configured Account-host redirect before authentication', async () => {
-  state.host = 'console-dev-erpx.jesadakorn.com';
-  const { default: Page } = await import('@erpx/product-account-ui/routes/my-profile/page');
-  const target = new URL(await redirectFrom(() => Page({ searchParams: Promise.resolve(query()) })));
-  expect(target.origin).toBe(origin); assertQuery(target.href, '/my-profile');
-  expect(reads.session).not.toHaveBeenCalled();
+it('denies an unregistered Account host before any session backend work in the native launch handler', () => {
+  const http = rustEntry();
+  const handler = http.slice(http.indexOf('async fn launch_handler'), http.indexOf('pub fn account_launch_router'));
+  expect(handler).toContain('let Some(target) = state.targets.get(host) else {');
+  expect(handler.indexOf('state.targets.get(host)')).toBeGreaterThan(-1);
+  expect(handler.indexOf('state.targets.get(host)')).toBeLessThan(handler.indexOf('.execute(AccountLaunchRequest'));
+  expect(http).toContain('fn account_workspace_denies_foreign_hosts_and_propagates_session_denial');
+  expect(http).toContain('fn account_workspace_rejects_bad_destinations_and_methods_before_session');
 });
 it('passes the preserved real widget target through the actual central Login Server page and its existing closed Account bridge', async () => {
-  const { default: Page } = await import('@erpx/product-account-ui/routes/security/page');
-  const redirect = new URL(await redirectFrom(() => Page({ searchParams: Promise.resolve({ ...query(), widget: 'account-security-controls' }) })), origin);
+  const http = rustEntry();
+  expect(http).toContain('fn account_workspace_login_return(value: &str) -> Option<String> {');
+  expect(http).toContain('"/account/launch?next={encoded}"');
+  const next = new URL(accountSelfLoginHref('/security', { ...query(), widget: 'account-security-controls' }), origin).searchParams.get('next')!;
   const { default: Login } = await import('@erpx/platform-workplace/routes/login/page');
-  const node = findLogin(await Login({ searchParams: Promise.resolve({ next: redirect.searchParams.get('next')! }) }));
+  const node = findLogin(await Login({ searchParams: Promise.resolve({ next }) }));
   expect(node).toBeDefined(); if (!node?.props.next) throw new Error('The actual Login page did not preserve its closed return.');
   const bridge = new URL(node.props.next, origin);
   expect(bridge.pathname).toBe('/account/launch');

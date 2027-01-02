@@ -1,28 +1,43 @@
 //! Unmounted Records detail preparation. Later quotation gates and the full
 //! authority/source transaction are deliberately not satisfied by this type.
+#[cfg(test)]
 use crate::procurement_rfq_access::{
     RfqInitialRequestAccess, RfqRequestDetailEvent, RfqRequestTeamHandler,
     initial_rfq_request_access, rfq_request_detail_events, validate_rfq_request_service_scope,
 };
+#[cfg(test)]
 use crate::procurement_rfq_quantity::{RfqItemMapError, RfqMappedItems, rfq_quotation_items_json};
+#[cfg(test)]
 use erpx_files_server::public::rfq_request_attachments::{
     RfqRequestAttachment, read_rfq_request_attachments,
 };
+#[cfg(test)]
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+#[cfg(test)]
 use erpx_identity_access_server::public::rfq_request_membership::require_rfq_request_actor_unit;
+#[cfg(test)]
 use erpx_procurement_server::public::rfq_request_allocations::read_rfq_request_allocations;
+#[cfg(test)]
 use erpx_procurement_server::public::rfq_target_source::CurrentRfqTarget;
+#[cfg(test)]
 use erpx_records_server::public::rfq_request_source::{
     CurrentRfqQuotationRow, RfqRequestChild, observe_rfq_quotation_row, read_rfq_request_children,
 };
+#[cfg(test)]
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+#[cfg(test)]
 use erpx_platform_shared_server::public::BusinessError;
+#[cfg(test)]
 use erpx_support_server::public::rfq_request_access::rfq_request_team_name;
+#[cfg(test)]
 use erpx_workflow_server::public::source_ordered_json::SourceOrderedJson;
+#[cfg(test)]
 use sqlx::PgConnection;
+#[cfg(test)]
 type Error = PgTransactionError<BusinessError>;
 
 /// None of these outcomes grants request access or authorizes a command.
+#[cfg(test)]
 pub(crate) enum RfqDetailPreparation<'a> {
     NotFound,
     JsonSyntax,
@@ -35,6 +50,7 @@ pub(crate) enum RfqDetailPreparation<'a> {
     ChildAccessRequired,
     QuotationChecksRequired(RfqRequestDetailFacts<'a>),
 }
+#[cfg(test)]
 pub(crate) struct RfqRequestDetailFacts<'a> {
     current: &'a AuthorizedWorkContext,
     target: &'a CurrentRfqTarget,
@@ -47,6 +63,7 @@ pub(crate) struct RfqRequestDetailFacts<'a> {
     children: Vec<RfqRequestChild>,
     attachments: Vec<RfqRequestAttachment>,
 }
+#[cfg(test)]
 impl RfqRequestDetailFacts<'_> {
     pub(crate) fn items_json(&self) -> &str {
         &self.items_json
@@ -71,6 +88,7 @@ impl RfqRequestDetailFacts<'_> {
     }
 }
 
+#[cfg(test)]
 pub(crate) enum RfqQuotationGate {
     NotEligible,
     AllocationRequired,
@@ -79,15 +97,18 @@ pub(crate) enum RfqQuotationGate {
 /// This is still an observation, not permission to commit or a route result.
 /// The returned mapping must be retained alongside the real source witnesses;
 /// its serialized JSON must not be parsed back for in-memory decisions.
+#[cfg(test)]
 pub(crate) enum RfqQuotationItemsStage<'a> {
     NotEligible,
     MappingError(RfqItemMapError),
     Ready(RfqPreparedItems<'a>),
 }
+#[cfg(test)]
 pub(crate) struct RfqPreparedItems<'a> {
     detail: &'a RfqRequestDetailFacts<'a>,
     mapped: RfqMappedItems,
 }
+#[cfg(test)]
 impl RfqPreparedItems<'_> {
     pub(crate) fn mapped(&self) -> &RfqMappedItems {
         &self.mapped
@@ -112,6 +133,7 @@ impl RfqPreparedItems<'_> {
 
 /// Run the actual Procurement allocation read only after quotation gate and
 /// scope validation; then apply full item spread and typed-unit mapping.
+#[cfg(test)]
 pub(crate) async fn prepare_rfq_quotation_items<'a>(
     c: &mut PgConnection,
     detail: &'a RfqRequestDetailFacts<'a>,
@@ -138,6 +160,7 @@ pub(crate) async fn prepare_rfq_quotation_items<'a>(
 /// quotation gate. Beta is the trusted admission-time Identity snapshot. A
 /// successful gate still requires allocation, item mapping and same-unit
 /// source/actor/post-effect fences before it may affect any command.
+#[cfg(test)]
 pub(crate) async fn prepare_rfq_quotation_gate(
     c: &mut PgConnection,
     detail: &RfqRequestDetailFacts<'_>,
@@ -188,6 +211,7 @@ pub(crate) async fn prepare_rfq_quotation_gate(
 /// Records row. Before command use, the caller must retain/revalidate all
 /// relevant owner sources, purchase admission and post-effect fences. Disabled
 /// mode requires its own original non-wrapper path and cannot call this seam.
+#[cfg(test)]
 pub(crate) async fn prepare_rfq_request_detail_enabled<'a>(
     c: &mut PgConnection,
     current: &'a AuthorizedWorkContext,

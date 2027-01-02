@@ -35,6 +35,8 @@ use std::pin::Pin;
 pub type Error = PgTransactionError<BusinessError>;
 pub type ProvisioningEvidenceFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type ProvisioningOperationFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
 
 /// One prepared attachment binding request, mirroring the retained
 /// TS `prepareAttachmentBinding` input for this target.
@@ -62,11 +64,81 @@ pub trait ProvisioningEvidenceFiles: Send + Sync {
     ) -> ProvisioningEvidenceFuture<'a, Value>;
 }
 
-/// `$n` rendering of the pinned lock/update statements. Bind order is
-/// validated through `control_read_plan::plan` before any SQL runs,
-/// exactly as the retained TS adapter resolves the same kinds.
+pub struct ProvisioningOperationFacts {
+    pub version: i64,
+    pub status: String,
+}
+
+pub trait ProvisioningOperationPort: Send + Sync {
+    fn lock<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        operation_id: &'a str,
+        company_id: &'a str,
+    ) -> ProvisioningOperationFuture<'a, Option<ProvisioningOperationFacts>>;
+    fn advance<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        operation_id: &'a str,
+        company_id: &'a str,
+        now: i64,
+    ) -> ProvisioningOperationFuture<'a, ()>;
+}
+
+pub struct DirectProvisioningOperationPort;
+
 const LOCK_SQL: &str = "SELECT version,status FROM people_provision_operations WHERE id=$1 AND company_id=$2 FOR UPDATE";
 const UPDATE_SQL: &str = "UPDATE people_provision_operations SET version=version+1,updated_at=$3 WHERE id=$1 AND company_id=$2";
+
+impl ProvisioningOperationPort for DirectProvisioningOperationPort {
+    fn lock<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        operation_id: &'a str,
+        company_id: &'a str,
+    ) -> ProvisioningOperationFuture<'a, Option<ProvisioningOperationFacts>> {
+        Box::pin(async move {
+            plan(
+                PC_SYSTEM_EVIDENCE_LOCK_PEOPLE_PROVISION_OPERATION,
+                &[json!(operation_id), json!(company_id)],
+            )?;
+            let row = sqlx::query(LOCK_SQL)
+                .bind(operation_id)
+                .bind(company_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+            Ok(match row {
+                Some(row) => Some(ProvisioningOperationFacts {
+                    version: row.try_get("version")?,
+                    status: row.try_get("status")?,
+                }),
+                None => None,
+            })
+        })
+    }
+
+    fn advance<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        operation_id: &'a str,
+        company_id: &'a str,
+        now: i64,
+    ) -> ProvisioningOperationFuture<'a, ()> {
+        Box::pin(async move {
+            plan(
+                PC_SYSTEM_EVIDENCE_UPDATE_PEOPLE_PROVISION_OPERATION,
+                &[json!(operation_id), json!(company_id), json!(now)],
+            )?;
+            sqlx::query(UPDATE_SQL)
+                .bind(operation_id)
+                .bind(company_id)
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+            Ok(())
+        })
+    }
+}
 
 /// Bind one sanitized-evidence set to a provisioning operation.
 ///
@@ -81,18 +153,35 @@ pub async fn bind_provisioning_evidence(
     now: i64,
     files: &dyn ProvisioningEvidenceFiles,
 ) -> Result<Value, Error> {
-    plan(
-        PC_SYSTEM_EVIDENCE_LOCK_PEOPLE_PROVISION_OPERATION,
-        &[json!(operation_id), json!(company_id)],
-    )?;
-    let row = sqlx::query(LOCK_SQL)
-        .bind(operation_id)
-        .bind(company_id)
-        .fetch_optional(&mut *connection)
+    bind_provisioning_evidence_with(
+        connection,
+        company_id,
+        operation_id,
+        input,
+        idempotency_key,
+        now,
+        files,
+        &DirectProvisioningOperationPort,
+    )
+    .await
+}
+
+pub async fn bind_provisioning_evidence_with(
+    connection: &mut PgConnection,
+    company_id: &str,
+    operation_id: &str,
+    input: &SystemEvidenceInput,
+    idempotency_key: &str,
+    now: i64,
+    files: &dyn ProvisioningEvidenceFiles,
+    operations: &dyn ProvisioningOperationPort,
+) -> Result<Value, Error> {
+    let row = operations
+        .lock(&mut *connection, operation_id, company_id)
         .await?
         .ok_or_else(|| PgTransactionError::Business(owner_not_found()))?;
-    let version: i64 = row.try_get("version")?;
-    let status: String = row.try_get("status")?;
+    let version = row.version;
+    let status = row.status;
     if version != input.expected_version {
         return Err(PgTransactionError::Business(stale_version()));
     }
@@ -112,15 +201,8 @@ pub async fn bind_provisioning_evidence(
         .prepare(connection, &request)
         .await
         .map_err(PgTransactionError::Business)?;
-    plan(
-        PC_SYSTEM_EVIDENCE_UPDATE_PEOPLE_PROVISION_OPERATION,
-        &[json!(operation_id), json!(company_id), json!(now)],
-    )?;
-    sqlx::query(UPDATE_SQL)
-        .bind(operation_id)
-        .bind(company_id)
-        .bind(now)
-        .execute(&mut *connection)
+    operations
+        .advance(&mut *connection, operation_id, company_id, now)
         .await?;
     Ok(json!({
         "id": operation_id,

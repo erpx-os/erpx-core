@@ -362,23 +362,34 @@ where
     Ok(staff)
 }
 
+pub struct SaveTemplateRequest<'a> {
+    pub id: Option<&'a str>,
+    pub input: &'a SaveRoutineTemplateCommand,
+    pub clone_id: Option<&'a str>,
+    pub key: &'a str,
+    pub now: i64,
+}
+
 /// Template create, update or clone. `clone_id` narrows the command to the
 /// retained clone shape, which is a create whose source must stay visible.
 pub async fn save_template<R, S>(
     actor: &StaffTaskActor,
     repository: &mut R,
     sources: &mut S,
-    id: Option<&str>,
-    input: &SaveRoutineTemplateCommand,
-    clone_id: Option<&str>,
-    key: &str,
-    now: i64,
+    request: SaveTemplateRequest<'_>,
 ) -> Result<RoutineReceipt, R::Error>
 where
     R: RoutineCommandRepository,
     S: RoutineCommandSources,
     R::Error: From<S::Error> + From<BusinessError>,
 {
+    let SaveTemplateRequest {
+        id,
+        input,
+        clone_id,
+        key,
+        now,
+    } = request;
     actor.require_write(now)?;
     input.validate()?;
     if let Some(id) = id {
@@ -627,7 +638,7 @@ where
         key.as_str(),
         false,
         now,
-        SaveTaskMode::Routine(RoutineTaskWrite {
+        SaveTaskMode::Routine(Box::new(RoutineTaskWrite {
             template_id: template.id.clone(),
             template_version: template.version,
             branch_id: template.branch_id.clone(),
@@ -646,7 +657,7 @@ where
             require_write: true,
             require_current_staff: true,
             write_ledger: true,
-        }),
+        })),
     )
     .await
 }
@@ -795,23 +806,35 @@ where
     check_receipt(committed, &record_id, Some("paused"), version).map_err(Into::into)
 }
 
+pub struct ChangeScheduleStateRequest<'a> {
+    pub id: &'a str,
+    pub input: &'a ScheduleStateCommand,
+    pub resume: bool,
+    pub key: &'a str,
+    pub capture: Option<RoutineCapture>,
+    pub now: i64,
+}
+
 /// Pause or resume one schedule. Resume requires a published source.
 pub async fn change_schedule_state<R, S>(
     actor: &StaffTaskActor,
     repository: &mut R,
     sources: &mut S,
-    id: &str,
-    input: &ScheduleStateCommand,
-    resume: bool,
-    key: &str,
-    capture: Option<RoutineCapture>,
-    now: i64,
+    request: ChangeScheduleStateRequest<'_>,
 ) -> Result<RoutineReceipt, R::Error>
 where
     R: RoutineCommandRepository,
     S: RoutineCommandSources,
     R::Error: From<S::Error> + From<BusinessError>,
 {
+    let ChangeScheduleStateRequest {
+        id,
+        input,
+        resume,
+        key,
+        capture,
+        now,
+    } = request;
     actor.require_write(now)?;
     input.validate()?;
     crate::domain::field_policy::identifier(id)?;

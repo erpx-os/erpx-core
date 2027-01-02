@@ -1,8 +1,7 @@
 import "server-only";
-import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type {
   ProjectCostAllocationRow,
   ProjectCostSourceRow,
@@ -192,7 +191,7 @@ function configuration(raw: string | undefined): Config {
 function selectHolding(
   config: Config,
   actor: ProjectActualsActor,
-  incoming: Pick<Headers, "get">,
+  incoming: Pick<Headers, "get"> | null,
   bindMissingOrigin: boolean,
 ): Holding {
   const matches = config.holdings.filter(
@@ -202,6 +201,10 @@ function selectHolding(
   const holding = matches[0]!;
   if (holding.companyId !== undefined && holding.companyId !== actor.companyId)
     return unavailable("WORK_CONTEXT_CHANGED");
+  if (incoming === null) {
+    if (!bindMissingOrigin) return unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
+    return holding;
+  }
   const origin = incoming.get("origin");
   if (origin !== null) {
     let parsed: URL;
@@ -495,7 +498,7 @@ const rowsFrom = (value: unknown): unknown[] => {
 
 function readerFor(
   actor: ProjectActualsActor,
-  incoming: Pick<Headers, "get">,
+  incoming: Pick<Headers, "get"> | null,
   environment: Readonly<Record<string, string | undefined>>,
   transport: ActualsTransport,
   bindMissingOrigin: boolean,
@@ -540,34 +543,39 @@ function readerFor(
  */
 function createProjectSsrReader(
   actor: ProjectActualsActor,
-  incoming: Pick<Headers, "get">,
+  incoming: Pick<Headers, "get"> | null,
   environment: Readonly<Record<string, string | undefined>> = process.env,
   transport: ActualsTransport = requestTransport,
 ): ProjectActualsReader {
   return readerFor(actor, incoming, environment, transport, true);
 }
 
-/** Next throws synchronously outside a request scope, so `.catch` alone
- * never runs; read inside try/catch and treat absence as no headers. */
-async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
-  try { return await headers(); } catch { return null; }
+export function incomingHeaders(mode: "required"): Promise<Headers>;
+export function incomingHeaders(): Promise<Headers | null>;
+export async function incomingHeaders(mode?: "required"): Promise<Headers | null> {
+  try {
+    return (await currentSession()).requestHeaders;
+  } catch (error) {
+    if (mode === "required") throw error;
+    return null;
+  }
 }
 
-/** Reader bound to the current Next request headers. */
 async function nativeProjectActualsReader(
   actor: ProjectActualsActor,
 ): Promise<ProjectActualsReader> {
-  return createProjectSsrReader(actor, (await incomingHeaders()) ?? new Headers());
+  return createProjectSsrReader(actor, await incomingHeaders());
 }
 
 async function readSelectedProjectRows(
   actor: WorkContext,
   projectId: string,
   route: "work-logs" | "cost-allocations" | "cost-sources",
-  incoming: Pick<Headers, "get">,
+  supplied: Pick<Headers, "get"> | undefined,
   environment: Readonly<Record<string, string | undefined>>,
   transport: ActualsTransport,
 ): Promise<unknown[]> {
+  const incoming = supplied === undefined ? await incomingHeaders("required") : supplied;
   if (!identifier(projectId)) return unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
   const config = configuration(environment[ENV]);
   const holding = selectHolding(config, actor, incoming, true);
@@ -627,7 +635,7 @@ async function readProjectCostSources(
 export async function readSelectedProjectWorkLogs(
   actor: WorkContext,
   projectId: string,
-  incoming: Pick<Headers, "get">,
+  incoming?: Pick<Headers, "get">,
   environment: Readonly<Record<string, string | undefined>> = process.env,
   transport: ActualsTransport = requestTransport,
 ): Promise<ProjectWorkLogRow[]> {
@@ -642,7 +650,7 @@ export async function readSelectedProjectWorkLogs(
 export async function readSelectedProjectCostAllocations(
   actor: WorkContext,
   projectId: string,
-  incoming: Pick<Headers, "get">,
+  incoming?: Pick<Headers, "get">,
   environment: Readonly<Record<string, string | undefined>> = process.env,
   transport: ActualsTransport = requestTransport,
 ): Promise<ProjectCostAllocationRow[]> {

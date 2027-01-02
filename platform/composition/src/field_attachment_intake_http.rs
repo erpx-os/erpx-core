@@ -1,6 +1,6 @@
 //! Private Field visit attachment-set transport with live readiness after replay selection.
 use erpx_files_server::public::field_visit_intake::{FieldSetListRequest, FieldSetRequest};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 
 /// Supplied by trusted composition configuration, never by an HTTP request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +218,27 @@ mod tests {
             "ATTACHMENT_TARGET_REQUIRED"
         );
     }
+    #[test]
+    fn proof_keys_cover_requires_exact_company_set() {
+        let a = CompanyId::new("c001").unwrap();
+        let b = CompanyId::new("c002").unwrap();
+        let only_a = BTreeSet::from([a.clone()]);
+        let both = BTreeSet::from([a.clone(), b.clone()]);
+        let empty = BTreeSet::new();
+        assert!(proof_keys_cover(Some(&only_a), &only_a));
+        assert!(!proof_keys_cover(Some(&only_a), &both));
+        assert!(!proof_keys_cover(Some(&both), &only_a));
+        assert!(proof_keys_cover(Some(&empty), &empty));
+        assert!(!proof_keys_cover(None, &only_a));
+        assert!(!proof_keys_cover(None, &empty));
+    }
+    #[test]
+    fn isolated_identity_requires_exact_database_and_role() {
+        assert!(isolated_identity_matches("erpx_dev_files", "erpx_dev_files_app", "erpx_dev_files", "erpx_dev_files_app"));
+        assert!(!isolated_identity_matches("erpx_dev_files", "erpx_dev_files_app", "erpx_dev_h001_write", "erpx_dev_files_app"));
+        assert!(!isolated_identity_matches("erpx_dev_files", "erpx_dev_files_app", "erpx_dev_files", "erpx_dev_h001_write_app"));
+        assert!(!isolated_identity_matches("erpx_dev_files", "erpx_dev_files_app", "", ""));
+    }
 }
 
 use crate::field_attachment_intake::FieldAttachmentIntakeAuthority;
@@ -244,12 +265,22 @@ use erpx_identity_access_server::public::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
     effective_authority::{
-        HoldingWorkAuthorizer, SelectedIngressFuture, SelectedWorkIngress, WorkAuthorizationRequest,
+        HoldingWorkAuthorizer, SelectedIngressFuture, SelectedTypedRequest, SelectedWorkIngress,
+        WorkAuthorizationRequest,
     },
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{Clock, HoldingId};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use crate::files_system_scan::IsolatedFilesProof;
+use crate::runtime_database::{
+    IsolatedDatabaseBinding, RuntimeDatabase, require_trusted_files_database,
+};
+use erpx_files_server::public::attachment_scan::AttachmentScanScope;
+use sqlx::{PgConnection, PgPool};
 
 pub struct FieldIntakeTarget<C> {
     pub host: String,
@@ -304,11 +335,77 @@ pub(crate) struct HttpState<C> {
     pub(crate) scopes: Arc<dyn BusinessScopeSlugs>,
     pub(crate) targets: BTreeMap<(String, String), Arc<FieldIntakeTarget<C>>>,
 }
+pub(crate) struct IntakeState<C> {
+    pub(crate) ingress: Arc<HttpState<C>>,
+    pub(crate) isolated: BTreeMap<(String, String), Arc<IsolatedIntakeGuard>>,
+}
 pub fn field_intake_router<C: Clock + Send + Sync + 'static>(
     policy: Arc<AccountPolicy>,
     registry: Arc<ConfiguredHoldingRegistry>,
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<FieldIntakeTarget<C>>,
+) -> Result<Router, BusinessError> {
+    field_intake_router_inner(policy, registry, scopes, targets, Vec::new())
+}
+pub(crate) fn field_intake_router_isolated<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<IsolatedFieldIntakeTarget<C>>,
+    owners: &[&RuntimeDatabase],
+) -> Result<Router, BusinessError> {
+    if targets.is_empty() || owners.is_empty() {
+        return Err(isolated_unavailable());
+    }
+    let mut intake = Vec::with_capacity(targets.len());
+    let mut guards = Vec::with_capacity(targets.len());
+    for target in targets {
+        let t = &target.target;
+        let registration = policy
+            .audience(&t.host)
+            .and_then(|a| registry.expected_for_audience(&a).ok())
+            .filter(|h| h.slug == t.holding_slug && h.holding_id == t.holding)
+            .ok_or_else(isolated_unavailable)?;
+        require_trusted_files_database(Some(&target.binding), owners)
+            .map_err(|_| isolated_unavailable())?;
+        if registration.files_binding.is_empty() || target.proofs.is_empty() {
+            return Err(isolated_unavailable());
+        }
+        let proof_companies = target.proofs.keys().cloned().collect::<BTreeSet<CompanyId>>();
+        if !proof_keys_cover(t.companies.as_ref(), &proof_companies) {
+            return Err(isolated_unavailable());
+        }
+        for (company, proof) in &target.proofs {
+            if proof.holding_id() != &t.holding || proof.company_id() != company {
+                return Err(isolated_unavailable());
+            }
+            let proof_scope = AttachmentScanScope {
+                holding_id: proof.holding_id().clone(),
+                company_id: proof.company_id().clone(),
+            };
+            proof
+                .require_matches(&target.binding, &proof_scope, &registration.files_binding)
+                .map_err(|_| isolated_unavailable())?;
+        }
+        guards.push((
+            (t.host.clone(), t.holding_slug.clone()),
+            Arc::new(IsolatedIntakeGuard {
+                holding_pool: target.holding_pool.clone(),
+                binding: target.binding.clone(),
+                proofs: target.proofs.clone(),
+                files_binding: registration.files_binding.clone(),
+            }),
+        ));
+        intake.push(target.target);
+    }
+    field_intake_router_inner(policy, registry, scopes, intake, guards)
+}
+fn field_intake_router_inner<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<FieldIntakeTarget<C>>,
+    isolated: Vec<((String, String), Arc<IsolatedIntakeGuard>)>,
 ) -> Result<Router, BusinessError> {
     policy.validate()?;
     let mut map = BTreeMap::new();
@@ -331,15 +428,29 @@ pub fn field_intake_router<C: Clock + Send + Sync + 'static>(
             ));
         }
     }
+    let mut isolated_map = BTreeMap::new();
+    for (key, guard) in isolated {
+        if isolated_map.insert(key, guard).is_some() {
+            return Err(isolated_unavailable());
+        }
+    }
+    if !isolated_map.is_empty()
+        && isolated_map.keys().collect::<Vec<_>>() != map.keys().collect::<Vec<_>>()
+    {
+        return Err(isolated_unavailable());
+    }
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/field-service/attachment-sets",
             get(http_list::<C>).post(http_create::<C>),
         )
-        .with_state(Arc::new(HttpState {
-            policy,
-            scopes,
-            targets: map,
+        .with_state(Arc::new(IntakeState {
+            ingress: Arc::new(HttpState {
+                policy,
+                scopes,
+                targets: map,
+            }),
+            isolated: isolated_map,
         })))
 }
 fn wire_error() -> PgTransactionError<BusinessError> {
@@ -347,6 +458,90 @@ fn wire_error() -> PgTransactionError<BusinessError> {
 }
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+fn isolated_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ISOLATED_FILES_PILOT_UNAVAILABLE",
+        "The isolated Files pilot binding is unavailable.",
+    )
+}
+pub(crate) struct IsolatedFieldIntakeTarget<C> {
+    pub(crate) target: FieldIntakeTarget<C>,
+    pub(crate) holding_pool: PgPool,
+    pub(crate) binding: IsolatedDatabaseBinding,
+    pub(crate) proofs: BTreeMap<CompanyId, Arc<IsolatedFilesProof>>,
+}
+pub(crate) struct IsolatedIntakeGuard {
+    holding_pool: PgPool,
+    binding: IsolatedDatabaseBinding,
+    proofs: BTreeMap<CompanyId, Arc<IsolatedFilesProof>>,
+    files_binding: String,
+}
+pub(crate) fn proof_keys_cover(
+    companies: Option<&BTreeSet<CompanyId>>,
+    proof_companies: &BTreeSet<CompanyId>,
+) -> bool {
+    match companies {
+        Some(companies) => companies == proof_companies,
+        None => false,
+    }
+}
+pub(crate) fn isolated_identity_matches(
+    expected_database: &str,
+    expected_role: &str,
+    database: &str,
+    role: &str,
+) -> bool {
+    database == expected_database && role == expected_role
+}
+async fn require_isolated_intake(
+    c: &mut PgConnection,
+    guard: &IsolatedIntakeGuard,
+    holding: &HoldingId,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    use sqlx::Row as _;
+    let row = sqlx::query("SELECT current_database()::text AS database,current_user::text AS role")
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|_| isolated_unavailable())?;
+    let database: String = row.try_get("database").map_err(|_| isolated_unavailable())?;
+    let role: String = row.try_get("role").map_err(|_| isolated_unavailable())?;
+    let proof = guard.proofs.get(company).ok_or_else(isolated_unavailable)?;
+    if !isolated_identity_matches(proof.database(), proof.role(), &database, &role) {
+        return Err(isolated_unavailable());
+    }
+    let scope = AttachmentScanScope {
+        holding_id: holding.clone(),
+        company_id: company.clone(),
+    };
+    proof.require_matches(&guard.binding, &scope, &guard.files_binding)
+}
+async fn require_holding_company_authority(
+    pool: &PgPool,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    let mut connection = pool.acquire().await.map_err(|_| isolated_unavailable())?;
+    let assigned = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE company_id=$1)",
+    )
+    .bind(company.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| isolated_unavailable())?;
+    let roles = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM iam_roles WHERE company_id=$1 AND status='active')",
+    )
+    .bind(company.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| isolated_unavailable())?;
+    if assigned && roles {
+        Ok(())
+    } else {
+        Err(isolated_unavailable())
+    }
 }
 pub(crate) fn response(
     result: Result<serde_json::Value, PgTransactionError<BusinessError>>,
@@ -576,16 +771,19 @@ pub(crate) fn ingress<C>(
     Ok((target, host, inbound.into_proof(), selection))
 }
 async fn http_list<C: Clock + Send + Sync + 'static>(
-    State(state): State<Arc<HttpState<C>>>,
+    State(state): State<Arc<IntakeState<C>>>,
     Path(slug): Path<String>,
     RawQuery(raw): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let result=async {
-        let (target,host,proof,selection)=ingress(&state,&headers,slug,false)?;
+        let (target,host,proof,mut selection)=ingress(&state.ingress,&headers,slug,false)?;
+        let guard=state.isolated.get(&(target.host.clone(),target.holding_slug.clone())).cloned();
+        if let Some(guard)=guard.as_deref(){let request=selection()?;require_holding_company_authority(&guard.holding_pool,&request.company_id).await?;selection=Box::new(move||Ok::<_,BusinessError>(request)) as SelectionResolver;}
         let action_target=target.clone();
-        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(&host,proof,selection,access(),crate::field_attachment::FieldAttachmentReadSources,move|_:&SelectedWorkIngress<'_>|->SelectedIngressFuture<ListIngress,BusinessError>{let raw=raw.clone();Box::pin(async move{query(raw.as_deref())})},|_,e|Err(e),move|c,actor,input:ListIngress,_fence|{let target=action_target.clone();Box::pin(async move{
+        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host:&host,proof,input:selection,access:access(),preparation:crate::field_attachment::FieldAttachmentReadSources},move|_:&SelectedWorkIngress<'_>|->SelectedIngressFuture<ListIngress,BusinessError>{let raw=raw.clone();Box::pin(async move{query(raw.as_deref())})},|_,e|Err(e),move|c,actor,input:ListIngress,_fence|{let target=action_target.clone();let guard=guard.clone();Box::pin(async move{
             target.require_company(actor)?;let company=actor.selection().workspace().company_id.clone();
+            if let Some(guard)=guard.as_deref(){require_isolated_intake(&mut *c,guard,&target.holding,&company).await?;}
             let read_only=target.policy.require_read()?;
             if input.never_matches {return Err(erpx_platform_runtime_server::public::postgres::PersistenceError::new("FILES_VERSION_BIND_INVALID").into());}
             if !erpx_files_server::public::field_visit_intake::field_set_query_has_rows(c,actor,&input.request,read_only).await? {return Ok(Ok(serde_json::Value::Array(Vec::new())));}
@@ -599,22 +797,24 @@ async fn http_list<C: Clock + Send + Sync + 'static>(
     response(result, false)
 }
 async fn http_create<C: Clock + Send + Sync + 'static>(
-    State(state): State<Arc<HttpState<C>>>,
+    State(state): State<Arc<IntakeState<C>>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
     let result=async {
-        let (target,host,proof,selection)=ingress(&state,&parts.headers,slug,true)?;
+        let (target,host,proof,mut selection)=ingress(&state.ingress,&parts.headers,slug,true)?;
         let key=unique_request_header(&parts.headers,"idempotency-key").map_err(|_|BusinessError::invalid("COMMAND_KEY_REQUIRED","A valid Idempotency-Key is required.")).and_then(|v|v.map(str::to_owned).ok_or_else(||BusinessError::invalid("COMMAND_KEY_REQUIRED","A valid Idempotency-Key is required.")));
         let body=Arc::new(tokio::sync::Mutex::new(Some(body)));let cache=Arc::new(tokio::sync::OnceCell::<Option<Vec<u8>>>::new());
-        let action_target=target.clone();let ingress_target=target.clone();
-        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(&host,proof,selection,access(),FieldAttachmentIntakeCommandSources,move|selected:&SelectedWorkIngress<'_>|->SelectedIngressFuture<(FieldSetRequest,String),BusinessError>{let valid=selected.holding_id()==&ingress_target.holding&&match &ingress_target.company { crate::service_company_ownership::ServiceCompanyOwnership::Fixed(company)=>selected.company_id()==company, crate::service_company_ownership::ServiceCompanyOwnership::RegisteredHolding=>true };let body=body.clone();let cache=cache.clone();let key=key.clone();let policy=ingress_target.policy;Box::pin(async move{
+        let action_target=target.clone();let ingress_target=target.clone();let guard=state.isolated.get(&(target.host.clone(),target.holding_slug.clone())).cloned();
+        if let Some(guard)=guard.as_deref(){let request=selection()?;require_holding_company_authority(&guard.holding_pool,&request.company_id).await?;selection=Box::new(move||Ok::<_,BusinessError>(request)) as SelectionResolver;}
+        target.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host:&host,proof,input:selection,access:access(),preparation:FieldAttachmentIntakeCommandSources},move|selected:&SelectedWorkIngress<'_>|->SelectedIngressFuture<(FieldSetRequest,String),BusinessError>{let valid=selected.holding_id()==&ingress_target.holding&&match &ingress_target.company { crate::service_company_ownership::ServiceCompanyOwnership::Fixed(company)=>selected.company_id()==company, crate::service_company_ownership::ServiceCompanyOwnership::RegisteredHolding=>true };let body=body.clone();let cache=cache.clone();let key=key.clone();let policy=ingress_target.policy;Box::pin(async move{
             if !valid{return Err(missing());}
             let bytes=cache.get_or_init(||async{let body=body.lock().await.take()?;axum::body::to_bytes(body,2*1024*1024).await.ok().map(|v|v.to_vec())}).await.as_ref().ok_or_else(invalid)?;
             let input=parse_create(bytes)?;let key=key?;erpx_workflow_server::public::commands::validate_key(&key)?;policy.require_create()?;Ok((input,key))
-        })},|_,e|Err(e),move|c,actor,(input,key):(FieldSetRequest,String),fence|{let target=action_target.clone();Box::pin(async move{
+        })},|_,e|Err(e),move|c,actor,(input,key):(FieldSetRequest,String),fence|{let target=action_target.clone();let guard=guard.clone();Box::pin(async move{
             target.require_company(actor)?;let company=actor.selection().workspace().company_id.clone();
+            if let Some(guard)=guard.as_deref(){require_isolated_intake(&mut *c,guard,&target.holding,&company).await?;}
             let availability=FieldIntakeAvailability {uploads_frozen:target.policy.uploads_frozen,scanner_ready:false,preview_ready:false};
             let value=execute_field_attachment_intake_with_live_readiness(c,FieldAttachmentIntakeCommand {actor,fence,holding:&target.holding,company:&company,catalogue:&target.catalogue,clock:target.clock.as_ref(),input:&input,key:&key,availability:&availability},target.readiness.as_ref()).await?;
             let data = crate::field_attachment_intake_contracts::checked_field_intake_set(value.data).map_err(|_|wire_error())?;

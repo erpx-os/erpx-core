@@ -114,7 +114,7 @@ pub async fn read_field_journal_flow_basis(
     let rows:Vec<Value>=sqlx::query_scalar("SELECT to_jsonb(e) FROM flow_events e WHERE company_id=$1 AND kind='journal' AND record_id=$2 ORDER BY created_at,id LIMIT 10001 FOR SHARE").bind(company.as_str()).bind(id).fetch_all(&mut *c).await?;
     if defaults.len() > 1000
         || rows.len() > 10000
-        || route.as_ref().is_some_and(|r| r.to_string().len() > 65536)
+        || route.as_ref().is_some_and(|r| r.to_string().chars().count() > 65536)
     {
         return Err(changed());
     }

@@ -126,7 +126,8 @@
   {
     "id": "it_admin",
     "modules": [
-      "collaboration"
+      "collaboration",
+      "identity_access"
     ]
   },
   {
@@ -140,14 +141,16 @@
     "id": "people_manager",
     "modules": [
       "people_payroll",
-      "collaboration"
+      "collaboration",
+      "talent"
     ]
   },
   {
     "id": "hr_admin",
     "modules": [
       "people_payroll",
-      "collaboration"
+      "collaboration",
+      "talent"
     ]
   },
   {
@@ -189,7 +192,8 @@
       "crm",
       "customer_360",
       "inventory",
-      "support"
+      "support",
+      "ecommerce"
     ]
   },
   {
@@ -198,9 +202,11 @@
       "sales",
       "crm",
       "customer_360",
+      "customer_authority",
       "inventory",
       "support",
-      "marketing"
+      "marketing",
+      "ecommerce"
     ]
   },
   {
@@ -237,7 +243,8 @@
     "modules": [
       "finance",
       "people_payroll",
-      "inventory"
+      "inventory",
+      "identity_access"
     ]
   }
 ]

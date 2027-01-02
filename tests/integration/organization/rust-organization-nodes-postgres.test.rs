@@ -145,16 +145,19 @@ async fn seed(pool: &erpx_platform_runtime_server::public::postgres::DatabasePoo
          INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) \
          VALUES('person-owner','owner','company','Owner','TH','active',1,'fixture',0,0), \
                ('person-reviewer','reviewer','company','Reviewer','TH','active',1,'fixture',0,0), \
-               ('person-member','member','company','Member','TH','active',1,'fixture',0,0);\
+               ('person-member','member','company','Member','TH','active',1,'fixture',0,0), \
+               ('person-foreign-reviewer','foreign-reviewer','foreign','Foreign Reviewer','TH','active',1,'fixture',0,0);\
          INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) \
          VALUES('company','owner','local:owner','person-owner','active','local',1), \
                ('company','reviewer','local:reviewer','person-reviewer','active','local',1), \
-               ('company','member','local:member','person-member','active','local',1);\
+               ('company','member','local:member','person-member','active','local',1), \
+               ('foreign','foreign-reviewer','local:foreign-reviewer','person-foreign-reviewer','active','local',1);\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
          VALUES('assignment-owner','owner','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
                ('assignment-reviewer','reviewer','custom_organization','[\"people\"]','company',0,9999999999999,1,'holding'), \
                ('assignment-branch','member','custom_organization','[\"people\"]','company',0,9999999999999,1,'branch'), \
-               ('assignment-member','member','custom_organization','[\"people\"]','company',0,9999999999999,1,'department');\
+               ('assignment-member','member','custom_organization','[\"people\"]','company',0,9999999999999,1,'department'), \
+               ('assignment-foreign-reviewer','foreign-reviewer','custom_organization','[\"people\"]','foreign',0,9999999999999,1,'holding');\
          UPDATE assignments SET branch_id='branch',scope_node_id='branch' WHERE id='assignment-branch';\
          UPDATE assignments SET branch_id='branch',scope_node_id='department' WHERE id='assignment-member';",
     )
@@ -252,6 +255,34 @@ async fn node_lifecycle_is_independent_reviewed_replay_safe_and_immutable() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 1));
+
+        let cross_user_replay = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        reviewer(),
+                        "organization-create-branch-0001",
+                        None,
+                        change("create", "branch", Some("alpha"), "Alpha branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(cross_user_replay, "IDEMPOTENCY_CONFLICT");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM organization_node_changes WHERE id='org-change-organization-create-branch-0001'), \
+             (SELECT count(*) FROM organization_node_change_events WHERE change_id='org-change-organization-create-branch-0001'), \
+             (SELECT count(*) FROM command_receipts WHERE command_id='organization-create-branch-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
 
         let self_review = PgUnitOfWork::new(pool.clone())
             .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -626,7 +657,7 @@ async fn company_isolation_scope_stale_versions_and_authority_revocation_fail_cl
                         actor(
                             "foreign",
                             "foreign-reviewer",
-                            "assignment-reviewer",
+                            "assignment-foreign-reviewer",
                             OrganizationScopeKind::Holding,
                             None,
                             None,
@@ -698,6 +729,108 @@ async fn company_isolation_scope_stale_versions_and_authority_revocation_fail_cl
                 .unwrap()
                 .eq(&false)
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_or_expired_assignment_retry_never_replays_stored_result() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let clock = TestClock;
+        let created = run(pool.clone(), move |connection| {
+            Box::pin(async move {
+                let mut ports = PgOrganizationNodes::new(connection);
+                save_change(
+                    &mut ports,
+                    owner(),
+                    "organization-revoked-retry-0001",
+                    None,
+                    change("create", "branch", Some("alpha"), "Alpha branch", None),
+                    true,
+                    &clock,
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    error => panic!("unexpected persistence {error:?}"),
+                })
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(created["state"], "submitted");
+        let conflicted = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        owner(),
+                        "organization-revoked-retry-0001",
+                        None,
+                        change("create", "branch", Some("beta"), "Beta branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(conflicted, "IDEMPOTENCY_CONFLICT");
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=2 WHERE id='assignment-owner'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let revoked_retry = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        owner(),
+                        "organization-revoked-retry-0001",
+                        None,
+                        change("create", "branch", Some("alpha"), "Alpha branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(revoked_retry, "ORGANIZATION_AUTHORITY_CHANGED");
+        sqlx::query("UPDATE assignments SET revoked_at=NULL,valid_until=1700000000000 WHERE id='assignment-owner'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let expired_retry = PgUnitOfWork::new(pool.clone())
+            .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let mut ports = PgOrganizationNodes::new(connection);
+                    save_change(
+                        &mut ports,
+                        owner(),
+                        "organization-revoked-retry-0001",
+                        None,
+                        change("create", "branch", Some("alpha"), "Alpha branch", None),
+                        true,
+                        &clock,
+                    )
+                    .await
+                })
+            })
+            .await;
+        business(expired_retry, "ORGANIZATION_AUTHORITY_CHANGED");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM organization_node_changes WHERE id='org-change-organization-revoked-retry-0001'), \
+             (SELECT count(*) FROM organization_node_change_events WHERE change_id='org-change-organization-revoked-retry-0001'), \
+             (SELECT count(*) FROM command_receipts WHERE command_id='organization-revoked-retry-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
     })
     .await;
 }

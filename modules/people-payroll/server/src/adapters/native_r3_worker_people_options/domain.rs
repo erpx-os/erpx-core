@@ -44,6 +44,22 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
+pub fn hr_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "HR_SETTINGS_FORBIDDEN",
+        "Your role cannot access this HR setting.",
+    )
+}
+
+pub fn scope_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "PROJECT_WORKER_SCOPE_REQUIRED",
+        "Choose the current authorized Company workspace.",
+    )
+}
+
 /// Bounded Company identity validation. The value travels only as a bind
 /// parameter; this check rejects anything that could be mistaken for SQL.
 pub fn valid_id(value: &str) -> bool {
@@ -57,7 +73,7 @@ pub fn valid_id(value: &str) -> bool {
 
 /// The query is a trimmed display-name substring, never an identifier.
 pub fn valid_query(value: &str) -> bool {
-    value.len() <= MAX_QUERY
+    value.encode_utf16().count() <= MAX_QUERY
 }
 
 #[cfg(test)]
@@ -78,5 +94,13 @@ mod tests {
         assert!(valid_query(""));
         assert!(valid_query("Ana"));
         assert!(!valid_query(&"x".repeat(MAX_QUERY + 1)));
+    }
+
+    #[test]
+    fn query_bound_counts_characters_not_bytes() {
+        assert!(valid_query(&"ก".repeat(MAX_QUERY)));
+        assert!(!valid_query(&"ก".repeat(MAX_QUERY + 1)));
+        assert!(valid_query(&"😀".repeat(MAX_QUERY / 2)));
+        assert!(!valid_query(&"😀".repeat(MAX_QUERY / 2 + 1)));
     }
 }

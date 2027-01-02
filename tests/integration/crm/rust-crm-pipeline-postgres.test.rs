@@ -20,8 +20,9 @@ use erpx_crm_server::public::activity_source::{
     lock_crm_reviewed_account_link_sources,
 };
 use erpx_crm_server::public::leads_native::{
-    LeadActor, LeadChangeInput, LeadCreateInput, OpportunityChangeInput, PgCrmLeadCommands,
-    apply_crm_qualification, apply_crm_qualification_retained, change_lead, create_lead,
+    CrmQualificationArgs, LeadActor, LeadChangeInput, LeadCreateInput, OpportunityChangeInput,
+    PgCrmLeadCommands, apply_crm_qualification, apply_crm_qualification_retained, change_lead,
+    create_lead,
 };
 use erpx_crm_server::public::pipeline::{
     CrmPipelineActor, CrmPipelineCustomerDirectory, CrmPipelineEntitlement,
@@ -54,8 +55,8 @@ async fn qualification_owner_effect_retains_exact_value_and_both_events() {
         assert_eq!(before,("open".into(),1,0,None));
         let mut wrong_actor = manager.clone(); wrong_actor.user_id = "different".into(); wrong_actor.same_person_ids = vec!["owner".into()];
         assert_eq!(business(PgCrmLeadCommands::new(&mut tx).prepare_crm_qualification(&wrong_actor, "page-01", &input).await.err().unwrap()).code, "CRM_OWNER_REQUIRED");
-        assert_eq!(business(apply_crm_qualification(&mut tx, &wrong_actor, "page-01", "qualify-wrong", &input, "THB", &link, NOW.get()).await.unwrap_err()).code, "CRM_OWNER_REQUIRED");
-        let retained = apply_crm_qualification_retained(&mut tx, &manager, "page-01", "qualify-date", &input, "THB", &link, NOW.get()).await.unwrap();
+        assert_eq!(business(apply_crm_qualification(&mut tx, CrmQualificationArgs { actor: &wrong_actor, lead_id: "page-01", command_key: "qualify-wrong", input: &input, currency: "THB", link: &link, now: NOW.get() }).await.unwrap_err()).code, "CRM_OWNER_REQUIRED");
+        let retained = apply_crm_qualification_retained(&mut tx, CrmQualificationArgs { actor: &manager, lead_id: "page-01", command_key: "qualify-date", input: &input, currency: "THB", link: &link, now: NOW.get() }).await.unwrap();
         retained.require_current(&mut tx).await.unwrap();
         let owned = retained.retain_owned();
         owned.require_current(&mut tx, &link).await.unwrap();
@@ -85,26 +86,26 @@ async fn qualification_owner_effect_retains_exact_value_and_both_events() {
         for (lead_id, key, value, expected) in [("page-02", "money-tenth", "1.1", 110_i64), ("page-03", "money-cent", "1.01", 101), ("page-04", "money-leading", "0001.01", 101)] {
             let link = inspect_crm_reviewed_account_link(&mut tx, CrmReviewedAccountLinkRequest { company_id: CompanyId::new("company").unwrap(), branch_id: Some("branch".into()), department_id: None, lead_id: lead_id.into(), finance_party_id: "customer".into() }).await.unwrap();
             let mut amount = input.clone(); amount.expected_value = Some(value.into());
-            let id = apply_crm_qualification(&mut tx, &manager, lead_id, key, &amount, "THB", &link, NOW.get()).await.unwrap();
+            let id = apply_crm_qualification(&mut tx, CrmQualificationArgs { actor: &manager, lead_id, command_key: key, input: &amount, currency: "THB", link: &link, now: NOW.get() }).await.unwrap();
             let stored: i64 = sqlx::query_scalar("SELECT expected_minor FROM crm_opportunities WHERE id=$1").bind(id).fetch_one(&mut *tx).await.unwrap();
             assert_eq!(stored, expected, "{value}");
         }
         let failure_link = inspect_crm_reviewed_account_link(&mut tx, CrmReviewedAccountLinkRequest { company_id: CompanyId::new("company").unwrap(), branch_id: Some("branch".into()), department_id: None, lead_id: "page-05".into(), finance_party_id: "customer".into() }).await.unwrap();
         sqlx::raw_sql("CREATE FUNCTION crm_test_qualification_drift() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='opportunity-trigger-drift' THEN NEW.expected_minor=NEW.expected_minor+1; END IF; RETURN NEW; END $$; CREATE TRIGGER crm_test_qualification_drift BEFORE INSERT ON crm_opportunities FOR EACH ROW EXECUTE FUNCTION crm_test_qualification_drift()").execute(&mut *tx).await.unwrap();
-        let drift=apply_crm_qualification_retained(&mut tx,&manager,"page-05","trigger-drift",&input,"THB",&failure_link,NOW.get()).await.err().unwrap();
+        let drift=apply_crm_qualification_retained(&mut tx,CrmQualificationArgs{actor:&manager,lead_id:"page-05",command_key:"trigger-drift",input:&input,currency:"THB",link:&failure_link,now:NOW.get()}).await.err().unwrap();
         assert_eq!(business(drift).code,"CRM_QUALIFICATION_CHANGED");
         let drift_count:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM crm_opportunities WHERE id='opportunity-trigger-drift')+(SELECT count(*) FROM crm_case_events WHERE id IN ('crm-event-trigger-drift-deal','crm-event-trigger-drift-lead'))").fetch_one(&mut *tx).await.unwrap();
         assert_eq!(drift_count,0);
         sqlx::raw_sql("CREATE FUNCTION crm_test_lead_drift() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id='page-05' AND NEW.status='qualified' THEN NEW.title='Trigger changed source'; END IF; RETURN NEW; END $$; CREATE TRIGGER crm_test_lead_drift BEFORE UPDATE ON crm_leads FOR EACH ROW EXECUTE FUNCTION crm_test_lead_drift()").execute(&mut *tx).await.unwrap();
-        let lead_drift=apply_crm_qualification_retained(&mut tx,&manager,"page-05","lead-drift",&input,"THB",&failure_link,NOW.get()).await.err().unwrap();
+        let lead_drift=apply_crm_qualification_retained(&mut tx,CrmQualificationArgs{actor:&manager,lead_id:"page-05",command_key:"lead-drift",input:&input,currency:"THB",link:&failure_link,now:NOW.get()}).await.err().unwrap();
         assert_eq!(business(lead_drift).code,"CRM_QUALIFICATION_CHANGED");
-        let old_wrapper_drift=apply_crm_qualification(&mut tx,&manager,"page-05","wrapper-drift",&input,"THB",&failure_link,NOW.get()).await.unwrap_err();
+        let old_wrapper_drift=apply_crm_qualification(&mut tx,CrmQualificationArgs{actor:&manager,lead_id:"page-05",command_key:"wrapper-drift",input:&input,currency:"THB",link:&failure_link,now:NOW.get()}).await.unwrap_err();
         assert_eq!(business(old_wrapper_drift).code,"CRM_QUALIFICATION_CHANGED");
         let original:(String,String,i64,i64)=sqlx::query_as("SELECT title,status,version,(SELECT count(*) FROM crm_opportunities WHERE id='opportunity-lead-drift') FROM crm_leads WHERE id='page-05'").fetch_one(&mut *tx).await.unwrap();
         assert_eq!(original,("Pipeline page 5".into(),"open".into(),1,0));
         let wrapper_count:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM crm_opportunities WHERE id='opportunity-wrapper-drift')+(SELECT count(*) FROM crm_case_events WHERE id IN ('crm-event-wrapper-drift-deal','crm-event-wrapper-drift-lead'))").fetch_one(&mut *tx).await.unwrap();
         assert_eq!(wrapper_count,0);
-        let failure = apply_crm_qualification(&mut tx, &manager, "page-05", "forced", &input, "THB", &failure_link, NOW.get()).await.unwrap_err();
+        let failure = apply_crm_qualification(&mut tx, CrmQualificationArgs { actor: &manager, lead_id: "page-05", command_key: "forced", input: &input, currency: "THB", link: &failure_link, now: NOW.get() }).await.unwrap_err();
         assert!(matches!(failure, PgTransactionError::Persistence(ref error) if error.sql_state() == Some("23505")));
         let after_failure: (String, i64, i64) = sqlx::query_as("SELECT status,version,(SELECT count(*) FROM crm_opportunities WHERE id='opportunity-forced') FROM crm_leads WHERE id='page-05'").fetch_one(&mut *tx).await.unwrap();
         assert_eq!(after_failure, ("open".into(), 1, 0));
@@ -120,7 +121,7 @@ async fn qualification_owner_effect_retains_exact_value_and_both_events() {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *committed).await.unwrap();
         lock_crm_reviewed_account_link_sources(&mut committed).await.unwrap();
         let link = inspect_crm_reviewed_account_link(&mut committed, CrmReviewedAccountLinkRequest { company_id: CompanyId::new("company").unwrap(), branch_id: Some("branch".into()), department_id: None, lead_id: "page-01".into(), finance_party_id: "customer".into() }).await.unwrap();
-        apply_crm_qualification(&mut committed, &manager, "page-01", "qualify-commit", &input, "THB", &link, NOW.get()).await.unwrap();
+        apply_crm_qualification(&mut committed, CrmQualificationArgs { actor: &manager, lead_id: "page-01", command_key: "qualify-commit", input: &input, currency: "THB", link: &link, now: NOW.get() }).await.unwrap();
         committed.commit().await.unwrap();
         let stored: (String, i64, i64, String, i64) = sqlx::query_as("SELECT l.status,l.version,o.expected_minor,o.close_date,(SELECT count(*) FROM crm_case_events e WHERE e.lead_id=l.id AND e.action='qualify') FROM crm_leads l JOIN crm_opportunities o ON o.lead_id=l.id WHERE l.id='page-01' AND o.id='opportunity-qualify-commit'").fetch_one(pool.raw()).await.unwrap();
         assert_eq!(stored, ("qualified".into(), 2, 99_999_999_999_999, "0000-02-29".into(), 2));
@@ -479,13 +480,15 @@ async fn owner_source_creates_identity_qualifies_links_quote_and_wins() {
         assert_eq!((prepared.record.version, prepared.record.owner_id.as_str()), (1, "owner"));
         let qualified = apply_crm_qualification_retained(
             &mut tx,
-            &actor,
-            "lead-flow-create",
-            "flow-qualify",
-            &qualify,
-            "THB",
-            &link,
-            NOW.get() + 1,
+            CrmQualificationArgs {
+                actor: &actor,
+                lead_id: "lead-flow-create",
+                command_key: "flow-qualify",
+                input: &qualify,
+                currency: "THB",
+                link: &link,
+                now: NOW.get() + 1,
+            },
         )
         .await
         .unwrap();
@@ -2360,5 +2363,95 @@ async fn sales_report_preserves_bangkok_cohort_scope_and_source_availability() {
         assert_eq!(campaign.report["metrics"][0]["drilldown"], json!(["lead-discovery"]));
         assert_eq!(campaign.options["campaigns"], json!([{"id":"report-campaign","name":"Demo campaign"}]));
         tx.rollback().await.unwrap();
+    }).await;
+}
+
+#[tokio::test]
+async fn closed_deal_is_not_counted_twice_when_external_close_is_replayed() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,source_id,version,created_by,created_at,updated_at) VALUES \
+             ('replay-quote','company','branch',NULL,'quote','Q-REPLAY','customer','THB','2026-11-01','2026-12-01','confirmed',4321,0,NULL,1,'owner',100,100),\
+             ('replay-sale','company','branch',NULL,'sales','S-REPLAY','customer','THB','2026-11-01','2026-12-01','confirmed',4321,0,'replay-quote',1,'owner',100,100)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let actor = LeadActor { user_id: "owner".into(), company_id: "company".into(), can_read: true, can_sales: true, can_manage: false, can_pms: false, can_support: false, same_person_ids: vec![] };
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        let link = OpportunityChangeInput {
+            action: "link-quote".into(), expected_version: 1, lead_version: 2,
+            quote_id: Some("replay-quote".into()), quote_version: Some(1),
+            loss_reason: None, sales_id: None, sales_version: None,
+            reservation_id: None, property_id: None, reason: "Approved quotation linked".into(),
+        };
+        let mut prepared = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &link).await.unwrap();
+        prepared.reference_minor = Some(4321);
+        let linked = PgCrmLeadCommands::new(&mut tx).apply_opportunity_change(&actor, "lead-proposal", "replay-link-quote", prepared, NOW.get()).await.unwrap();
+        assert_eq!((linked.facts().lead_version, linked.facts().opportunity_version, linked.facts().stage.as_str()), (3, 2, "proposal"));
+        sqlx::query("UPDATE commerce_orders SET state='converted' WHERE id='replay-quote'").execute(&mut *tx).await.unwrap();
+        let win = OpportunityChangeInput {
+            action: "win".into(), expected_version: 2, lead_version: 3,
+            quote_id: None, quote_version: None, loss_reason: None,
+            sales_id: Some("replay-sale".into()), sales_version: Some(1),
+            reservation_id: None, property_id: None, reason: "Confirmed source sales order wins".into(),
+        };
+        let mut first = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &win).await.unwrap();
+        first.reference_minor = Some(4321);
+        let mut replay = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &win).await.unwrap();
+        replay.reference_minor = Some(4321);
+        let won = PgCrmLeadCommands::new(&mut tx).apply_opportunity_change(&actor, "lead-proposal", "replay-win", first, NOW.get() + 1).await.unwrap();
+        assert_eq!((won.facts().lead_version, won.facts().opportunity_version, won.facts().stage.as_str()), (4, 3, "won"));
+        won.require_current(&mut tx).await.unwrap();
+        let replay_error = PgCrmLeadCommands::new(&mut tx).apply_opportunity_change(&actor, "lead-proposal", "replay-win", replay, NOW.get() + 1).await.err().unwrap();
+        assert_eq!(business(replay_error).code, "CRM_OPPORTUNITY_STATE_CHANGED");
+        let effects: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM crm_case_events WHERE lead_id='lead-proposal' AND action='win'),(SELECT count(*) FROM crm_case_events WHERE lead_id='lead-proposal')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(effects, (1, 4));
+        tx.commit().await.unwrap();
+
+        let read_won = |pool: DatabasePool| async move {
+            PgUnitOfWork::new(pool).run::<String, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                Box::pin(async move {
+                    let current = self::actor("company", None, None, &["commerce.read", "commerce.sales"]);
+                    let mut reader = PgCrmPipelineRead::new(connection);
+                    let mut people = People;
+                    let mut customers = Customers;
+                    let mut packages = Packages;
+                    let page = crm_pipeline(&current, &CrmPipelineQuery::default(), &mut reader, &mut people, &mut customers, &mut packages, NOW).await?;
+                    Ok(page.forecast["THB"].won_minor.clone())
+                })
+            }).await
+        };
+        assert_eq!(read_won(pool.clone()).await.unwrap(), "9321");
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
+        let stale = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &win).await.err().unwrap();
+        assert_eq!(business(stale).code, "CRM_LEAD_VERSION_CHANGED");
+        let fresh = OpportunityChangeInput { expected_version: 3, lead_version: 4, ..win.clone() };
+        let closed = PgCrmLeadCommands::new(&mut tx).prepare_opportunity_change(&actor, "lead-proposal", &fresh).await.err().unwrap();
+        assert_eq!(business(closed).code, "CRM_STATE_CHANGED");
+        tx.rollback().await.unwrap();
+
+        assert_eq!(read_won(pool.clone()).await.unwrap(), "9321");
+        let stored: (String, i64, i64, Option<String>, String, i64) = sqlx::query_as(
+            "SELECT o.stage,o.version,o.expected_minor,o.sales_id,o.win_source,l.version FROM crm_opportunities o JOIN crm_leads l ON l.id=o.lead_id WHERE o.id='opp-proposal'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(stored, ("won".into(), 3, 4321, Some("replay-sale".into()), "sales".into(), 4));
+        let win_events: i64 = sqlx::query_scalar("SELECT count(*) FROM crm_case_events WHERE lead_id='lead-proposal' AND action='win'")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(win_events, 1);
     }).await;
 }

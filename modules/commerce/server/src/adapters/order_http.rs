@@ -6,6 +6,9 @@
 //! normal Account session, current Company/branch/department authority,
 //! feature/package admission and serializable owner unit remain composition
 //! responsibilities supplied through the backend trait.
+use crate::adapters::native_commerce_read_exec::{
+    CommerceReadTarget, run_lock_on_pool,
+};
 use crate::adapters::receipt_http::{allowed, optional_date, optional_text, parse_milli};
 use crate::domain::fulfillment::ServiceCompletionLineInput;
 use crate::domain::order::{
@@ -24,6 +27,7 @@ use erpx_platform_runtime_server::public::http_support::{
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use serde_json::{Map, Value};
+use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -41,6 +45,9 @@ pub enum CommerceOrderHttpCommand {
     Detail {
         order_id: String,
     },
+    Fulfillments {
+        order_id: String,
+    },
     Transition {
         order_id: String,
         idempotency_key: String,
@@ -51,7 +58,7 @@ pub enum CommerceOrderHttpCommand {
     Save {
         order_id: Option<String>,
         idempotency_key: String,
-        input: SaveOrderInput,
+        input: Box<SaveOrderInput>,
     },
     Fulfill {
         order_id: String,
@@ -83,7 +90,9 @@ impl CommerceOrderHttpCommand {
     /// the full selected context with the appropriate read/mutation rules.
     pub fn selection_operation(&self) -> CommerceSelectionOperation {
         match self {
-            Self::Detail { .. } => CommerceSelectionOperation::RenderedRead,
+            Self::Detail { .. } | Self::Fulfillments { .. } => {
+                CommerceSelectionOperation::RenderedRead
+            }
             Self::Transition { .. } | Self::Save { .. } | Self::Fulfill { .. } => {
                 CommerceSelectionOperation::Mutation
             }
@@ -210,6 +219,7 @@ pub struct CommerceSalesDeliveryHttpTarget {
 pub struct CommerceOrderHttpState {
     targets: BTreeMap<(String, String), CommerceOrderHttpTarget>,
     delivery: BTreeMap<(String, String), CommerceSalesDeliveryHttpTarget>,
+    read_pools: BTreeMap<(String, String), PgPool>,
     policy: CommerceOriginPolicy,
 }
 
@@ -294,7 +304,7 @@ impl CommerceOrderHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -314,6 +324,7 @@ impl CommerceOrderHttpState {
         Ok(Self {
             targets: configured,
             delivery: BTreeMap::new(),
+            read_pools: BTreeMap::new(),
             policy,
         })
     }
@@ -329,7 +340,7 @@ impl CommerceOrderHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -347,6 +358,34 @@ impl CommerceOrderHttpState {
             }
         }
         self.delivery = configured;
+        Ok(self)
+    }
+
+    pub fn with_read_pools(
+        mut self,
+        pools: Vec<(CommerceReadTarget, PgPool)>,
+    ) -> Result<Self, BusinessError> {
+        let mut configured = BTreeMap::new();
+        for (target, pool) in pools {
+            if target.host.is_empty()
+                || target.holding_slug.is_empty()
+                || target.holding_slug.chars().count() > 128
+                || !target.holding_slug.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'-')
+                })
+                || configured
+                    .insert((target.host.clone(), target.holding_slug.clone()), pool)
+                    .is_some()
+            {
+                return Err(BusinessError::invalid(
+                    "COMMERCE_ORDER_READ_POOLS_INVALID",
+                    "Use exact distinct registered Holding read pools.",
+                ));
+            }
+        }
+        self.read_pools = configured;
         Ok(self)
     }
 
@@ -482,6 +521,27 @@ impl CommerceOrderHttpState {
         }
     }
 
+    pub async fn plan_read_execute(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Response {
+        let target = match self.target(headers, holding_slug) {
+            Ok(target) => target,
+            Err(error) => return error_response(error),
+        };
+        let origin = match unique_header(headers, "origin") {
+            Ok(origin) => origin,
+            Err(error) => return error_response(error),
+        };
+        if origin != Some(target.target.origin.as_str()) {
+            return error_response(origin_forbidden());
+        }
+        self.plan_read(headers, holding_slug, query, body)
+    }
+
     /// Resolve one allow-listed owner lock kind to its exact statement. Every
     /// lock is bind-free or carries a fixed positional count; no SQL, table or
     /// projection is accepted from the caller.
@@ -522,6 +582,52 @@ impl CommerceOrderHttpState {
         })();
         match result {
             Ok(data) => bounded(serde_json::json!({ "data": data })),
+            Err(error) => error_response(error),
+        }
+    }
+
+    pub async fn plan_lock_execute(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Response {
+        if query.is_some_and(|value| !value.is_empty()) {
+            return self.plan_lock(headers, holding_slug, query, body);
+        }
+        let Ok(target) = self.target(headers, holding_slug) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(body) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        let (Some(kind), Some(values)) = (
+            value.get("kind").and_then(Value::as_str),
+            value.get("values").and_then(Value::as_array),
+        ) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        if values.len() > 64 {
+            return self.plan_lock(headers, holding_slug, query, body);
+        }
+        let Some(sql) = crate::adapters::native_commerce_lock_sql::lock_plan(kind) else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        let binds = crate::adapters::native_commerce_lock_sql::lock_plan_bind_count(kind);
+        if binds != Some(values.len()) {
+            return self.plan_lock(headers, holding_slug, query, body);
+        }
+        let Some(pool) = self
+            .read_pools
+            .get(&(target.host.to_owned(), holding_slug.to_owned()))
+        else {
+            return self.plan_lock(headers, holding_slug, query, body);
+        };
+        match run_lock_on_pool(pool, kind, values).await {
+            Ok(affected) => bounded(serde_json::json!({
+                "data": {"statements": [{"sql": sql, "values": values}], "affected": affected}
+            })),
             Err(error) => error_response(error),
         }
     }
@@ -572,6 +678,50 @@ impl CommerceOrderHttpState {
             })
             .await?;
         if !valid_document(&response.data) || !response.context.is_object() {
+            return Err(source_invalid());
+        }
+        Ok(response.value())
+    }
+
+    pub async fn fulfillments(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        order_id: &str,
+        query: Option<&str>,
+    ) -> Response {
+        match self
+            .fulfillments_inner(headers, holding_slug, order_id, query)
+            .await
+        {
+            Ok(value) => bounded(value),
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn fulfillments_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        order_id: &str,
+        query: Option<&str>,
+    ) -> Result<Value, BusinessError> {
+        if query.is_some_and(|value| !value.is_empty()) {
+            return Err(request_invalid());
+        }
+        let target = self.target(headers, holding_slug)?;
+        let order_id = Self::order_id(order_id)?;
+        let response = target
+            .target
+            .backend
+            .execute(CommerceOrderHttpRequest {
+                host: target.host,
+                holding_slug: &target.target.holding_slug,
+                headers,
+                command: CommerceOrderHttpCommand::Fulfillments { order_id },
+            })
+            .await?;
+        if !valid_fulfillment_list(&response.data) || !response.context.is_object() {
             return Err(source_invalid());
         }
         Ok(response.value())
@@ -684,7 +834,7 @@ impl CommerceOrderHttpState {
                 command: CommerceOrderHttpCommand::Save {
                     order_id,
                     idempotency_key: key.as_str().to_owned(),
-                    input,
+                    input: Box::new(input),
                 },
             })
             .await?;
@@ -861,6 +1011,53 @@ fn valid_document(value: &Value) -> bool {
     })
 }
 
+fn valid_fulfillment_list(value: &Value) -> bool {
+    value.as_array().is_some_and(|rows| {
+        rows.len() <= 500
+            && rows.iter().all(|row| {
+                row.as_object().is_some_and(|object| {
+                    if object.len() != 6
+                        || !object.contains_key("id")
+                        || !object.contains_key("order_id")
+                        || !object.contains_key("fulfillment_date")
+                        || !object.contains_key("completion_kind")
+                        || !object.contains_key("version")
+                        || !object.contains_key("invoice_id")
+                    {
+                        return false;
+                    }
+                    let bounded_text = |key: &str| {
+                        object
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| !text.is_empty() && text.chars().count() <= 200)
+                    };
+                    bounded_text("id")
+                        && bounded_text("order_id")
+                        && object
+                            .get("fulfillment_date")
+                            .and_then(Value::as_str)
+                            .is_some_and(valid_date)
+                        && object
+                            .get("completion_kind")
+                            .and_then(Value::as_str)
+                            .is_some_and(|kind| matches!(kind, "goods" | "mixed" | "service"))
+                        && object
+                            .get("version")
+                            .and_then(Value::as_i64)
+                            .is_some_and(|version| (1..=MAX_SAFE).contains(&version))
+                        && match object.get("invoice_id") {
+                            Some(Value::Null) => true,
+                            Some(Value::String(text)) => {
+                                !text.is_empty() && text.chars().count() <= 200
+                            }
+                            _ => false,
+                        }
+                })
+            })
+    })
+}
+
 fn valid_receipt(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         if object.len() != 4
@@ -876,10 +1073,10 @@ fn valid_receipt(value: &Value) -> bool {
         let version = object.get("version").and_then(Value::as_i64);
         let sales_ok = match object.get("salesId") {
             Some(Value::Null) => true,
-            Some(Value::String(value)) => !value.is_empty() && value.len() <= 200,
+            Some(Value::String(value)) => !value.is_empty() && value.chars().count() <= 200,
             _ => false,
         };
-        id.is_some_and(|value| !value.is_empty() && value.len() <= 200)
+        id.is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && state.is_some_and(|value| {
                 matches!(
                     value,
@@ -935,7 +1132,7 @@ fn valid_save_receipt(value: &Value) -> bool {
         object
             .get("id")
             .and_then(Value::as_str)
-            .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+            .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && object
                 .get("version")
                 .and_then(Value::as_i64)
@@ -1177,11 +1374,11 @@ fn valid_fulfillment_receipt(value: &Value) -> bool {
             && object
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|v| !v.is_empty() && v.len() <= 200)
+                .is_some_and(|v| !v.is_empty() && v.chars().count() <= 200)
             && object
                 .get("fulfillmentId")
                 .and_then(Value::as_str)
-                .is_some_and(|v| !v.is_empty() && v.len() <= 200)
+                .is_some_and(|v| !v.is_empty() && v.chars().count() <= 200)
             && object
                 .get("version")
                 .and_then(Value::as_i64)
@@ -1461,6 +1658,63 @@ pub fn commerce_order_http_router_with_origin_policy_and_sales_delivery(
             post(fulfill_handler),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfillments",
+            get(fulfillments_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/command-plan",
+            post(command_plan_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/lock-plan",
+            post(lock_plan_handler),
+        )
+        .with_state(Arc::new(state)))
+}
+
+pub fn commerce_order_http_router_with_origin_policy_and_sales_delivery_and_read_pools(
+    targets: Vec<CommerceOrderHttpTarget>,
+    policy: CommerceOriginPolicy,
+    delivery: Vec<CommerceSalesDeliveryHttpTarget>,
+    pools: Vec<(CommerceReadTarget, PgPool)>,
+) -> Result<Router, BusinessError> {
+    let state = CommerceOrderHttpState::new_with_origin_policy(targets, policy)?
+        .with_sales_delivery(delivery)?
+        .with_read_pools(pools)?;
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders",
+            post(save_create_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/pending-quotations",
+            get(pending_quotations_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/editor-options",
+            get(editor_options_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}",
+            get(detail_handler).post(save_update_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/transition",
+            post(transition_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/reservations",
+            post(reservation_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfill",
+            post(fulfill_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfillments",
+            get(fulfillments_handler),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/commerce/command-plan",
             post(command_plan_handler),
         )
@@ -1507,9 +1761,6 @@ async fn editor_options_handler(
         Ok(target) => target,
         Err(error) => return error_response(error),
     };
-    if target.host != "oasisdreamhouse-demo.jesadakorn.com" || slug != "oasis-demo" {
-        return error_response(missing());
-    }
     match target
         .target
         .backend
@@ -1532,6 +1783,17 @@ async fn detail_handler(
         .await
 }
 
+async fn fulfillments_handler(
+    State(state): State<Arc<CommerceOrderHttpState>>,
+    Path((slug, order_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    state
+        .fulfillments(&parts.headers, &slug, &order_id, parts.uri.query())
+        .await
+}
+
 async fn command_plan_handler(
     State(state): State<Arc<CommerceOrderHttpState>>,
     Path(slug): Path<String>,
@@ -1542,7 +1804,9 @@ async fn command_plan_handler(
         Ok(bytes) => bytes,
         Err(_) => return error_response(request_invalid()),
     };
-    state.plan_read(&parts.headers, &slug, parts.uri.query(), &bytes)
+    state
+        .plan_read_execute(&parts.headers, &slug, parts.uri.query(), &bytes)
+        .await
 }
 
 async fn lock_plan_handler(
@@ -1555,7 +1819,9 @@ async fn lock_plan_handler(
         Ok(bytes) => bytes,
         Err(_) => return error_response(request_invalid()),
     };
-    state.plan_lock(&parts.headers, &slug, parts.uri.query(), &bytes)
+    state
+        .plan_lock_execute(&parts.headers, &slug, parts.uri.query(), &bytes)
+        .await
 }
 
 async fn save_create_handler(
@@ -1660,6 +1926,9 @@ mod tests {
                     CommerceOrderHttpCommand::Detail { order_id } => {
                         format!("detail|{}|{}", request.host, order_id)
                     }
+                    CommerceOrderHttpCommand::Fulfillments { order_id } => {
+                        format!("fulfillments|{}|{}", request.host, order_id)
+                    }
                     CommerceOrderHttpCommand::Transition {
                         order_id,
                         idempotency_key,
@@ -1705,6 +1974,20 @@ mod tests {
                                     "order":{"id":"order-1","company_id":"company","kind":"quote","state":"draft"},
                                     "lines":[{"id":"line-1","order_id":"order-1"}]
                                 })
+                            }
+                        }
+                        CommerceOrderHttpCommand::Fulfillments { order_id } => {
+                            if self.bad {
+                                serde_json::json!({"fulfillments": []})
+                            } else {
+                                serde_json::json!([{
+                                    "id": "fulfillment-1",
+                                    "order_id": order_id,
+                                    "fulfillment_date": "2026-11-12",
+                                    "completion_kind": "service",
+                                    "version": 1,
+                                    "invoice_id": null
+                                }])
                             }
                         }
                         CommerceOrderHttpCommand::Transition { .. } => {
@@ -1923,6 +2206,71 @@ mod tests {
     const GOODS_BODY: &str = r#"{"completionMode":"goods","expectedVersion":3,"date":"2026-11-12","lines":[{"lineId":"line-1","quantity":"1","allocations":[{"lotId":"lot-1","quantity":"1"}]}]}"#;
 
     #[tokio::test]
+    async fn fulfillments_exact_body_and_bad_source_rejected() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = commerce_order_http_router(vec![target(
+            "acme.example.test",
+            "acme",
+            seen.clone(),
+            None,
+            false,
+        )])
+        .unwrap();
+        let addr = server(router).await;
+        let base = "/api/v1/holdings/acme/commerce";
+        let (status, body, headers) = http(
+            addr,
+            get(
+                &format!("{base}/orders/order-1/fulfillments"),
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            exact(serde_json::json!({"context":{"userId":"user"},"data":[{
+                "completion_kind": "service",
+                "fulfillment_date": "2026-11-12",
+                "id": "fulfillment-1",
+                "invoice_id": null,
+                "order_id": "order-1",
+                "version": 1
+            }]}))
+        );
+        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec!["fulfillments|acme.example.test|order-1".to_owned()]
+        );
+        let bad_seen = Arc::new(Mutex::new(Vec::new()));
+        let router = commerce_order_http_router(vec![target(
+            "acme.example.test",
+            "acme",
+            bad_seen,
+            None,
+            true,
+        )])
+        .unwrap();
+        let addr = server(router).await;
+        let (status, body, _) = http(
+            addr,
+            get(
+                &format!("{base}/orders/order-1/fulfillments"),
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                503,
+                r#"{"error":{"code":"COMMERCE_ORDER_SOURCE_INVALID","message":"The current Commerce order source is invalid."}}"#
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn successes_exact_bodies_with_sales_delivery_mounted() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let delivered = Arc::new(Mutex::new(Vec::new()));
@@ -2086,9 +2434,12 @@ mod tests {
         .await;
         assert_eq!((status, body.as_str()), (422, REQUEST_INVALID));
 
-        // Editor options are gated to the oasis demo holding.
         let (status, body, _) = http(addr, get(&format!("{base}/editor-options"), "acme.example.test")).await;
-        assert_eq!((status, body.as_str()), (404, NOT_FOUND));
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            exact(serde_json::json!({"context":{"userId":"user"},"data":{"options":{"salespersons":[]}}}))
+        );
 
         assert!(seen.lock().unwrap().is_empty());
     }
@@ -2367,7 +2718,7 @@ mod tests {
             post(
                 &format!("{base}/command-plan"),
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_pms_warehouse_active","values":["company-1"]}"#,
             ),
@@ -2398,7 +2749,7 @@ mod tests {
             post(
                 &format!("{base}/command-plan?print=1"),
                 "acme.example.test",
-                None,
+                Some("https://acme.example.test"),
                 None,
                 r#"{"kind":"commerce_rd_pms_warehouse_active","values":["company-1"]}"#,
             ),
@@ -2436,6 +2787,263 @@ mod tests {
         .await;
         assert_eq!((status, body.as_str()), (422, REQUEST_INVALID));
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn command_plan_with_read_pools_stays_plan_only_and_requires_origin() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/erpx")
+            .expect("lazy pool");
+        let router =
+            commerce_order_http_router_with_origin_policy_and_sales_delivery_and_read_pools(
+                vec![target(
+                    "acme.example.test",
+                    "acme",
+                    seen.clone(),
+                    None,
+                    false,
+                )],
+                CommerceOriginPolicy::Production,
+                Vec::new(),
+                vec![(
+                    CommerceReadTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: "acme".into(),
+                    },
+                    pool,
+                )],
+            )
+            .unwrap();
+        let addr = server(router).await;
+        let base = "/api/v1/holdings/acme/commerce";
+        let plan_path = format!("{base}/command-plan");
+        const NOT_FOUND: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
+        const REQUEST_INVALID: &str =
+            r#"{"error":{"code":"COMMERCE_ORDER_REQUEST_INVALID","message":"Use one bounded Commerce order request."}}"#;
+        const UNAVAILABLE: &str = r#"{"error":{"code":"COMMERCE_READ_UNAVAILABLE","message":"The native Commerce read service is unavailable."}}"#;
+        const FORBIDDEN: &str =
+            r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin."}}"#;
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &plan_path,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"commerce_rd_settings_by_company","values":["company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["statements"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!(["company-1"])
+        );
+        assert!(value["data"].get("results").is_none());
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &plan_path,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"commerce_rd_guard_warehouse_product_active","values":["warehouse-1","product-1","company-1"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!(["warehouse-1", "product-1", "company-1"])
+        );
+        assert!(value["data"].get("results").is_none());
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &plan_path,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"commerce_rd_sales_settlement_lines","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["statements"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!([])
+        );
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &plan_path,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"commerce_write_attachment_order_version_step","values":[1,"order-1",2]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["data"]["statements"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!([1, "order-1", 2])
+        );
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &plan_path,
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                None,
+                r#"{"kind":"commerce_rd_billing_test_finance_schema","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            value["data"]["statements"][0]["values"],
+            serde_json::json!([])
+        );
+        assert!(value["data"].get("results").is_none());
+
+        let (status, body, _) = http(
+            addr,
+            post(
+                &format!("{base}/lock-plan"),
+                "acme.example.test",
+                None,
+                None,
+                r#"{"kind":"commerce_lock_orders_writer","values":[]}"#,
+            ),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (503, UNAVAILABLE));
+
+        for (host, origin, request_body, expected) in [
+            (
+                "acme.example.test",
+                None,
+                r#"{"kind":"commerce_rd_settings_by_company","values":[]}"#,
+                (403, FORBIDDEN),
+            ),
+            (
+                "acme.example.test",
+                None,
+                r#"{"kind":"commerce_rd_unknown","values":[]}"#,
+                (403, FORBIDDEN),
+            ),
+            (
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                r#"{"kind":"commerce_rd_settings_by_company","values":[]}"#,
+                (422, REQUEST_INVALID),
+            ),
+            (
+                "acme.example.test",
+                Some("https://acme.example.test"),
+                r#"{"kind":"commerce_rd_unknown","values":[]}"#,
+                (422, REQUEST_INVALID),
+            ),
+            (
+                "evil.example.test",
+                None,
+                r#"{"kind":"commerce_rd_settings_by_company","values":["company-1"]}"#,
+                (404, NOT_FOUND),
+            ),
+            (
+                "acme.example.test",
+                Some("https://evil.example.test"),
+                r#"{"kind":"commerce_rd_settings_by_company","values":["company-1"]}"#,
+                (403, FORBIDDEN),
+            ),
+        ] {
+            let (status, body, _) = http(
+                addr,
+                post(&plan_path, host, origin, None, request_body),
+            )
+            .await;
+            assert_eq!((status, body.as_str()), expected);
+        }
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_pool_targets_must_be_exact_and_distinct() {
+        let pool = || {
+            sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy("postgres://127.0.0.1:1/erpx")
+                .expect("lazy pool")
+        };
+        let state = CommerceOrderHttpState::new_with_origin_policy(
+            Vec::new(),
+            CommerceOriginPolicy::Production,
+        )
+        .unwrap();
+        let valid = CommerceReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        };
+        let duplicate = state
+            .with_read_pools(vec![
+                (
+                    CommerceReadTarget {
+                        host: valid.host.clone(),
+                        holding_slug: valid.holding_slug.clone(),
+                    },
+                    pool(),
+                ),
+                (valid.clone(), pool()),
+            ])
+            .err()
+            .expect("duplicate read pools rejected");
+        assert_eq!(duplicate.code, "COMMERCE_ORDER_READ_POOLS_INVALID");
+        let state = CommerceOrderHttpState::new_with_origin_policy(
+            Vec::new(),
+            CommerceOriginPolicy::Production,
+        )
+        .unwrap();
+        let empty_host = state
+            .with_read_pools(vec![(
+                CommerceReadTarget {
+                    host: String::new(),
+                    holding_slug: "acme".into(),
+                },
+                pool(),
+            )])
+            .err()
+            .expect("empty read pool host rejected");
+        assert_eq!(empty_host.code, "COMMERCE_ORDER_READ_POOLS_INVALID");
+        let state = CommerceOrderHttpState::new_with_origin_policy(
+            Vec::new(),
+            CommerceOriginPolicy::Production,
+        )
+        .unwrap();
+        let bad_slug = state
+            .with_read_pools(vec![(
+                CommerceReadTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "Acme".into(),
+                },
+                pool(),
+            )])
+            .err()
+            .expect("bad read pool slug rejected");
+        assert_eq!(bad_slug.code, "COMMERCE_ORDER_READ_POOLS_INVALID");
     }
 
     const RESERVE_BODY: &str = r#"{"expectedVersion":2,"action":"reserve","lineId":"line-1","quantity":"1.5","expiresAt":1767225600000,"reason":"Hold for customer delivery"}"#;

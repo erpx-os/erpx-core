@@ -136,13 +136,16 @@ async fn seed_pos(p: &review::Prepared) {
 }
 
 fn router(p: &review::Prepared) -> axum::Router {
+    router_for(p, &USD_PROFILE)
+}
+fn router_for(p: &review::Prepared, profile: &Profile) -> axum::Router {
     let service = PosService::new(
         p.authorizer.clone(),
         PosConfiguration::new(
             erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
             erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
         )
-        .with_stripe_realm(realm())
+        .with_stripe_realm(realm_for(profile))
         .unwrap(),
         p.system.scenario.clock.clone(),
     );
@@ -184,24 +187,78 @@ use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicI64, Ordering},
 };
+#[derive(Clone, Copy)]
+struct Profile {
+    country: &'static str,
+    currency: &'static str,
+    timezone: &'static str,
+    account_id: &'static str,
+    payment_intent_id: &'static str,
+    charge_id: &'static str,
+    refund_id: &'static str,
+    promptpay: bool,
+}
+const USD_PROFILE: Profile = Profile {
+    country: "US",
+    currency: "USD",
+    timezone: "America/Los_Angeles",
+    account_id: "acct_TestUSD",
+    payment_intent_id: "pi_TestUSD",
+    charge_id: "ch_TestUSD",
+    refund_id: "re_TestUSD",
+    promptpay: false,
+};
+const THB_PROFILE: Profile = Profile {
+    country: "TH",
+    currency: "THB",
+    timezone: "Asia/Bangkok",
+    account_id: "acct_TestTHB",
+    payment_intent_id: "pi_TestTHB",
+    charge_id: "ch_TestTHB",
+    refund_id: "re_TestTHB",
+    promptpay: true,
+};
+const PROMPTPAY_QR: &str = "fixture-promptpay-qr-thb";
 fn realm() -> StripeRealm {
+    realm_for(&USD_PROFILE)
+}
+fn realm_for(profile: &Profile) -> StripeRealm {
     StripeRealm {
         holding_id: "h001".into(),
         holding_slug: "acme".into(),
         company_id: "company".into(),
         company_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
-        account_country: "US".into(),
-        settlement_currency: "USD".into(),
+        account_country: profile.country.into(),
+        settlement_currency: profile.currency.into(),
     }
 }
-#[derive(Default)]
 struct ProviderFixture {
+    profile: Profile,
     calls: Mutex<Vec<StripeProviderRequest>>,
     sessions: Mutex<std::collections::BTreeMap<String, Value>>,
+    intents: Mutex<std::collections::BTreeMap<String, Value>>,
     paid: AtomicBool,
     paid_offset_seconds: AtomicI64,
     fail_checkout_once: AtomicBool,
+}
+impl Default for ProviderFixture {
+    fn default() -> Self {
+        Self::with_profile(&USD_PROFILE)
+    }
+}
+impl ProviderFixture {
+    fn with_profile(profile: &Profile) -> Self {
+        Self {
+            profile: *profile,
+            calls: Mutex::new(Vec::new()),
+            sessions: Mutex::new(std::collections::BTreeMap::new()),
+            intents: Mutex::new(std::collections::BTreeMap::new()),
+            paid: AtomicBool::new(false),
+            paid_offset_seconds: AtomicI64::new(0),
+            fail_checkout_once: AtomicBool::new(false),
+        }
+    }
 }
 impl StripeProviderPort for ProviderFixture {
     fn execute<'a>(&'a self, r: &'a StripeProviderRequest) -> StripeFuture<'a, Value> {
@@ -214,15 +271,27 @@ impl StripeProviderPort for ProviderFixture {
                     .map(|(_, v)| v.as_str())
                     .unwrap_or("")
             };
-            if r.path == "country_specs/US" {
-                return Ok(
-                    json!({"id":"US","object":"country_spec","supported_payment_currencies":["usd","thb"],"supported_bank_account_currencies":{"usd":["US"]}}),
+            if r.path == format!("country_specs/{}", self.profile.country) {
+                let currencies: Vec<Value> = if self.profile.promptpay {
+                    vec![json!("thb")]
+                } else {
+                    vec![json!("usd"), json!("thb")]
+                };
+                let mut bank_account_currencies = serde_json::Map::new();
+                bank_account_currencies.insert(
+                    self.profile.currency.to_ascii_lowercase(),
+                    json!([self.profile.country]),
                 );
+                return Ok(json!({"id":self.profile.country,"object":"country_spec","supported_payment_currencies":currencies,"supported_bank_account_currencies":bank_account_currencies}));
             }
-            if r.path == "accounts" || r.path == "accounts/acct_TestUSD" {
-                return Ok(
-                    json!({"id":"acct_TestUSD","object":"account","country":"US","default_currency":"usd","charges_enabled":true,"payouts_enabled":true,"capabilities":{"card_payments":"active"},"requirements":{"currently_due":[]},"metadata":{"erpx_company_id":"company","erpx_holding_id":"h001"}}),
-                );
+            if r.path == "accounts"
+                || r.path == format!("accounts/{}", self.profile.account_id)
+            {
+                let mut capabilities = json!({"card_payments":"active"});
+                if self.profile.promptpay {
+                    capabilities["promptpay_payments"] = json!("active");
+                }
+                return Ok(json!({"id":self.profile.account_id,"object":"account","country":self.profile.country,"default_currency":self.profile.currency.to_ascii_lowercase(),"charges_enabled":true,"payouts_enabled":true,"capabilities":capabilities,"requirements":{"currently_due":[]},"metadata":{"erpx_company_id":"company","erpx_holding_id":"h001"}}));
             }
             if r.path == "account_links" {
                 return Ok(
@@ -235,7 +304,7 @@ impl StripeProviderPort for ProviderFixture {
                 let amount: i64 = field("line_items[0][price_data][unit_amount]")
                     .parse()
                     .unwrap();
-                let v = json!({"id":id,"object":"checkout.session","mode":"payment","status":"open","payment_status":"unpaid","livemode":false,"currency":field("line_items[0][price_data][currency]"),"amount_total":amount,"payment_intent":"pi_TestUSD","url":"https://checkout.stripe.com/c/pay/cs_test_fixture#fragment","expires_at":1800086400,"metadata":{"pos_payment_id":payment,"erpx_company_id":"company","erpx_holding_id":"h001"}});
+                let v = json!({"id":id,"object":"checkout.session","mode":"payment","status":"open","payment_status":"unpaid","livemode":false,"currency":field("line_items[0][price_data][currency]"),"amount_total":amount,"payment_intent":self.profile.payment_intent_id,"url":"https://checkout.stripe.com/c/pay/cs_test_fixture#fragment","expires_at":1800086400,"metadata":{"pos_payment_id":payment,"erpx_company_id":"company","erpx_holding_id":"h001"}});
                 self.sessions.lock().unwrap().entry(id).or_insert(v.clone());
                 if self.fail_checkout_once.swap(false, Ordering::SeqCst) {
                     return Err(BusinessError::new(
@@ -258,35 +327,90 @@ impl StripeProviderPort for ProviderFixture {
                 }
                 return Ok(v);
             }
-            if r.path == "payment_intents/pi_TestUSD" {
-                let session = self
-                    .sessions
+            if r.path == "payment_intents" && r.method == StripeHttpMethod::Post {
+                let amount: i64 = field("amount").parse().unwrap();
+                let mut v = json!({"id":self.profile.payment_intent_id,"object":"payment_intent","livemode":false,"currency":field("currency"),"amount":amount,"amount_received":0,"latest_charge":null,"metadata":{"pos_payment_id":field("metadata[pos_payment_id]")}});
+                if self.paid.load(Ordering::SeqCst) {
+                    v["status"] = json!("succeeded");
+                    v["amount_received"] = json!(amount);
+                    v["latest_charge"] = json!(self.profile.charge_id);
+                } else {
+                    v["status"] = json!("requires_action");
+                    v["next_action"] =
+                        json!({"promptpay_display_qr_code":{"data":PROMPTPAY_QR}});
+                }
+                self.intents
                     .lock()
                     .unwrap()
-                    .values()
-                    .next()
-                    .unwrap()
-                    .clone();
-                return Ok(
-                    json!({"id":"pi_TestUSD","object":"payment_intent","status":"succeeded","capture_method":"automatic","livemode":false,"currency":"usd","amount_received":session["amount_total"],"amount":session["amount_total"],"latest_charge":"ch_TestUSD","metadata":session["metadata"]}),
-                );
+                    .entry(self.profile.payment_intent_id.to_owned())
+                    .or_insert(v.clone());
+                return Ok(v);
             }
-            if r.path == "charges/ch_TestUSD" {
-                let session = self
-                    .sessions
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .next()
-                    .unwrap()
-                    .clone();
-                return Ok(
-                    json!({"id":"ch_TestUSD","object":"charge","status":"succeeded","paid":true,"captured":true,"livemode":false,"currency":"usd","amount":session["amount_total"],"amount_captured":session["amount_total"],"payment_intent":"pi_TestUSD","created":1800000000+self.paid_offset_seconds.load(Ordering::SeqCst),"metadata":session["metadata"]}),
-                );
+            if let Some(rest) = r.path.strip_prefix("payment_intents/") {
+                let cancel = rest.ends_with("/cancel");
+                let id = rest.strip_suffix("/cancel").unwrap_or(rest);
+                if id == self.profile.payment_intent_id {
+                    let stored = {
+                        self.intents.lock().unwrap().get(id).cloned()
+                    };
+                    if let Some(stored) = stored {
+                        let mut v = stored;
+                        if cancel && v["status"] != json!("succeeded") {
+                            v["status"] = json!("canceled");
+                        } else if self.paid.load(Ordering::SeqCst)
+                            && v["status"] != json!("canceled")
+                        {
+                            v["status"] = json!("succeeded");
+                            v["amount_received"] = v["amount"].clone();
+                            v["latest_charge"] = json!(self.profile.charge_id);
+                        }
+                        self.intents
+                            .lock()
+                            .unwrap()
+                            .insert(id.to_owned(), v.clone());
+                        return Ok(v);
+                    }
+                    let session = self
+                        .sessions
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .next()
+                        .unwrap()
+                        .clone();
+                    return Ok(json!({"id":self.profile.payment_intent_id,"object":"payment_intent","status":"succeeded","capture_method":"automatic","livemode":false,"currency":self.profile.currency.to_ascii_lowercase(),"amount_received":session["amount_total"],"amount":session["amount_total"],"latest_charge":self.profile.charge_id,"metadata":session["metadata"]}));
+                }
+            }
+            if r.path == format!("charges/{}", self.profile.charge_id) {
+                let stored_intent = {
+                    self.intents
+                        .lock()
+                        .unwrap()
+                        .get(self.profile.payment_intent_id)
+                        .cloned()
+                };
+                let (amount, metadata) =
+                    if let Some(intent) = stored_intent {
+                        (intent["amount"].clone(), intent["metadata"].clone())
+                    } else {
+                        let session = self
+                            .sessions
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .next()
+                            .unwrap()
+                            .clone();
+                        (
+                            session["amount_total"].clone(),
+                            session["metadata"].clone(),
+                        )
+                    };
+                return Ok(json!({"id":self.profile.charge_id,"object":"charge","status":"succeeded","paid":true,"captured":true,"livemode":false,"currency":self.profile.currency.to_ascii_lowercase(),"amount":amount,"amount_captured":amount,"payment_intent":self.profile.payment_intent_id,"created":1800000000+self.paid_offset_seconds.load(Ordering::SeqCst),"metadata":metadata}));
             }
             if r.path == "refunds" {
                 return Ok(
-                    json!({"id":"re_TestUSD","object":"refund","status":"succeeded","amount":field("amount").parse::<i64>().unwrap(),"currency":"usd","payment_intent":field("payment_intent"),"metadata":{"pos_refund_payment_id":field("metadata[pos_refund_payment_id]"),"pos_payment_id":field("metadata[pos_payment_id]"),"erpx_company_id":"company","erpx_holding_id":"h001"}}),
+                    json!({"id":self.profile.refund_id,"object":"refund","status":"succeeded","amount":field("amount").parse::<i64>().unwrap(),"currency":self.profile.currency.to_ascii_lowercase(),"payment_intent":field("payment_intent"),"metadata":{"pos_refund_payment_id":field("metadata[pos_refund_payment_id]"),"pos_payment_id":field("metadata[pos_payment_id]"),"erpx_company_id":"company","erpx_holding_id":"h001"}}),
                 );
             }
             panic!("unexpected provider fixture request {}", r.path)
@@ -342,14 +466,27 @@ async fn command(
     value["data"].clone()
 }
 async fn prepare(p: &review::Prepared) {
+    prepare_for(p, &USD_PROFILE).await;
+}
+async fn prepare_for(p: &review::Prepared, profile: &Profile) {
     grant_pos(p).await;
     seed_pos(p).await;
-    sqlx::raw_sql("UPDATE finance_charts SET base_currency='USD' WHERE id='chart'; UPDATE pos_settings SET currency='USD',timezone='America/Los_Angeles',accounts_json=(accounts_json::jsonb||'{\"stripe\":\"stripe\"}'::jsonb)::text WHERE company_id='company'; INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES('stripe','company','chart','115','Stripe clearing','asset',0,0)").execute(p.system.holdings[0].raw()).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("UPDATE finance_charts SET base_currency='{}' WHERE id='chart'; UPDATE pos_settings SET currency='{}',timezone='{}',accounts_json=(accounts_json::jsonb||'{{\"stripe\":\"stripe\"}}'::jsonb)::text WHERE company_id='company'; INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES('stripe','company','chart','115','Stripe clearing','asset',0,0)", profile.currency, profile.currency, profile.timezone))).execute(p.system.holdings[0].raw()).await.unwrap();
 }
 async fn checkout(
     p: &review::Prepared,
     app: &axum::Router,
     w: &PosStripeService<ProviderFixture, review::TestClock>,
+) -> (String, String) {
+    checkout_for(p, app, w, &USD_PROFILE, "stripe_card", None).await
+}
+async fn checkout_for(
+    p: &review::Prepared,
+    app: &axum::Router,
+    w: &PosStripeService<ProviderFixture, review::TestClock>,
+    profile: &Profile,
+    method: &str,
+    payer_email: Option<&str>,
 ) -> (String, String) {
     let ack = command(
         p,
@@ -379,7 +516,7 @@ async fn checkout(
         p,
         app,
         "sale.create",
-        json!({"shiftId":"shift","guests":1,"serviceMode":"retail","currency":"USD"}),
+        json!({"shiftId":"shift","guests":1,"serviceMode":"retail","currency":profile.currency}),
         "stripe-native-sale",
         false,
     )
@@ -388,7 +525,9 @@ async fn checkout(
         .unwrap()
         .to_owned();
     command(p,app,"sale.add",json!({"id":sale,"expectedVersion":1,"productId":"product","quantityMilli":1000,"modifierIds":[]}),"stripe-native-add",false).await;
-    let pay=command(p,app,"payment.create",json!({"id":sale,"expectedVersion":2,"method":"stripe_card","amountMinor":10700,"tenderedMinor":10700,"reference":""}),"stripe-native-pay",false).await["id"].as_str().unwrap().to_owned();
+    let mut payment_body=json!({"id":sale,"expectedVersion":2,"method":method,"amountMinor":10700,"tenderedMinor":10700,"reference":""});
+    if let Some(email)=payer_email { payment_body["payerEmail"]=json!(email); }
+    let pay=command(p,app,"payment.create",payment_body,"stripe-native-pay",false).await["id"].as_str().unwrap().to_owned();
     (sale, pay)
 }
 #[tokio::test]
@@ -432,6 +571,92 @@ async fn native_stripe_usd_checkout_real_finance_invoice_receipt_and_independent
 }).await;
 }
 
+#[tokio::test]
+async fn native_stripe_thb_promptpay_qr_paid_finance_receipt_and_independent_refund() {
+    review::account::with_system(|system|async move{
+ let p=review::setup_with_finance(system,false).await;prepare_for(&p,&THB_PROFILE).await;let app=router_for(&p,&THB_PROFILE);let provider=Arc::new(ProviderFixture::with_profile(&THB_PROFILE));let w=worker(&p,provider.clone());
+ let(sale,pay)=checkout_for(&p,&app,&w,&THB_PROFILE,"stripe_promptpay",Some("payer@example.test")).await;
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty(),"{:?}",cycle.errors);
+ let row:(String,String,Option<String>,Option<String>,Option<String>,String,String)=sqlx::query_as("SELECT p.state,p.provider_id,p.checkout_url,p.qr_data,p.finance_payment_id,s.currency,p.stripe_account FROM pos_payments p JOIN pos_sales s ON s.id=p.sale_id AND s.company_id=p.company_id WHERE p.id=$1").bind(&pay).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row.0,"pending");assert_eq!(row.1,"pi_TestTHB");assert_eq!(row.2,None);assert_eq!(row.3.as_deref(),Some(PROMPTPAY_QR));assert_eq!(row.4,None);assert_eq!(row.5,"THB");assert_eq!(row.6,"acct_TestTHB");
+ { let calls=provider.calls.lock().unwrap();
+ assert!(calls.iter().any(|r|r.path=="country_specs/TH"));
+ assert!(calls.iter().any(|r|r.path=="accounts"&&r.form.iter().any(|(k,v)|k=="country"&&v=="TH")&&r.form.iter().any(|(k,v)|k=="default_currency"&&v=="thb")&&r.form.iter().any(|(k,v)|k=="capabilities[promptpay_payments][requested]"&&v=="true")));
+ assert!(calls.iter().any(|r|r.path=="payment_intents"&&r.method==StripeHttpMethod::Post&&r.form.iter().any(|(k,v)|k=="currency"&&v=="thb")&&r.form.iter().any(|(k,v)|k=="payment_method_types[0]"&&v=="promptpay")&&r.form.iter().any(|(k,v)|k=="receipt_email"&&v=="payer@example.test")));
+ assert!(!calls.iter().any(|r|r.path=="checkout/sessions")); }
+{ use erpx_pos_server::public::stripe::{PosStripeWebhookTarget,StripeWebhookSecret,pos_stripe_webhook_router};
+use erpx_platform_composition::pos_stripe::PosStripeWebhookService;
+let hook=pos_stripe_webhook_router(vec![PosStripeWebhookTarget{host:"acme.example.test".into(),holding_slug:"acme".into(),secret:Arc::new(StripeWebhookSecret::new("whsec_fixture_native_pos_test".into()).unwrap()),clock:p.system.scenario.clock.clone(),backend:Arc::new(PosStripeWebhookService{pool:p.system.holdings[0].clone(),company:CompanyId::new("company").unwrap(),clock:p.system.scenario.clock.clone()})}]).unwrap();
+let raw=json!({"id":"evt_THBForeign","object":"event","account":"acct_TestTHB","livemode":false,"created":1800000000,"type":"payment_intent.succeeded","data":{"object":{"id":"pi_TestTHB"}}}).to_string();
+let signature=signed_event(raw.as_bytes());
+let bad_signature=signed_event(format!("{raw} ").as_bytes());
+let calls_before=provider.calls.lock().unwrap().len();
+for (host,uri) in [("foreign.example.test","/api/v1/holdings/acme/pos/stripe/webhook"),("acme.example.test","/api/v1/holdings/foreign/pos/stripe/webhook")] {
+let req=Request::builder().method("POST").uri(uri).header("host",host).header("stripe-signature",signature.clone()).body(Body::from(raw.clone())).unwrap();
+let rejected=hook.clone().oneshot(req).await.unwrap();assert_eq!(rejected.status(),StatusCode::NOT_FOUND); }
+let bad=Request::builder().method("POST").uri("/api/v1/holdings/acme/pos/stripe/webhook").header("host","acme.example.test").header("stripe-signature",bad_signature).body(Body::from(raw.clone())).unwrap();
+let rejected=hook.clone().oneshot(bad).await.unwrap();assert_eq!(rejected.status(),StatusCode::FORBIDDEN);
+assert_eq!(provider.calls.lock().unwrap().len(),calls_before);
+let events:i64=sqlx::query_scalar("SELECT count(*) FROM pos_stripe_events WHERE id=$1").bind("evt_THBForeign").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(events,0);
+let jobs:i64=sqlx::query_scalar("SELECT count(*) FROM pos_jobs WHERE record_id=$1").bind("event:evt_THBForeign").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(jobs,0);
+let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM finance_payments WHERE company_id='company' AND kind='receipt'").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(receipts,0);
+let row:(String,Option<String>)=sqlx::query_as("SELECT state,finance_payment_id FROM pos_payments WHERE id=$1").bind(&pay).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row,("pending".into(),None));
+let accepted=Request::builder().method("POST").uri("/api/v1/holdings/acme/pos/stripe/webhook").header("host","acme.example.test").header("stripe-signature",signature).body(Body::from(raw.clone())).unwrap();
+let accepted=hook.clone().oneshot(accepted).await.unwrap();let status=accepted.status();let value=json(accepted).await;assert_eq!(status,StatusCode::OK,"{value}");assert_eq!(value,json!({"received":true}));
+let events:i64=sqlx::query_scalar("SELECT count(*) FROM pos_stripe_events WHERE id=$1").bind("evt_THBForeign").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(events,1);
+let jobs:i64=sqlx::query_scalar("SELECT count(*) FROM pos_jobs WHERE record_id=$1").bind("event:evt_THBForeign").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(jobs,1); }
+ provider.paid.store(true,Ordering::SeqCst);
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty(),"{:?}",cycle.errors);
+ let row:(String,String,String)=sqlx::query_as("SELECT p.state,p.finance_payment_id,f.status FROM pos_payments p JOIN finance_payments f ON f.id=p.finance_payment_id WHERE p.id=$1 AND f.company_id=p.company_id").bind(&pay).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row.0,"succeeded");assert_eq!(row.2,"settled");
+ let row:(String,String)=sqlx::query_as("SELECT s.state,i.status FROM pos_sales s JOIN finance_invoices i ON i.id=s.invoice_id WHERE s.id=$1").bind(&sale).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row,("completed".into(),"paid".into()));
+ let (job_accounting_date, payment_date): (String, String) = sqlx::query_as(
+     "SELECT j.payload_json::jsonb->>'accountingDate',f.payment_date::text
+      FROM pos_jobs j JOIN pos_payments p ON p.sale_id=j.record_id AND p.company_id=j.company_id
+      JOIN finance_payments f ON f.id=p.finance_payment_id AND f.company_id=p.company_id
+      WHERE j.kind='complete_sale' AND j.record_id=$1 AND p.id=$2",
+ )
+ .bind(&sale)
+ .bind(&pay)
+ .fetch_one(p.system.holdings[0].raw())
+ .await
+ .unwrap();
+ assert_eq!(job_accounting_date, payment_date);
+ let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM pos_sale_documents WHERE sale_id=$1").bind(&sale).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(receipts,1);
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty(),"{:?}",cycle.errors);
+ let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM finance_payments WHERE company_id='company' AND kind='receipt'").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(receipts,1);
+ let version:i64=sqlx::query_scalar("SELECT version FROM pos_sales WHERE id=$1").bind(&sale).fetch_one(p.system.holdings[0].raw()).await.unwrap();
+ let line:String=sqlx::query_scalar("SELECT id FROM pos_lines WHERE sale_id=$1").bind(&sale).fetch_one(p.system.holdings[0].raw()).await.unwrap();
+ let refund=command(&p,&app,"refund.request",json!({"id":sale,"expectedVersion":version,"reason":"Refund sandbox sale","lines":[{"lineId":line,"quantityMilli":1000,"restock":true}]}),"stripe-thb-refund-request",false).await["id"].as_str().unwrap().to_owned();
+ command(&p,&app,"refund.approve",json!({"id":refund,"expectedVersion":1,"reason":"Independent review"}),"stripe-thb-refund-approve",true).await;
+ let before:String=sqlx::query_scalar("SELECT state FROM pos_refunds WHERE id=$1").bind(&refund).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(before,"processing");
+ sqlx::query("UPDATE finance_accounts SET status='inactive' WHERE id='stripe'").execute(p.system.holdings[0].raw()).await.unwrap();
+ let cycle=w.run_once(1).await.unwrap();assert_eq!(cycle.errors.len(),1);
+ let calls=provider.calls.lock().unwrap().len();
+ sqlx::query("UPDATE finance_accounts SET status='active' WHERE id='stripe'").execute(p.system.holdings[0].raw()).await.unwrap();p.system.scenario.clock.advance(120_000);
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty(),"{:?}",cycle.errors);assert_eq!(provider.calls.lock().unwrap().len(),calls);
+ let row:(String,String,String)=sqlx::query_as("SELECT r.state,rp.state,f.status FROM pos_refunds r JOIN pos_refund_payments rp ON rp.refund_id=r.id JOIN finance_payments f ON f.id=rp.native_finance_payment_id WHERE r.id=$1 AND f.company_id=r.company_id").bind(&refund).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row,("completed".into(),"succeeded".into(),"settled".into()));
+ assert_eq!(provider.calls.lock().unwrap().iter().filter(|r|r.path=="refunds").count(),1);
+ assert!(provider.calls.lock().unwrap().iter().filter(|r|r.path=="refunds").any(|r|r.form.iter().any(|(k,v)|k=="instructions_email"&&v=="payer@example.test")));
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty());
+ let stock:i64=sqlx::query_scalar("SELECT quantity_milli FROM commerce_stock WHERE product_id='product'").fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(stock,5000);
+}).await;
+}
+#[tokio::test]
+async fn native_stripe_thb_card_checkout_real_finance_invoice_and_receipt() {
+    review::account::with_system(|system|async move{
+ let p=review::setup_with_finance(system,false).await;prepare_for(&p,&THB_PROFILE).await;let app=router_for(&p,&THB_PROFILE);let provider=Arc::new(ProviderFixture::with_profile(&THB_PROFILE));let w=worker(&p,provider.clone());
+ let(sale,pay)=checkout_for(&p,&app,&w,&THB_PROFILE,"stripe_card",None).await;
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty(),"{:?}",cycle.errors);
+ let row:(String,Option<String>,Option<String>,String)=sqlx::query_as("SELECT p.state,p.checkout_url,p.finance_payment_id,s.currency FROM pos_payments p JOIN pos_sales s ON s.id=p.sale_id AND s.company_id=p.company_id WHERE p.id=$1").bind(&pay).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row.0,"pending");assert!(row.1.unwrap().starts_with("https://checkout.stripe.com/"));assert_eq!(row.2,None);assert_eq!(row.3,"THB");
+ { let calls=provider.calls.lock().unwrap();
+ assert!(calls.iter().any(|r|r.path=="accounts"&&r.form.iter().any(|(k,v)|k=="country"&&v=="TH")&&r.form.iter().any(|(k,v)|k=="default_currency"&&v=="thb")));
+ assert!(calls.iter().any(|r|r.path=="checkout/sessions"&&r.method==StripeHttpMethod::Post&&r.form.iter().any(|(k,v)|k=="line_items[0][price_data][currency]"&&v=="thb")&&r.form.iter().any(|(k,v)|k=="payment_method_types[0]"&&v=="card"))); }
+ provider.paid.store(true,Ordering::SeqCst);
+ let cycle=w.run_once(1).await.unwrap();assert!(cycle.errors.is_empty(),"{:?}",cycle.errors);
+ let row:(String,String)=sqlx::query_as("SELECT p.state,f.status FROM pos_payments p JOIN finance_payments f ON f.id=p.finance_payment_id WHERE p.id=$1 AND f.company_id=p.company_id").bind(&pay).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row,("succeeded".into(),"settled".into()));
+ let row:(String,String)=sqlx::query_as("SELECT s.state,i.status FROM pos_sales s JOIN finance_invoices i ON i.id=s.invoice_id WHERE s.id=$1").bind(&sale).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(row,("completed".into(),"paid".into()));
+ let receipts:i64=sqlx::query_scalar("SELECT count(*) FROM pos_sale_documents WHERE sale_id=$1").bind(&sale).fetch_one(p.system.holdings[0].raw()).await.unwrap();assert_eq!(receipts,1);
+}).await;
+}
 #[tokio::test]
 async fn native_stripe_revoked_queued_authority_cannot_create_a_provider_account() {
     review::account::with_system(|system| async move {

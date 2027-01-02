@@ -137,7 +137,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -284,6 +284,13 @@ async fn assign_flow(
             .map_err(|_| BusinessError::invalid("INVALID_JSON", "Use valid JSON."))?;
         let body: Value = serde_json::from_slice(&bytes)
             .map_err(|_| BusinessError::invalid("INVALID_JSON", "Use valid JSON."))?;
+        if body
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value != id)
+        {
+            return Err(malformed());
+        }
         let input = parse_assign(&body)?;
         target
             .backend
@@ -590,6 +597,43 @@ mod tests {
             serde_json::json!({"error": {"code": "VALIDATION_FAILED", "message": "Invalid input."}})
         );
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn assign_rejects_conflicting_body_id() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        let conflicting = "{\"id\":\"o2\",\"stepKey\":\"review\",\"userId\":\"u2\",\"expectedVersion\":4,\"recordVersion\":3,\"reason\":\"Approver left\"}";
+        let (status, body) = http(
+            addr,
+            &post(
+                "/api/v1/holdings/acme/flows/order/o1",
+                &[("Idempotency-Key", "k1")],
+                conflicting,
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": {"code": "VALIDATION_FAILED", "message": "Invalid input."}})
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        let matching = "{\"id\":\"o1\",\"stepKey\":\"review\",\"userId\":\"u2\",\"expectedVersion\":4,\"recordVersion\":3,\"reason\":\"Approver left\"}";
+        let (status, _) = http(
+            addr,
+            &post(
+                "/api/v1/holdings/acme/flows/order/o1",
+                &[("Idempotency-Key", "k1")],
+                matching,
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["assign:order:o1:review:u2:3:k1"]
+        );
     }
 
     #[test]

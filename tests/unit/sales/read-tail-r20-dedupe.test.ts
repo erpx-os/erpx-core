@@ -8,7 +8,8 @@ const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const registry = read('native_sales_read_sql.rs');
 const workflow = read('workflow-notification-source.ts');
-const followups = read('followups.ts');
+const followups = read('followups.rs');
+const followupDetail = read('native_r3_followup_detail/domain.rs');
 
 describe('Sales read-tail r20 pointRead single-key family retired', () => {
   test('both point reads are owned by the native plan registry', () => {
@@ -21,7 +22,8 @@ describe('Sales read-tail r20 pointRead single-key family retired', () => {
   test('callers transport identities and keep the retired literals out of TS', () => {
     expect(workflow).toContain("nativeSalesReadRows<{id:string}>('sales_rd_notification_by_fulfillment',[fulfillmentId])");
     expect(workflow).not.toContain('SALES_RD_NOTIFICATION_BY_FULFILLMENT');
-    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
+    expect(followupDetail).toContain('customer_followup_events');
+    expect(followupDetail).toContain('ORDER BY version DESC');
     expect(workflow).not.toContain('SELECT id FROM commerce_customer_notifications');
     expect(followups).not.toContain('SELECT * FROM customer_followup_events');
     expect(existsSync(resolve(srcRoot, 'adapters/point-read.ts'))).toBe(false);

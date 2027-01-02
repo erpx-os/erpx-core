@@ -23,6 +23,7 @@ describe('Holding addresses',()=>{
   ['/departments/accounting/people','people','/holdings/acme/departments/accounting/people-organization/people/directory/current'],
   ['/bangkok/finance/reports/company','finance','/holdings/acme/branches/bangkok/finance/reports/company'],
   ['/forms/survey','forms','/forms/acme/survey'],
+  ['/forms/contact','forms','/forms/acme/contact'],
   ['/book/manage','booking','/book/acme/manage'],
   ['/__erpx/pos/front/acme/acme-co/logo','pos','/front/acme/acme-co/pos/logo'],
  ])('maps %s to its owner without losing scope',(path,app,internal)=>{
@@ -42,6 +43,63 @@ describe('Holding addresses',()=>{
   expect(holdingGatewayApp(host,foreign)).toBeNull();
   expect(holdingGatewayApp(host,'/api/customer-portal/northstar/tickets')).toBeNull();
   expect(holdingPathMatches('acme','/customer-portal/tickets/unreviewed')).toBe(false);
+ });
+ it('routes visible public forms on acme once and rejects foreign and encoded forms',()=>{
+  const host='acme.jesadakorn.com';
+  for(const [path,internal] of [['/forms/contact','/forms/acme/contact'],['/forms/survey','/forms/acme/survey']] as const){
+   expect(parseHoldingRoute('acme',path)).toEqual({app:'forms',internalPath:internal,kind:'page'});
+   expect(holdingPathMatches('acme',path)).toBe(true);
+   expect(holdingPathMatches('acme',internal)).toBe(true);
+   expect(holdingGatewayApp(host,path+'?reference=one&tag=a&tag=b')).toBe('forms');
+  }
+  for(const path of ['/forms/../contact','/forms/%2fcontact','/forms/contact%2fextra','/forms/contact%5cextra','/api/v1/holdings/northstar/forms/contact','/api/public/marketing/northstar/contact']){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  for(const path of ['/forms/northstar','/forms/northstar/contact','/forms/erpx/survey','/forms/contact/extra','/forms/%2e%2e/contact']){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  for(const path of ['/forms%2fcontact','/forms%5ccontact']){
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  expect(holdingGatewayApp('unknown.jesadakorn.com','/forms/contact?reference=one')).toBeNull();
+ });
+ it('preserves exact uppercase colon-dot form identity on short and canonical routes and denies foreign or malformed forms',()=>{
+  const host='acme.jesadakorn.com';const id='Survey.A:42';
+  for(const path of [`/forms/${id}`,`/forms/acme/${id}`]){
+   expect(parseHoldingRoute('acme',path)).toEqual({app:'forms',internalPath:`/forms/acme/${id}`,kind:'page'});
+   expect(holdingPathMatches('acme',path)).toBe(true);
+   expect(holdingGatewayApp(host,path+'?reference=one&tag=a&tag=b')).toBe('forms');
+  }
+  expect(parseHoldingRoute('northstar',`/forms/northstar/${id}`)).toEqual({app:'forms',internalPath:`/forms/northstar/${id}`,kind:'page'});
+  expect(holdingGatewayApp('northstar.jesadakorn.com',`/forms/northstar/${id}?reference=one`)).toBe('forms');
+  expect(parseHoldingRoute('acme','/forms/survey.a:42')).toEqual({app:'forms',internalPath:'/forms/acme/survey.a:42',kind:'page'});
+  expect(holdingPublicUiUrl(`/forms/acme/${id}?reference=one#top`)).toBe(`https://acme.jesadakorn.com/forms/${id}?reference=one#top`);
+  const maxId='Survey.A:'+'4'.repeat(191);expect(maxId).toHaveLength(200);
+  for(const path of [`/forms/${maxId}`,`/forms/acme/${maxId}`]){
+   expect(parseHoldingRoute('acme',path)).toEqual({app:'forms',internalPath:`/forms/acme/${maxId}`,kind:'page'});
+   expect(holdingPathMatches('acme',path)).toBe(true);
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBe('forms');
+  }
+  const tooLong=maxId+'4';expect(tooLong).toHaveLength(201);
+  for(const path of [`/forms/${tooLong}`,`/forms/acme/${tooLong}`,`/forms/northstar/${id}`]){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  for(const path of [`/forms/acme/${id}/extra`,`/forms/${id}/extra`,'/forms/acme/bad id','/forms/acme/bad%20id','/forms/acme/bad%3Aid','/forms/acme/Survey%2fA:42','/forms/acme/Survey.A:42%5cextra','/forms/acme/Survey\\A:42','/forms/acme/bad@id','/forms/acme/bad+id','/forms/acme/Survey.é:42','/forms/acme/','/forms/','/forms']){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+   expect(holdingGatewayApp(host,path+'?reference=one')).toBeNull();
+  }
+  for(const path of ['/forms/acme/.','/forms/acme/..','/forms/./Survey.A:42','/forms/../Survey.A:42']){
+   expect(holdingPathMatches('acme',path)).toBe(false);
+   expect(parseHoldingRoute('acme',path)).toBeNull();
+  }
+  expect(holdingGatewayApp('unknown.jesadakorn.com',`/forms/${id}?reference=one`)).toBeNull();
  });
  it('opens a picker when an app has no explicit workspace',()=>{
   expect(parseHoldingRoute('acme','/finance')).toMatchObject({kind:'entry',app:'finance'});

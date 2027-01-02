@@ -14,7 +14,6 @@
 use crate::domain::work_capabilities::{CapabilityProbe, work_capabilities};
 use crate::domain::work_card_availability::{WorkCapabilitiesFact, WorkItemFact};
 use crate::domain::work_summary::WorkPageQuery;
-use erpx_workflow_server::public::flow_work::work_flow_kind;
 use serde_json::Value;
 
 /// One `URLSearchParams.get` lookup: first value wins, `+` decodes to a
@@ -207,16 +206,15 @@ pub struct FlowAttachRef {
     pub id: String,
 }
 
-/// The enrichment plan of `enrichFlowWork`: exempt kinds are returned
-/// unchanged and resolve nothing; every other kind resolves through
-/// `work_flow_kind` (request types route as `request`, all others cast
-/// to themselves).
-pub fn flow_attach_refs(items: &[WorkItemFact]) -> Vec<FlowAttachRef> {
+pub fn flow_attach_refs(
+    items: &[WorkItemFact],
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Vec<FlowAttachRef> {
     items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            work_flow_kind(&item.kind).map(|kind| FlowAttachRef {
+            resolve(&item.kind).map(|kind| FlowAttachRef {
                 index,
                 kind,
                 id: item.id.clone(),
@@ -364,12 +362,20 @@ mod tests {
 
     #[test]
     fn flow_refs_skip_exempt_kinds_and_route_requests() {
-        let refs = flow_attach_refs(&[
-            fact("expense", "e1"),
-            fact("quality_hold", "h1"),
-            fact("service_request", "r1"),
-            fact("crm_lead", "c1"),
-        ]);
+        let resolve = |kind: &str| match kind {
+            "quality_hold" | "crm_lead" => None,
+            "service_request" => Some("request".to_owned()),
+            other => Some(other.to_owned()),
+        };
+        let refs = flow_attach_refs(
+            &[
+                fact("expense", "e1"),
+                fact("quality_hold", "h1"),
+                fact("service_request", "r1"),
+                fact("crm_lead", "c1"),
+            ],
+            &resolve,
+        );
         assert_eq!(
             refs,
             vec![

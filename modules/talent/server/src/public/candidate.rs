@@ -11,10 +11,11 @@ pub use crate::domain::candidate::{
     MAX_PRIVACY_REASON, MIN_PRIVACY_REASON, PrivacyAction, PrivacyEventRow, PrivacyPlan,
     PrivacyPurchase, PrivacyRequest, RELEASE_PERMISSION, ValidatedCandidate, ValidatedPrivacy,
     WITHDRAW_PERMISSION, access_changed, candidate_changed, candidate_id, candidate_not_found,
-    company_hr_scope_required, create_identity, create_plan, erasure_blocked, idempotency_conflict,
+    company_hr_scope_required, create_identity, create_plan, erased_email, erasure_blocked,
+    idempotency_conflict, is_erased,
     privacy_forbidden, privacy_identity, privacy_plan, privacy_state, privacy_view,
-    privacy_view_with_purchase,
-    readback_invalid, request_invalid, require_privacy_permission, require_privacy_scope,
-    require_privacy_view, retention_invalid, self_approval, source_invalid,
+    privacy_view_with_purchase, readback_invalid, redacted_name, request_invalid,
+    require_privacy_permission,
+    require_privacy_scope, require_privacy_view, retention_invalid, self_approval, source_invalid,
 };
 pub use crate::domain::requisition::TalentActor;

@@ -3,16 +3,15 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Stock-counts route-retirement pin (current truth, family NOT yet deletable).
+ * Stock-counts route-retirement pin (landed).
  *
  * The native generic Count command is merged into the served private router
- * (POST create/update/transition plus the fail-closed initial-physical seed
- * segment), and the public dev gateway carries GET x3 + POST x3 pins. The
- * Next catch-all still owns the initial-physical workspace/seed/flow and the
- * Service-owned split, so the route file and its app re-exports must stay
- * until the initial-physical router is mounted with seed chaining and the
- * Service owner gets Rust-side routing. Flip the retained-branch assertions
- * when those land, then delete the route files this pin names.
+ * (POST create/update/transition), the initial-physical reads router owns
+ * POST /stock-counts/initial-physical with seed chaining (the count router
+ * drops its fail-closed seed segment when initial-read targets are
+ * configured), Service-owned counts route natively, and the public dev
+ * gateway carries all 12 pins. The Next catch-all and its app re-exports
+ * are deleted.
  */
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
@@ -38,11 +37,19 @@ describe('stock-counts native POST command exists and is merged', () => {
     expect(http).toContain('post(transition_count::<C>)');
   });
 
-  it('owns the initial-physical segment instead of falling through to update', () => {
-    const http = read(NATIVE_HTTP);
-    expect(http).toContain('"/api/v1/holdings/{holding_slug}/stock-counts/initial-physical"');
-    expect(http).toContain('post(seed_count::<C>)');
-    expect(http).toContain('id == "initial-physical"');
+  it('owns the initial-physical segment in the reads router with seed chaining', () => {
+    const http = read('modules/inventory/server/src/adapters/native_initial_physical_reads/http.rs');
+    expect(http).toContain('.route(WORKSPACE_PATH, get(workspace).post(seed))');
+    const domain = read('modules/inventory/server/src/adapters/native_initial_physical_reads/domain.rs');
+    expect(domain).toContain('WORKSPACE_PATH: &str = "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical"');
+    expect(domain).toContain('RECORD_PATH');
+    expect(domain).toContain('FLOW_PATH');
+    expect(read('platform/composition/src/inventory_initial_physical_reads.rs')).toContain(
+      'chain_seed_capture',
+    );
+    const countHttp = read(NATIVE_HTTP);
+    expect(countHttp).toContain('inventory_count_http_router_without_seed');
+    expect(countHttp).toContain('id == "initial-physical"');
   });
 
   it('routes Service-owned counts to the native service branch', () => {
@@ -59,6 +66,9 @@ describe('stock-counts native POST command exists and is merged', () => {
     expect(composition).toContain('inventory_count_http_router(');
     expect(composition).toContain('if !count_targets.is_empty()');
     expect(composition).toContain('InventoryCountHttpTarget {');
+    expect(composition).toContain('inventory_count_http_router_without_seed(');
+    expect(composition).toContain('if initial_read_targets.is_empty()');
+    expect(composition).toContain('native_initial_physical_reads::router(');
   });
 
   it('keeps the TS error contract on the native side', () => {
@@ -70,12 +80,12 @@ describe('stock-counts native POST command exists and is merged', () => {
 });
 
 describe('stock-counts gateway pins', () => {
-  it('proxies GET list/detail/page and POST create/update/transition', () => {
+  it('proxies all twelve native stock-counts pins', () => {
     const config = JSON.parse(read(GATEWAY_PATHS)) as {
       holdingPaths: Array<{ method: string; path: string }>;
     };
     const pins = config.holdingPaths.filter((entry) => entry.path.startsWith('stock-counts'));
-    expect(pins).toHaveLength(6);
+    expect(pins).toHaveLength(12);
     expect(pins).toEqual(
       expect.arrayContaining([
         { method: 'GET', path: 'stock-counts/page' },
@@ -84,32 +94,22 @@ describe('stock-counts gateway pins', () => {
         { method: 'POST', path: 'stock-counts' },
         { method: 'POST', path: 'stock-counts/{id}' },
         { method: 'POST', path: 'stock-counts/{id}/{action}' },
+        { method: 'GET', path: 'stock-counts/initial-physical' },
+        { method: 'POST', path: 'stock-counts/initial-physical' },
+        { method: 'GET', path: 'stock-counts/initial-physical/{id}' },
+        { method: 'GET', path: 'stock-counts/initial-physical/{id}/flow' },
+        { method: 'POST', path: 'stock-counts/initial-physical/{id}/flow' },
+        { method: 'POST', path: 'stock-counts/initial-physical/{id}/{action}' },
       ]),
     );
   });
 });
 
-describe('stock-counts deletion blockers (route must stay today)', () => {
-  it('still owns the TS GET, initial-physical and Service branches', () => {
-    expect(existsSync(resolve(root, ROUTE)), ROUTE).toBe(true);
+describe('stock-counts TS route is deleted', () => {
+  it('has no Next handler and no app re-exports', () => {
+    expect(existsSync(resolve(root, ROUTE)), ROUTE).toBe(false);
     for (const reexport of APP_REEXPORTS) {
-      expect(existsSync(resolve(root, reexport)), reexport).toBe(true);
+      expect(existsSync(resolve(root, reexport)), reexport).toBe(false);
     }
-    const route = read(ROUTE);
-    for (const retained of [
-      'nativeCountList',
-      'nativeCountDetail',
-      'initialPhysicalStockCountWorkspace',
-      'initialPhysicalStockCountFlow',
-      'transitionInitialPhysicalStockCount',
-      'assignInitialPhysicalStockCountFlow',
-      'nativeStockCountSave',
-      'nativeStockCountTransition',
-    ]) {
-      expect(route).toContain(retained);
-    }
-    // No native GET handler exists in the POST ingress router: the native
-    // count reads live in their own router (`native_count_reads`).
-    expect(read(NATIVE_HTTP)).not.toContain('routing::get');
   });
 });

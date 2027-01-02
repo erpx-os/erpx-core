@@ -1,20 +1,27 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import { prepareAttachmentBinding } from "@erpx/files-server/public/attachments/service";
+import { prepareAttachmentBinding as prepareNative } from "@erpx/files-server/public/attachments/service";
 import type { PreparedAttachmentBinding } from "@erpx/files-server/public/attachments/types";
 import { applyMigrations, env } from "../../support/runtime-env";
 import {expenseFixture} from "../../support/helpers/expense-fixture";
+import {withSessionActor} from "../../support/helpers/native-session-actor";
 import {seedAttachmentSet,attachmentBindingState} from "../../support/helpers/attachment-v2";
 import {seedCrmQualifiedLead} from "../../support/helpers/crm-qualify-seed";
-import {bindRecordAttachmentSet,attachmentContent} from "@erpx/files-server/public/attachments/service";
-import {createCRMLead,getCRMLead} from "@erpx/crm-server/public/crm";
-import {changeCRMIdentity} from "@erpx/crm-server/public/crm-identities";
-import {saveMaster} from '@erpx/commerce-server/public/commerce';
-import {createMarketingAsset} from "@erpx/marketing-server/public/marketing";
-import {changeMarketingCampaign} from "@erpx/marketing-server/public/marketing-campaigns";
+import {bindRecordAttachmentSet as bindNative,attachmentContent as contentNative} from "@erpx/files-server/public/attachments/service";
+const bindRecordAttachmentSet=withSessionActor(bindNative,1),attachmentContent=withSessionActor(contentNative,2),prepareAttachmentBinding=withSessionActor(prepareNative,1);
+import {createCRMLead as createCRMLeadNative,getCRMLead as getCRMLeadNative} from "@erpx/crm-server/public/crm";
+const createCRMLead=withSessionActor(createCRMLeadNative),getCRMLead=withSessionActor(getCRMLeadNative);
+import {changeCRMIdentity as changeCRMIdentityNative} from "@erpx/crm-server/public/crm-identities";
+const changeCRMIdentity=withSessionActor(changeCRMIdentityNative);
+import {saveMaster as saveMasterNative} from '@erpx/commerce-server/public/commerce';
+const saveMaster=withSessionActor(saveMasterNative);
+import {createMarketingAsset as createMarketingAssetNative} from "@erpx/marketing-server/public/marketing";
+const createMarketingAsset=withSessionActor(createMarketingAssetNative);
 import {measureReads} from "@erpx/platform-runtime-server/public/runtime/read-metrics";
+import {executeWithNativeEffects} from "@erpx/workflow-server/public/native-workflow-evidence";
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock('next/headers',()=>({headers:async()=>{const g=globalThis as {__erpxNativeSessionAls?:{getStore():Headers|undefined}};const holder=g.__erpxNativeSessionAls?.getStore();if(!holder)throw new Error('headers() was called outside a request scope');return holder;}}));
 afterEach(()=>vi.unstubAllEnvs());
 
 const db = env.H001_DB;
@@ -46,7 +53,11 @@ afterAll(() => {
 
 beforeEach(async () => {
   const suffix = key();
-  companyId = `attachment-crm-company-${suffix}`;
+  const preregistered = (process.env.ERPX_TEST_PREREGISTERED_COMPANIES ?? "").split(",").filter(Boolean);
+  const queuedCompany = preregistered.shift();
+  if (!queuedCompany) throw new Error("ATTACHMENTS_PREREGISTERED_COMPANIES_EXHAUSTED");
+  process.env.ERPX_TEST_PREREGISTERED_COMPANIES = preregistered.join(",");
+  companyId = queuedCompany;
   branchId = `attachment-crm-branch-${suffix}`;
   departmentId = `attachment-crm-department-${suffix}`;
   otherBranchId = `attachment-crm-other-branch-${suffix}`;
@@ -69,20 +80,20 @@ beforeEach(async () => {
     branchId,
     departmentId,
     holdingId: "h001",
-    holdingSlug: "acme",
+    holdingSlug: "test",
     holdingName: "Test",
     name: "CRM attachment owner",
     email: `${userId}@example.test`,
     scope: {
       kind: "holding",
       holdingId: "h001",
-      holdingSlug: "acme",
+      holdingSlug: "test",
       holdingName: "Test",
       companyId,
     },
     assignmentScope: "holding",
     inherited: false,
-    modules: [],
+    modules: ["crm"],
     assignments: [],
     workspaces: [],
   };
@@ -98,8 +109,8 @@ beforeEach(async () => {
       .bind(otherBranchId, otherBranchId, companyId, companyId, otherBranchId),
     db.prepare("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id) VALUES(?,'department',?,'Other CRM department',?,?,?)")
       .bind(otherDepartmentId, otherDepartmentId, otherBranchId, companyId, otherBranchId),
-    db.prepare("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,scope_kind) VALUES(?,?,?,'[]',?,0,9999999999999,'holding')")
-      .bind(assignmentId, userId, actor.role, companyId),
+    db.prepare("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,scope_kind) VALUES(?,?,?,?,?,0,9999999999999,'holding')")
+      .bind(assignmentId, userId, actor.role, JSON.stringify(["crm"]), companyId),
     db.prepare("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at) VALUES(?,?,?,'CRM attachment owner','TH','active','fixture',?,?)")
       .bind(personId, userId, companyId, now, now),
     db.prepare(`INSERT INTO hr_engagements(
@@ -169,11 +180,9 @@ async function expectAtomicGuardRejects(
   setId: string,
   linkId: string,
 ) {
-  await expect(db.batch([
-    ...prepared.guards,
-    ...prepared.steps,
-    db.prepare("DELETE FROM command_assertions WHERE command_id=?").bind(commandId),
-  ])).rejects.toMatchObject({ code: "23514" });
+  await expect(db.transaction(async tx => {
+    await executeWithNativeEffects(tx, [...prepared.guards, ...prepared.steps, tx.prepare("DELETE FROM command_assertions WHERE command_id=?").bind(commandId)], { db: tx, companyId: actor.companyId, key: commandId, now: Date.now(), userId: actor.userId, assignmentId: actor.assignmentId, holdingId: actor.holdingId, holdingSlug: actor.holdingSlug });
+  })).rejects.toMatchObject({ code: "23514" });
   await expect(db.prepare("SELECT state FROM attachment_sets WHERE id=?").bind(setId).first("state")).resolves.toBe("draft");
   await expect(db.prepare("SELECT state FROM attachment_links WHERE id=?").bind(linkId).first("state")).resolves.toBe("draft");
 }
@@ -221,23 +230,23 @@ async function packageGrant(company:string,packageId:"sales"|"sales-marketing",s
  return packageGrantStore(db,{authorize:async()=>({userId:"isolated-crm-files-provider"}),obligations:async()=>{throw Error("CRM_FILES_FIXTURE_CANNOT_INACTIVATE");}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:company,packageId,packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:"Isolated original CRM Marketing Files purchase",evidence:"test:crm-marketing-files"}});
 }
 async function nativeCRM(){
- const fixture=await expenseFixture(),lead=await createCRMLead(fixture.owner,{branchId:fixture.branch,title:"Exact original CRM file source",contactName:"Fictional prospect",contactDetail:"Declared synthetic channel",source:"Native staff inquiry",brief:"Original Company evidence and current Sales authority",dueDate:"2026-12-20"},key()),detail=await getCRMLead(fixture.owner,String(lead.id));
+ const fixture=await expenseFixture();await db.prepare("UPDATE assignments SET modules_json=? WHERE id=?").bind(JSON.stringify(["crm"]),fixture.owner.assignmentId).run();fixture.owner.modules=["crm"];await packageGrant(fixture.company,"sales");const lead=await createCRMLead(fixture.owner,{branchId:fixture.branch,title:"Exact original CRM file source",contactName:"Fictional prospect",contactDetail:"Declared synthetic channel",source:"Native staff inquiry",brief:"Original Company evidence and current Sales authority",dueDate:"2026-12-20"},key()),detail=await getCRMLead(fixture.owner,String(lead.id));
  return {fixture,lead,detail};
 }
 async function heldBytes(sourceId:string,body:string){const objectKey=String(await db.prepare("SELECT object_key FROM attachments WHERE id=?").bind(sourceId).first("object_key"));await env.H001_FILES.put(objectKey,body,{httpMetadata:{contentType:"application/pdf"}});await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(sourceId).run();return objectKey;}
 
 it("checks actual Sales-only CRM files without Marketing and retains draining held bytes and exact replay under current authority",async()=>{
- const {fixture:f,detail}=await nativeCRM(),account=String(detail.account_id),file=await seedAttachmentSet(db,f.owner,{targetType:"crm_account",targetId:account,componentKind:"record",purposeKey:"brief",expectedTargetVersion:1}),body="Original fictional CRM brief retained under Legal hold";await heldBytes(file.sourceId,body);vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");
+ const {fixture:f,detail}=await nativeCRM(),account=String(detail.account_id),file=await seedAttachmentSet(db,f.owner,{targetType:"crm_account",targetId:account,componentKind:"record",purposeKey:"brief",expectedTargetVersion:1}),body="Original fictional CRM brief retained under Legal hold";await heldBytes(file.sourceId,body);vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");await db.prepare("DELETE FROM company_package_grants WHERE company_id=? AND package_id='sales'").bind(f.company).run();
  await expect(bindRecordAttachmentSet(db,f.owner,file.setId,1,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await packageGrant(f.company,"sales");const command=key(),receipt=await bindRecordAttachmentSet(db,f.owner,file.setId,1,command);await packageGrant(f.company,"sales","draining");expect(await bindRecordAttachmentSet(db,f.owner,file.setId,1,command)).toEqual(receipt);expect(await (await attachmentContent(db,env.H001_FILES,f.owner,file.linkId,"original")).object.text()).toBe(body);
  const {readCompanyPackageGrants}=await import("@erpx/commercial-server/public/package-grants");expect((await readCompanyPackageGrants(db,f.company)).map(row=>row.packageId)).toEqual(["sales"]);await db.prepare("UPDATE assignments SET revoked_at=1 WHERE id=?").bind(f.owner.assignmentId).run();await expect(bindRecordAttachmentSet(db,f.owner,file.setId,1,command)).rejects.toMatchObject({status:404});await expect(attachmentContent(db,env.H001_FILES,f.owner,file.linkId,"original")).rejects.toMatchObject({status:404});
 });
 
 it("rolls back CRM opportunity file binding on a final actual contact lineage change with unchanged original opportunity version",async()=>{
- const {fixture:f,lead,detail}=await nativeCRM(),foreign=await nativeCRM();f.tie.role="sales_manager";f.tie.branchId=null;f.tie.departmentId=null;f.tie.assignmentId=await f.grant(f.tie,"sales_manager");const customer=String((await saveMaster(f.owner,"parties",null,{kind:"customer",code:key(),name:"Reviewed native CRM customer"},key())).id);await changeCRMIdentity(f.tie,{action:"link-finance",accountId:detail.account_id,customerId:customer,expectedVersion:1,evidence:"Independent review of the real original customer"},key());await seedCrmQualifiedLead(db,{companyId:f.company,ownerId:f.owner.userId,leadId:String(lead.id),customerId:customer,expectedValue:"25",closeDate:"2026-12-20",reason:"Original actual Company prospect qualified"});
+ const {fixture:f,lead,detail}=await nativeCRM(),foreign=await nativeCRM();f.tie.role="sales_manager";f.tie.branchId=null;f.tie.departmentId=null;f.tie.assignmentId=await f.grant(f.tie,"sales_manager");await db.prepare("UPDATE assignments SET modules_json=? WHERE id=?").bind(JSON.stringify(["crm"]),f.tie.assignmentId).run();f.tie.modules=["crm"];if(!f.owner.userId||!f.owner.assignmentId)throw new Error("The finance fixture actor is incomplete.");const priorContextUser=process.env.ERPX_TEST_CONTEXT_USER,priorContextAssignment=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT;process.env.ERPX_TEST_CONTEXT_USER=f.owner.userId;process.env.ERPX_TEST_CONTEXT_ASSIGNMENT=f.owner.assignmentId;let customer="";try{customer=String((await saveMaster(f.owner,"parties",null,{kind:"customer",code:key(),name:"Reviewed native CRM customer"},key())).id);}finally{if(priorContextUser===undefined)delete process.env.ERPX_TEST_CONTEXT_USER;else process.env.ERPX_TEST_CONTEXT_USER=priorContextUser;if(priorContextAssignment===undefined)delete process.env.ERPX_TEST_CONTEXT_ASSIGNMENT;else process.env.ERPX_TEST_CONTEXT_ASSIGNMENT=priorContextAssignment;}await changeCRMIdentity(f.tie,{action:"link-finance",accountId:detail.account_id,customerId:customer,expectedVersion:1,evidence:"Independent review of the real original customer"},key());await seedCrmQualifiedLead(db,{companyId:f.company,ownerId:f.owner.userId,leadId:String(lead.id),customerId:customer,expectedValue:"25",closeDate:"2026-12-20",reason:"Original actual Company prospect qualified"});
  const id=String(await db.prepare("SELECT id FROM crm_opportunities WHERE lead_id=?").bind(lead.id).first("id")),file=await seedAttachmentSet(db,f.owner,{targetType:"crm_opportunity",targetId:id,componentKind:"record",purposeKey:"brief",expectedTargetVersion:1}),command=key(),fault=`crm_file_source_${key().replaceAll("-","")}`;vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");await packageGrant(f.company,"sales");
  await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE crm_leads SET contact_id='${foreign.detail.contact_id}' WHERE id='${lead.id}';RETURN NEW;END;$$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}();`);
  try{await expect(bindRecordAttachmentSet(db,f.owner,file.setId,1,command)).rejects.toMatchObject({code:"CRM_ATTACHMENT_CHANGED"});}finally{await db.prepare(`DROP TRIGGER ${fault} ON command_receipts`).run();await db.prepare(`DROP FUNCTION ${fault}()`).run();}
- expect(await db.prepare("SELECT contact_id FROM crm_leads WHERE id=?").bind(lead.id).first("contact_id")).toBe(detail.contact_id);expect(await db.prepare("SELECT version FROM crm_opportunities WHERE id=?").bind(id).first("version")).toBe(1);expect(await attachmentBindingState(db,file.setId)).toMatchObject({set_state:"draft",link_state:"draft"});for(const table of ["command_receipts","audit_events","outbox_events"])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();const receipt=await bindRecordAttachmentSet(db,f.owner,file.setId,1,command);expect(await bindRecordAttachmentSet(db,f.owner,file.setId,1,command)).toEqual(receipt);
+ expect(await db.prepare("SELECT contact_id FROM crm_leads WHERE id=?").bind(lead.id).first("contact_id")).toBe(detail.contact_id);expect(await db.prepare("SELECT version FROM crm_opportunities WHERE id=?").bind(id).first("version")).toBe(1);expect(await attachmentBindingState(db,file.setId)).toMatchObject({set_state:"draft",link_state:"draft"});for(const table of ["command_receipts","audit_events","outbox_events"])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();expect(await db.prepare("SELECT company_id FROM finance_parties WHERE id=?").bind(customer).first("company_id")).toBe(f.company);expect(await db.prepare("SELECT actor_id FROM command_receipts WHERE command_id LIKE ? AND actor_id=?").bind("fow-commerce_party_insert-%",f.owner.userId).first("actor_id")).toBe(f.owner.userId);expect(await db.prepare("SELECT assignment_id FROM audit_events WHERE command_id LIKE ? AND actor_id=?").bind("fow-commerce_party_insert-%",f.owner.userId).first("assignment_id")).toBe(f.owner.assignmentId);expect(await db.prepare("SELECT 1 FROM command_receipts WHERE command_id LIKE ? AND actor_id='user-1'").bind("fow-commerce_party_insert-%").first()).toBeNull();const receipt=await bindRecordAttachmentSet(db,f.owner,file.setId,1,command);expect(await bindRecordAttachmentSet(db,f.owner,file.setId,1,command)).toEqual(receipt);
 });
 
 it("rolls back CRM account Files and immutable receipts after deferred current IAM revocation then retries the original command",async()=>{
@@ -248,12 +257,12 @@ it("rolls back CRM account Files and immutable receipts after deferred current I
 });
 
 it("requires the Marketing addon for actual creative files while preserving retained campaign settlement and exact creative retry",async()=>{
- const f=await expenseFixture(),owner={...f.owner,modules:["marketing"]};await db.prepare("UPDATE assignments SET modules_json='[\"marketing\"]' WHERE id=?").bind(owner.assignmentId).run();const asset=await createMarketingAsset(owner,{kind:"content",name:"Reviewed fictional creative source",configuration:{},preview:{headline:"Declared synthetic content"}},key()),campaign=await changeMarketingCampaign(owner,{action:"create",code:`M${key().slice(0,8)}`,name:"Original retained campaign"},key()),file=await seedAttachmentSet(db,owner,{targetType:"marketing_asset",targetId:String(asset.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:1}),evidence=await seedAttachmentSet(db,owner,{targetType:"marketing_campaign",targetId:String(campaign.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:1}),body="Private creative source retained with original Legal hold";await heldBytes(file.sourceId,body);vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");await packageGrant(f.company,"sales");await expect(bindRecordAttachmentSet(db,owner,file.setId,1,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await packageGrant(f.company,"sales-marketing");const command=key(),receipt=await bindRecordAttachmentSet(db,owner,file.setId,1,command),next=await seedAttachmentSet(db,owner,{targetType:"marketing_asset",targetId:String(asset.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:2});await packageGrant(f.company,"sales-marketing","draining");
+ const f=await expenseFixture(),owner={...f.owner,modules:["marketing"]};await db.prepare("UPDATE assignments SET modules_json='[\"marketing\"]' WHERE id=?").bind(owner.assignmentId).run();await packageGrant(f.company,"sales");await packageGrant(f.company,"sales-marketing");const asset=await createMarketingAsset(owner,{kind:"content",name:"Reviewed fictional creative source",configuration:{},preview:{headline:"Declared synthetic content"}},key()),campaignId=`campaign-${key()}`;await db.prepare("INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(campaignId,f.company,`M${key().slice(0,8)}`,"Original retained campaign",owner.userId,Date.now()).run();const campaign={id:campaignId},file=await seedAttachmentSet(db,owner,{targetType:"marketing_asset",targetId:String(asset.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:1}),evidence=await seedAttachmentSet(db,owner,{targetType:"marketing_campaign",targetId:String(campaign.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:1}),body="Private creative source retained with original Legal hold";await heldBytes(file.sourceId,body);vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");await db.prepare("DELETE FROM company_package_grants WHERE company_id=? AND package_id='sales-marketing'").bind(f.company).run();await expect(bindRecordAttachmentSet(db,owner,file.setId,1,key())).rejects.toMatchObject({code:"PACKAGE_REQUIRED"});await packageGrant(f.company,"sales-marketing");const command=key(),receipt=await bindRecordAttachmentSet(db,owner,file.setId,1,command),next=await seedAttachmentSet(db,owner,{targetType:"marketing_asset",targetId:String(asset.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:2});await packageGrant(f.company,"sales-marketing","draining");
  expect(await bindRecordAttachmentSet(db,owner,file.setId,1,command)).toEqual(receipt);expect(await (await attachmentContent(db,env.H001_FILES,owner,file.linkId,"original")).object.text()).toBe(body);await expect(bindRecordAttachmentSet(db,owner,next.setId,2,key())).rejects.toMatchObject({code:"PACKAGE_DRAINING"});const newCreative=await seedAttachmentSet(db,owner,{targetType:"marketing_campaign",targetId:String(campaign.id),componentKind:"record",purposeKey:"creative",expectedTargetVersion:1,mediaType:"image/png"});await expect(bindRecordAttachmentSet(db,owner,newCreative.setId,1,key())).rejects.toMatchObject({code:"PACKAGE_DRAINING"});await bindRecordAttachmentSet(db,owner,evidence.setId,1,key());expect(await attachmentBindingState(db,evidence.setId)).toMatchObject({set_state:"bound",link_state:"bound"});const {readCompanyPackageGrants}=await import("@erpx/commercial-server/public/package-grants");expect((await readCompanyPackageGrants(db,f.company)).map(row=>row.packageId).sort()).toEqual(["sales","sales-marketing"]);
 });
 
 it("rechecks original Marketing module selection after deferred file effects and preserves exact retry without broadening authority",async()=>{
- const f=await expenseFixture(),owner={...f.owner,modules:["marketing"]};await db.prepare("UPDATE assignments SET modules_json='[\"marketing\"]' WHERE id=?").bind(owner.assignmentId).run();const asset=await createMarketingAsset(owner,{kind:"content",name:"Exact private Marketing file source",configuration:{},preview:{}},key()),file=await seedAttachmentSet(db,owner,{targetType:"marketing_asset",targetId:String(asset.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:1}),command=key(),fault=`marketing_file_module_${key().replaceAll("-","")}`;vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");await packageGrant(f.company,"sales");await packageGrant(f.company,"sales-marketing");await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE assignments SET modules_json='["commerce"]' WHERE id='${owner.assignmentId}';RETURN NEW;END;$$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}();`);
+ const f=await expenseFixture(),owner={...f.owner,modules:["marketing"]};await db.prepare("UPDATE assignments SET modules_json='[\"marketing\"]' WHERE id=?").bind(owner.assignmentId).run();await packageGrant(f.company,"sales");await packageGrant(f.company,"sales-marketing");const asset=await createMarketingAsset(owner,{kind:"content",name:"Exact private Marketing file source",configuration:{},preview:{}},key()),file=await seedAttachmentSet(db,owner,{targetType:"marketing_asset",targetId:String(asset.id),componentKind:"record",purposeKey:"source",expectedTargetVersion:1}),command=key(),fault=`marketing_file_module_${key().replaceAll("-","")}`;vi.stubEnv("ERPX_COMMERCE_PACKAGE_ENFORCEMENT","enforced");await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE assignments SET modules_json='["commerce"]' WHERE id='${owner.assignmentId}';RETURN NEW;END;$$;CREATE CONSTRAINT TRIGGER ${fault} AFTER INSERT ON command_receipts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.command_id='${command}') EXECUTE FUNCTION ${fault}();`);
  try{await expect(bindRecordAttachmentSet(db,owner,file.setId,1,command)).rejects.toMatchObject({code:"MARKETING_ATTACHMENT_CHANGED"});}finally{await db.prepare(`DROP TRIGGER ${fault} ON command_receipts`).run();await db.prepare(`DROP FUNCTION ${fault}()`).run();}
  expect(await db.prepare("SELECT modules_json FROM assignments WHERE id=?").bind(owner.assignmentId).first("modules_json")).toBe('["marketing"]');expect(await db.prepare("SELECT version FROM marketing_assets WHERE id=?").bind(asset.id).first("version")).toBe(1);expect(await attachmentBindingState(db,file.setId)).toMatchObject({set_state:"draft",link_state:"draft"});for(const table of ["command_receipts","audit_events","outbox_events"])expect(await db.prepare(`SELECT 1 FROM ${table} WHERE command_id=?`).bind(command).first()).toBeNull();await bindRecordAttachmentSet(db,owner,file.setId,1,command);expect(await attachmentBindingState(db,file.setId)).toMatchObject({set_state:"bound",link_state:"bound"});
 });

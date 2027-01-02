@@ -9,10 +9,108 @@
 //! those policy facts (shell/page predicates, product labels, raw choices)
 //! through the adapter ports in `account_switcher_backend`. Nothing here
 //! reads a session, a catalogue or a database.
-use crate::adapters::account_switcher_http::{
-    SwitcherRole, SwitcherRoleVersion, SwitcherRoles, SwitcherWorkspace, SwitcherWorkspaceKind,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SwitcherWorkspaceKind {
+    Work,
+    Admin,
+    Front,
+}
+
+impl SwitcherWorkspaceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Admin => "admin",
+            Self::Front => "front",
+        }
+    }
+}
+
+/// One mapped launcher choice, as built by TS `workspaces()` (`:30-37`).
+/// `holding`/`company`/`workspace`/`branch`/`scope` are the structured
+/// launcher fields the TS `ProductLaunchChoice` carried; `purchase_purpose`
+/// and `source_record` are product-only (`None`/`false` for admin).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherWorkspace {
+    pub key: String,
+    pub label: String,
+    pub kind: SwitcherWorkspaceKind,
+    pub holding: String,
+    pub company: String,
+    pub workspace: String,
+    pub branch: Option<String>,
+    pub scope: HoldingWorkspaceScope,
+    pub purchase_purpose: Option<String>,
+    pub source_record: bool,
+    pub management: bool,
+    pub product_id: String,
+    pub company_id: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SwitcherRoleVersion {
+    Number(i64),
+    Text(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherRole {
+    pub id: String,
+    pub label: String,
+    pub version: SwitcherRoleVersion,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherRoles {
+    pub roles: Vec<SwitcherRole>,
+    pub revision: i64,
+}
+
+/// Front daily-workspace scope parsed by TS `frontParts()` (`:38-42`).
+/// `company_id` is the workspace Company the TS leg read from the matched
+/// launcher choice (`workspace.companyId`); without it the Front role port
+/// cannot resolve the Company inside the Holding unit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FrontRoleScope {
+    pub holding: String,
+    pub app: String,
+    pub location: String,
+    pub company_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderChoice {
+    pub id: String,
+    pub label: String,
+    pub version: String,
+}
+
+/// Provider switcher seed read by `providerSwitcherStore(request).read()`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderContext {
+    pub account_key: String,
+    pub context_key: String,
+    pub selected_id: String,
+    pub revision: i64,
+    pub choices: Vec<ProviderChoice>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherPageAccess {
+    pub target: Option<String>,
+    pub choose_role: String,
+}
 
 pub fn invalid_workspace() -> BusinessError {
     BusinessError::invalid("INVALID_WORKSPACE", "Select an authorized workspace.")
@@ -215,8 +313,8 @@ fn has_forbidden_encoded_separator(pathname: &str) -> bool {
     let bytes = pathname.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
+        if bytes[index] == b'%' && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
                 (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
             {
                 let decoded = high * 16 + low;
@@ -226,7 +324,6 @@ fn has_forbidden_encoded_separator(pathname: &str) -> bool {
                 index += 3;
                 continue;
             }
-        }
         index += 1;
     }
     false
@@ -238,7 +335,7 @@ fn has_forbidden_encoded_separator(pathname: &str) -> bool {
 /// callers pass launcher-generated targets, and page policy revalidates.
 pub fn safe_return_path(value: Option<&str>) -> Option<String> {
     let value = value?;
-    if value.len() > 2000 || value.chars().any(|ch| (ch as u32) <= 0x20) {
+    if value.chars().count() > 2000 || value.chars().any(|ch| (ch as u32) <= 0x20) {
         return None;
     }
     if !value.starts_with("/holdings/") && !value.starts_with("/platform/") {
@@ -268,7 +365,7 @@ pub fn safe_product_return_path(value: Option<&str>) -> String {
         return "/".into();
     };
     if value.is_empty()
-        || value.len() > 4096
+        || value.chars().count() > 4096
         || !value.starts_with('/')
         || value.starts_with("//")
         || value
@@ -350,12 +447,12 @@ pub fn parse_holding_workspace(
     holding_slug: &str,
     segments: &[String],
 ) -> (HoldingWorkspaceScope, Vec<String>) {
-    if segments.first().map(String::as_str) == Some("branches") {
-        if let Some(branch) = segments.get(1) {
-            if !branch.is_empty() {
-                if segments.get(2).map(String::as_str) == Some("departments") {
-                    if let Some(department) = segments.get(3) {
-                        if !department.is_empty() {
+    if segments.first().map(String::as_str) == Some("branches")
+        && let Some(branch) = segments.get(1)
+            && !branch.is_empty() {
+                if segments.get(2).map(String::as_str) == Some("departments")
+                    && let Some(department) = segments.get(3)
+                        && !department.is_empty() {
                             return (
                                 HoldingWorkspaceScope::Department {
                                     holding_slug: holding_slug.to_owned(),
@@ -365,8 +462,6 @@ pub fn parse_holding_workspace(
                                 segments[4..].to_vec(),
                             );
                         }
-                    }
-                }
                 return (
                     HoldingWorkspaceScope::Branch {
                         holding_slug: holding_slug.to_owned(),
@@ -375,11 +470,9 @@ pub fn parse_holding_workspace(
                     segments[2..].to_vec(),
                 );
             }
-        }
-    }
-    if segments.first().map(String::as_str) == Some("departments") {
-        if let Some(department) = segments.get(1) {
-            if !department.is_empty() {
+    if segments.first().map(String::as_str) == Some("departments")
+        && let Some(department) = segments.get(1)
+            && !department.is_empty() {
                 return (
                     HoldingWorkspaceScope::Department {
                         holding_slug: holding_slug.to_owned(),
@@ -389,8 +482,6 @@ pub fn parse_holding_workspace(
                     segments[2..].to_vec(),
                 );
             }
-        }
-    }
     (
         HoldingWorkspaceScope::Holding {
             holding_slug: holding_slug.to_owned(),
@@ -440,7 +531,7 @@ fn decoded_path_parts(target: &str) -> Option<(String, Vec<String>)> {
 
 fn valid_company_id(company_id: Option<&str>) -> Option<String> {
     let company_id = company_id?;
-    if company_id.is_empty() || company_id.len() > 128 {
+    if company_id.is_empty() || company_id.chars().count() > 128 {
         return None;
     }
     Some(company_id.to_owned())
@@ -771,6 +862,21 @@ mod tests {
             unwrap_launch_next("/holdings/acme/home"),
             "/holdings/acme/home"
         );
+    }
+
+    #[test]
+    fn return_path_bounds_count_unicode_scalars() {
+        let prefix = "/holdings/acme/";
+        let at_limit = format!("{prefix}{}", "ก".repeat(2000 - prefix.len()));
+        assert_eq!(safe_return_path(Some(&at_limit)).as_deref(), Some(at_limit.as_str()));
+        let emoji_at_limit = format!("{prefix}{}", "😀".repeat(2000 - prefix.len()));
+        assert!(safe_return_path(Some(&emoji_at_limit)).is_some());
+        let over_limit = format!("{prefix}{}", "ก".repeat(2001 - prefix.len()));
+        assert!(safe_return_path(Some(&over_limit)).is_none());
+        let product_at_limit = format!("/{}", "ก".repeat(4095));
+        assert_eq!(safe_product_return_path(Some(&product_at_limit)), product_at_limit);
+        let product_over = format!("/{}", "😀".repeat(4096));
+        assert_eq!(safe_product_return_path(Some(&product_over)), "/");
     }
 
     #[test]

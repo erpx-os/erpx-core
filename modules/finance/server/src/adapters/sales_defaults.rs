@@ -111,12 +111,12 @@ fn parse(value: String) -> Result<Value, Error> {
 
 fn valid_reason(value: &str) -> bool {
     let trimmed = value.trim();
-    (10..=2000).contains(&trimmed.len())
+    (10..=2000).contains(&trimmed.chars().count())
 }
 
 fn validate_prepare(input: &SalesDefaultsPrepareInput) -> Result<(), Error> {
     if input.chart_id.is_empty()
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || input.receivable_account_id.is_empty()
         || input.revenue_account_id.is_empty()
@@ -218,12 +218,19 @@ async fn validate_accounts(
     Ok(())
 }
 
+const EDITIONS_SQL: &str = "SELECT jsonb_build_object('id',id,'company_id',company_id,'chart_id',chart_id,'currency',currency,\
+     'receivable_account_id',receivable_account_id,'revenue_account_id',revenue_account_id,\
+     'tax_account_id',tax_account_id,'status',status,'version',version,'reason',reason,\
+     'created_by',created_by,'reviewed_by',reviewed_by,'created_at',created_at,'updated_at',updated_at,\
+     'review_reason',review_reason)::text \
+     FROM finance_sales_defaults WHERE company_id=$1 AND status IN ('draft','approved','rejected') ORDER BY id";
+
 pub async fn read_sales_defaults(
     c: &mut PgConnection,
     company: &str,
 ) -> Result<SalesDefaultsWorkspace, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let charts: Vec<Value> = sqlx::query_scalar(
@@ -257,14 +264,7 @@ pub async fn read_sales_defaults(
     .into_iter()
     .map(parse)
     .collect::<Result<_, _>>()?;
-    let editions: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'company_id',company_id,'chart_id',chart_id,'currency',currency,\
-         'receivable_account_id',receivable_account_id,'revenue_account_id',revenue_account_id,\
-         'tax_account_id',tax_account_id,'status',status,'version',version,'reason',reason,\
-         'created_by',created_by,'reviewed_by',reviewed_by,'created_at',created_at,'updated_at',updated_at,\
-         'review_reason',review_reason)::text \
-         FROM finance_sales_defaults WHERE company_id=$1 ORDER BY id",
-    )
+    let editions: Vec<Value> = sqlx::query_scalar(EDITIONS_SQL)
     .bind(company)
     .fetch_all(&mut *c)
     .await?
@@ -315,6 +315,51 @@ pub async fn read_sales_defaults(
     })
 }
 
+fn opt_eq(value: &Value, key: &str, expected: Option<&str>) -> bool {
+    match expected {
+        None => value.get(key).is_none_or(|found| found.is_null()),
+        Some(expected) => value.get(key).and_then(Value::as_str) == Some(expected),
+    }
+}
+
+fn authority_bound(actor: &SalesInvoiceCommandActor, stored: Option<&str>) -> bool {
+    let Some(raw) = stored else {
+        return true;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    opt_eq(&value, "companyId", Some(&actor.company_id))
+        && opt_eq(&value, "assignmentId", Some(&actor.assignment_id))
+        && opt_eq(&value, "sessionId", Some(&actor.session_id))
+        && opt_eq(&value, "role", Some(&actor.role))
+        && opt_eq(&value, "scopeKind", Some(&actor.scope_kind))
+        && opt_eq(&value, "scopeNodeId", Some(&actor.scope_node_id))
+        && opt_eq(&value, "branchId", actor.branch_id.as_deref())
+        && opt_eq(&value, "departmentId", actor.department_id.as_deref())
+        && value.get("revision").and_then(Value::as_i64) == Some(actor.revision)
+        && value.get("assignmentVersion").and_then(Value::as_i64)
+            == Some(actor.assignment_version)
+}
+
+fn receipt_bound(
+    actor: &SalesInvoiceCommandActor,
+    operation: &str,
+    record: &str,
+    expected_hash: &str,
+    stored_operation: &str,
+    stored_actor: &str,
+    stored_record: &str,
+    stored_authority: Option<&str>,
+    saved_hash: &str,
+) -> bool {
+    stored_operation == operation
+        && stored_actor == actor.user_id
+        && stored_record == record
+        && saved_hash == expected_hash
+        && authority_bound(actor, stored_authority)
+}
+
 async fn replay(
     c: &mut PgConnection,
     actor: &SalesInvoiceCommandActor,
@@ -325,7 +370,8 @@ async fn replay(
 ) -> Result<Option<SalesDefaultsResult>, Error> {
     let expected = fingerprint(actor, operation, record, input_json);
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(command.as_str())
     .fetch_optional(&mut *c)
@@ -333,8 +379,22 @@ async fn replay(
     let Some(row) = existing else {
         return Ok(None);
     };
+    let stored_operation: String = row.try_get("operation")?;
+    let stored_actor: String = row.try_get("actor_id")?;
+    let stored_record: String = row.try_get("record_id")?;
+    let stored_authority: Option<String> = row.try_get("authority_json")?;
     let saved: String = row.try_get("request_hash")?;
-    if saved != expected {
+    if !receipt_bound(
+        actor,
+        operation,
+        record,
+        &expected,
+        &stored_operation,
+        &stored_actor,
+        &stored_record,
+        stored_authority.as_deref(),
+        &saved,
+    ) {
         return Err(BusinessError::new(
             FailureKind::Conflict,
             "IDEMPOTENCY_CONFLICT",
@@ -343,10 +403,13 @@ async fn replay(
         .into());
     }
     let raw: Option<String> = row.try_get("result_json")?;
-    Ok(Some(
-        raw.and_then(|value| serde_json::from_str::<SalesDefaultsResult>(&value).ok())
-            .ok_or_else(unavailable)?,
-    ))
+    let result = raw
+        .and_then(|value| serde_json::from_str::<SalesDefaultsResult>(&value).ok())
+        .ok_or_else(unavailable)?;
+    if result.id != record {
+        return Err(unavailable());
+    }
+    Ok(Some(result))
 }
 
 pub async fn prepare_sales_defaults(
@@ -437,7 +500,7 @@ pub async fn decide_sales_defaults(
         || input.expected_version < 1
         || !valid_reason(&input.reason)
         || id.is_empty()
-        || id.len() > 200
+        || id.chars().count() > 200
     {
         return Err(invalid(
             "SALES_DEFAULTS_DECISION_INVALID",
@@ -566,4 +629,101 @@ pub async fn decide_sales_defaults(
     )
     .await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        EDITIONS_SQL, SalesInvoiceCommandActor, authority_bound, authority_json, fingerprint,
+        receipt_bound, valid_reason,
+    };
+
+    fn actor(company: &str) -> SalesInvoiceCommandActor {
+        SalesInvoiceCommandActor {
+            user_id: "u1".into(),
+            assignment_id: "a1".into(),
+            role: "finance.write".into(),
+            session_id: "s1".into(),
+            revision: 2,
+            assignment_version: 3,
+            company_id: company.into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: company.into(),
+            iam_json: "{}".into(),
+        }
+    }
+
+    #[test]
+    fn replay_binds_tenant_actor_operation_and_record() {
+        let op = "finance.sales-defaults.prepare";
+        let record = "sales-defaults-k1";
+        let input = "{}";
+        let a = actor("company-a");
+        let authority = authority_json(&a);
+        let hash = fingerprint(&a, op, record, input);
+        assert!(receipt_bound(
+            &a, op, record, &hash, op, "u1", record, Some(&authority), &hash
+        ));
+        assert!(receipt_bound(
+            &a, op, record, &hash, op, "u1", record, None, &hash
+        ));
+        let other_company = actor("company-b");
+        let other_hash = fingerprint(&other_company, op, record, input);
+        assert!(!receipt_bound(
+            &other_company,
+            op,
+            record,
+            &other_hash,
+            op,
+            "u1",
+            record,
+            Some(&authority),
+            &other_hash
+        ));
+        assert!(!receipt_bound(
+            &a,
+            op,
+            record,
+            &hash,
+            "finance.sales-defaults.decide",
+            "u1",
+            record,
+            Some(&authority),
+            &hash
+        ));
+        assert!(!receipt_bound(
+            &a, op, record, &hash, op, "u2", record, Some(&authority), &hash
+        ));
+        assert!(!receipt_bound(
+            &a,
+            op,
+            record,
+            &hash,
+            op,
+            "u1",
+            "sales-defaults-other",
+            Some(&authority),
+            &hash
+        ));
+        let mut drifted = a.clone();
+        drifted.scope_node_id = "company-b".into();
+        assert!(!authority_bound(&drifted, Some(&authority)));
+    }
+
+    #[test]
+    fn editions_query_excludes_superseded() {
+        assert!(EDITIONS_SQL.contains("status IN ('draft','approved','rejected')"));
+        assert!(!EDITIONS_SQL.contains("'superseded'"));
+    }
+
+    #[test]
+    fn reason_bound_counts_unicode_scalars_not_bytes() {
+        assert!(valid_reason(&"é".repeat(1500)));
+        assert!(valid_reason(&"a".repeat(2000)));
+        assert!(!valid_reason(&"é".repeat(2001)));
+        assert!(!valid_reason(&"é".repeat(9)));
+        assert!(valid_reason(" 1234567890 "));
+    }
 }

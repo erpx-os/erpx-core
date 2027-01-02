@@ -158,7 +158,7 @@ pub fn commerce_fulfillment_scope(
             "Fulfillment not found or unavailable.",
         ));
     };
-    if !actor.has_permission(&commerce_fulfillment_required_permission(
+    if !actor.has_permission(commerce_fulfillment_required_permission(
         operation.is_read(),
         &row.kind,
     )) {

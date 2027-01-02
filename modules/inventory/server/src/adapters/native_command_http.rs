@@ -8,10 +8,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
+use crate::domain::native_command::{ActorScope, changed, unauthenticated};
+mod guard;
+mod plan;
+mod router;
+
+pub use router::{native_command_router, native_command_router_with_plan_executor, native_company_command_router, native_company_command_router_with_plan_executor, native_company_command_router_with_plan_executor_and_origins};
+
+#[cfg(test)]
+mod tests;
+
 
 const BODY_LIMIT: usize = 256 * 1024;
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-context-branch");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -60,7 +71,7 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
     let operation = command
         .operation
         .as_deref()
-        .filter(|value| !value.is_empty() && value.len() <= 180)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 180)
         .filter(|value| {
             value
                 .bytes()
@@ -71,19 +82,22 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
     let record_id = command
         .record_id
         .as_deref()
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .filter(|value| !value.bytes().any(|byte| byte.is_ascii_control()))
         .ok_or_else(invalid)?
         .to_owned();
     let request_hash = command
         .request_hash
         .as_deref()
-        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|value| value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or_else(invalid)?
         .to_owned();
+    if request_hash != crate::domain::native_command::fingerprint(&command.kind, &command.values) {
+        return Err(invalid());
+    }
     let result = command.result.clone().ok_or_else(invalid)?;
     if serde_json::to_string(&result)
-        .map(|text| text.len() > 64 * 1024)
+        .map(|text| text.chars().count() > 64 * 1024)
         .unwrap_or(true)
     {
         return Err(invalid());
@@ -91,7 +105,7 @@ pub fn envelope(command: &NativeCommand) -> Result<NativeEnvelope, BusinessError
     let authority = command.authority.clone().ok_or_else(invalid)?;
     if !authority.is_object()
         || serde_json::to_string(&authority)
-            .map(|text| text.len() > 16 * 1024)
+            .map(|text| text.chars().count() > 16 * 1024)
             .unwrap_or(true)
     {
         return Err(invalid());
@@ -123,18 +137,54 @@ pub struct NativeCommandHttpTarget {
     pub origin: String,
     pub backend: Arc<dyn NativeCommandHttpBackend>,
 }
+pub type InventoryPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+pub struct InventoryPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub company_id: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [Value],
+    pub actor: Option<crate::domain::native_command::ActorScope>,
+}
+pub trait InventoryPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: InventoryPlanExecuteRequest<'a>,
+    ) -> InventoryPlanExecuteFuture<'a>;
+}
 struct AppState {
     targets: BTreeMap<(String, String), NativeCommandHttpTarget>,
     companies: BTreeMap<String, Arc<dyn NativeCommandHttpBackend>>,
+    company_origins: BTreeMap<String, String>,
+    plan_executor: Option<Arc<dyn InventoryPlanExecutePort>>,
+}
+fn with_executed(mut data: Value, executed: Value) -> Result<Value, BusinessError> {
+    let Value::Object(values) = executed else {
+        return Err(crate::adapters::inventory_plan_execute::unavailable());
+    };
+    if let Some(rows) = values.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= crate::adapters::inventory_plan_execute::MAX_ROWS
+                && items.iter().all(Value::is_object)
+        });
+        if !valid {
+            return Err(crate::adapters::inventory_plan_execute::unavailable());
+        }
+    }
+    if let Some(affected) = values.get("affected") {
+        if !affected.is_number() {
+            return Err(crate::adapters::inventory_plan_execute::unavailable());
+        }
+    }
+    if let Value::Object(object) = &mut data {
+        object.extend(values);
+    }
+    Ok(data)
 }
 
-fn invalid() -> BusinessError {
-    BusinessError::new(
-        FailureKind::InvalidInput,
-        "INVENTORY_NATIVE_COMMAND_INVALID",
-        "Use one bounded native Inventory command.",
-    )
-}
+use crate::domain::native_command::invalid;
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -188,7 +238,7 @@ fn valid_origin(s: &str) -> bool {
 }
 fn valid_slug(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
+        && s.chars().count() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
@@ -204,7 +254,7 @@ fn target<'a>(
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
-    if unique(headers, ORIGIN_HEADER)?.is_some_and(|v| v != t.origin) {
+    if unique(headers, ORIGIN_HEADER)?.filter(|v| *v == t.origin).is_none() {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "ORIGIN_FORBIDDEN",
@@ -213,10 +263,115 @@ fn target<'a>(
     }
     Ok(t)
 }
+
+fn actor(headers: &HeaderMap) -> Result<crate::domain::native_command::ActorScope, BusinessError> {
+    crate::domain::native_command::ActorScope::from_headers(headers, CONTEXT_BRANCH)
+}
+
+const HDR_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const HDR_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const HDR_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const HDR_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
+const HDR_ASSIGNMENT_VERSION: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment-version");
+const HDR_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
+const HDR_MODULES: HeaderName = HeaderName::from_static("x-erpx-context-modules");
+
+fn actor_unique<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(unauthenticated());
+    }
+    first
+        .map(|value| value.to_str().map_err(|_| unauthenticated()))
+        .transpose()
+}
+
+fn required<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+    actor_unique(headers, name)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(unauthenticated)
+}
+
+fn list(header: &str) -> Vec<String> {
+    header
+        .split(',')
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+impl ActorScope {
+    pub fn from_headers(
+        headers: &HeaderMap,
+        branch_header: HeaderName,
+    ) -> Result<Self, BusinessError> {
+        let branch = match actor_unique(headers, branch_header)? {
+            None | Some("") | Some("-") => None,
+            Some(value) => Some(value.to_owned()),
+        };
+        let revision: i64 = required(headers, HDR_REVISION)?
+            .parse()
+            .map_err(|_| unauthenticated())?;
+        let assignment_version: i64 = required(headers, HDR_ASSIGNMENT_VERSION)?
+            .parse()
+            .map_err(|_| unauthenticated())?;
+        let actor = Self {
+            user: required(headers, HDR_USER)?.to_owned(),
+            company: required(headers, HDR_COMPANY)?.to_owned(),
+            branch,
+            assignment: required(headers, HDR_ASSIGNMENT)?.to_owned(),
+            revision,
+            assignment_version,
+            permissions: list(required(headers, HDR_PERMISSIONS)?),
+            modules: list(required(headers, HDR_MODULES)?),
+        };
+        actor.validate()?;
+        Ok(actor)
+    }
+
+    pub fn from_headers_or_session(
+        headers: &HeaderMap,
+        branch_header: HeaderName,
+        session: Option<ActorScope>,
+    ) -> Result<Self, BusinessError> {
+        if actor_unique(headers, HDR_USER)?.is_some() {
+            return Self::from_headers(headers, branch_header);
+        }
+        let Some(actor) = session else {
+            return Err(unauthenticated());
+        };
+        actor.validate()?;
+        let revision = actor_unique(headers, HDR_REVISION)?;
+        let assignment = actor_unique(headers, HDR_ASSIGNMENT)?;
+        let version = actor_unique(headers, HDR_ASSIGNMENT_VERSION)?;
+        let company = actor_unique(headers, HDR_COMPANY)?;
+        if revision.is_some() || assignment.is_some() || version.is_some() || company.is_some() {
+            let number = |value: Option<&str>| -> Result<Option<i64>, BusinessError> {
+                value
+                    .map(|value| value.parse::<i64>().map_err(|_| changed()))
+                    .transpose()
+            };
+            if number(revision)? != Some(actor.revision)
+                || number(version)? != Some(actor.assignment_version)
+                || assignment != Some(actor.assignment.as_str())
+                || company != Some(actor.company.as_str())
+            {
+                return Err(changed());
+            }
+        }
+        Ok(actor)
+    }
+}
+fn bounded_command(raw: &Value) -> Result<NativeCommand, BusinessError> {
+    crate::domain::native_command::NativeCommand::parse(raw)?;
+    serde_json::from_value(raw.clone()).map_err(|_| invalid())
+}
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
-    let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
+    let c = bounded_command(&raw)?;
     if c.kind.is_empty()
-        || c.kind.len() > 120
+        || c.kind.chars().count() > 120
         || c.values.len() > 64
         || !crate::adapters::native_command_sql::supported(&c.kind)
     {
@@ -226,343 +381,4 @@ fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
         envelope(&c)?;
     }
     Ok(c)
-}
-async fn write(
-    State(state): State<Arc<AppState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async {
-        let t = target(&state, &headers, &slug)?;
-        let key = unique(&headers, KEY_HEADER)?
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.")
-            })
-            .and_then(CommandKey::new)?;
-        if request.uri().query().is_some() {
-            return Err(invalid());
-        }
-        let body = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
-        let command = decode(raw)?;
-        t.backend
-            .execute(NativeCommandHttpRequest {
-                host: &t.host,
-                holding_slug: &t.holding_slug,
-                headers: &headers,
-                command: &command,
-                key: key.as_str(),
-            })
-            .await
-    }
-    .await;
-    match result {
-        Ok(v) => bounded(v),
-        Err(e) => error_response(e),
-    }
-}
-async fn company_write(
-    State(state): State<Arc<AppState>>,
-    Path(company_id): Path<String>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async {
-        let backend = state.companies.get(&company_id).ok_or_else(missing)?;
-        let key = unique(&headers, KEY_HEADER)?
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.")
-            })
-            .and_then(CommandKey::new)?;
-        let body = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let raw: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
-        let command = decode(raw)?;
-        backend
-            .execute(NativeCommandHttpRequest {
-                host: "",
-                holding_slug: "",
-                headers: &headers,
-                command: &command,
-                key: key.as_str(),
-            })
-            .await
-    }
-    .await;
-    match result {
-        Ok(v) => bounded(v),
-        Err(e) => error_response(e),
-    }
-}
-
-/// Plan an owner-owned read (or an allow-listed attachment version-step
-/// write, resolved only from the separate writes registry) on the caller's
-/// already-open unit. No SQL is accepted from the wire: the kind is resolved
-/// against the native registries and the exact SQL is returned for the
-/// caller to prepare and run. Reads carry no write ledger and never
-/// execute here; discrimination is exclusive by registry.
-async fn plan_read(
-    State(state): State<Arc<AppState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async {
-        let t = target(&state, &headers, &slug)?;
-        if unique(&headers, ORIGIN_HEADER)?.is_some_and(|v| v != t.origin) {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ORIGIN_FORBIDDEN",
-                "Use the application origin.",
-            ));
-        }
-        if request.uri().query().is_some() {
-            return Err(invalid());
-        }
-        let body = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
-        let statement = crate::adapters::native_command_sql::read_statement(&command.kind)
-            .or_else(|| crate::adapters::native_command_sql::write_statement(&command.kind))
-            .ok_or_else(invalid)?;
-        if command.values.len() != statement.bind_count {
-            return Err(invalid());
-        }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": statement.sql, "values": command.values }]
-        }))
-    }
-    .await;
-    match result {
-        Ok(data) => bounded(serde_json::json!({"data": data})),
-        Err(e) => error_response(e),
-    }
-}
-
-async fn company_plan_read(
-    State(state): State<Arc<AppState>>,
-    Path(company_id): Path<String>,
-    request: Request,
-) -> Response {
-    let result = async {
-        if !state.companies.contains_key(&company_id) {
-            return Err(missing());
-        }
-        if request.uri().query().is_some() {
-            return Err(invalid());
-        }
-        let body = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
-        let statement = crate::adapters::native_command_sql::read_statement(&command.kind)
-            .or_else(|| crate::adapters::native_command_sql::write_statement(&command.kind))
-            .ok_or_else(invalid)?;
-        if command.values.len() != statement.bind_count {
-            return Err(invalid());
-        }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": statement.sql, "values": command.values }]
-        }))
-    }
-    .await;
-    match result {
-        Ok(data) => bounded(serde_json::json!({"data": data})),
-        Err(e) => error_response(e),
-    }
-}
-
-/// Plan a caller-unit command assertion. The owner returns the fixed
-/// `command_assertions` INSERT for the guard kind and the caller's key/step;
-/// the caller executes it on its already-open unit. No SQL crosses the wire.
-async fn plan_guard(
-    State(state): State<Arc<AppState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async {
-        let t = target(&state, &headers, &slug)?;
-        if unique(&headers, ORIGIN_HEADER)?.is_some_and(|v| v != t.origin) {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ORIGIN_FORBIDDEN",
-                "Use the application origin.",
-            ));
-        }
-        let key = unique(&headers, KEY_HEADER)?
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                BusinessError::invalid("COMMAND_KEY_REQUIRED", "Use a valid Idempotency-Key.")
-            })
-            .and_then(CommandKey::new)?;
-        if request.uri().query().is_some() {
-            return Err(invalid());
-        }
-        let body = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
-        if !command.kind.starts_with("inventory_guard_") {
-            return Err(invalid());
-        }
-        let guard = crate::adapters::native_command_sql::guard_statement(&command.kind)
-            .ok_or_else(invalid)?;
-        if command.values.len() != guard.bind_count {
-            return Err(invalid());
-        }
-        let step = command
-            .operation
-            .as_deref()
-            .filter(|value| !value.is_empty() && value.len() <= 180)
-            .filter(|value| {
-                value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-            })
-            .ok_or_else(invalid)?;
-        let sql = format!(
-            "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({}) THEN 1 ELSE 0 END)",
-            guard.condition
-        );
-        let mut values = Vec::with_capacity(command.values.len() + 2);
-        values.push(Value::String(key.as_str().to_owned()));
-        values.push(Value::String(step.to_owned()));
-        values.extend(command.values.iter().cloned());
-        Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
-        }))
-    }
-    .await;
-    match result {
-        Ok(data) => bounded(serde_json::json!({"data": data})),
-        Err(e) => error_response(e),
-    }
-}
-
-/// Plan a fixed caller-unit lock. The owner returns the registered statement
-/// and the caller executes it on its already-open unit, preserving the caller's
-/// transaction and lock order.
-async fn plan_lock(
-    State(state): State<Arc<AppState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async {
-        let t = target(&state, &headers, &slug)?;
-        if unique(&headers, ORIGIN_HEADER)?.is_some_and(|v| v != t.origin) {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ORIGIN_FORBIDDEN",
-                "Use the application origin.",
-            ));
-        }
-        if request.uri().query().is_some() {
-            return Err(invalid());
-        }
-        let body = to_bytes(request.into_body(), BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let command: NativeCommand = serde_json::from_slice(&body).map_err(|_| invalid())?;
-        if !command.kind.starts_with("inventory_lock_") {
-            return Err(invalid());
-        }
-        let lock = crate::adapters::native_command_sql::lock_statement(&command.kind)
-            .ok_or_else(invalid)?;
-        if command.values.len() != lock.bind_count {
-            return Err(invalid());
-        }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": lock.sql, "values": command.values }]
-        }))
-    }
-    .await;
-    match result {
-        Ok(data) => bounded(serde_json::json!({"data": data})),
-        Err(e) => error_response(e),
-    }
-}
-
-pub fn native_company_command_router(
-    companies: Vec<String>,
-    backend: Arc<dyn NativeCommandHttpBackend>,
-) -> Result<Router, BusinessError> {
-    let pairs = companies
-        .into_iter()
-        .map(|c| (c, backend.clone()))
-        .collect::<BTreeMap<_, _>>();
-    if pairs.is_empty() {
-        return Err(BusinessError::invalid(
-            "INVENTORY_NATIVE_COMMAND_CONFIGURATION_INVALID",
-            "Use at least one Company target.",
-        ));
-    }
-    Ok(Router::new()
-        .route(
-            "/api/v1/companies/{company_id}/inventory/native-command",
-            post(company_write),
-        )
-        .route(
-            "/api/v1/companies/{company_id}/inventory/command-plan",
-            post(company_plan_read),
-        )
-        .with_state(Arc::new(AppState {
-            targets: BTreeMap::new(),
-            companies: pairs,
-        })))
-}
-
-pub fn native_command_router(
-    targets: Vec<NativeCommandHttpTarget>,
-) -> Result<Router, BusinessError> {
-    let mut cfg = BTreeMap::new();
-    for t in targets {
-        if t.host.is_empty()
-            || !valid_slug(&t.holding_slug)
-            || !valid_origin(&t.origin)
-            || cfg
-                .insert((t.host.clone(), t.holding_slug.clone()), t)
-                .is_some()
-        {
-            return Err(BusinessError::invalid(
-                "INVENTORY_NATIVE_COMMAND_CONFIGURATION_INVALID",
-                "Use exact distinct registered Holding targets.",
-            ));
-        }
-    }
-    if cfg.is_empty() {
-        return Err(BusinessError::invalid(
-            "INVENTORY_NATIVE_COMMAND_CONFIGURATION_INVALID",
-            "Use exact distinct registered Holding targets.",
-        ));
-    }
-    Ok(Router::new()
-        .route(
-            "/api/v1/holdings/{holding_slug}/inventory/native-command",
-            post(write),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/inventory/command-plan",
-            post(plan_read),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/inventory/guard-plan",
-            post(plan_guard),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/inventory/lock-plan",
-            post(plan_lock),
-        )
-        .with_state(Arc::new(AppState {
-            targets: cfg,
-            companies: BTreeMap::new(),
-        })))
 }

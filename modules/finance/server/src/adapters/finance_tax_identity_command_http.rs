@@ -218,7 +218,7 @@ impl FinanceTaxIdentityCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -427,7 +427,7 @@ mod tests {
     const HOST: &str = "acme.example.com";
     const ORIGIN: &str = "https://acme.example.com";
     const KEY: &str = "tax-identity-command-1";
-    const VALID_PREPARE: &[u8] = br#"{"partyId":"party-1","legalName":"Acme Co","taxId":"0107555000001","address":"123 Road, Bangkok 10110","branchCode":"00000","entityKind":"domestic_company","effectiveFrom":"2025-01-01","effectiveTo":"2025-12-31","evidenceRef":"DBD affidavit reference","rulePackVersion":"TH-WHT-2026-10-03-r1"}"#;
+    const VALID_PREPARE: &[u8] = br#"{"partyId":"party-1","legalName":"Acme Co","taxId":"0107555000007","address":"123 Road, Bangkok 10110","branchCode":"00000","entityKind":"domestic_company","effectiveFrom":"2025-01-01","effectiveTo":"2025-12-31","evidenceRef":"DBD affidavit reference","rulePackVersion":"TH-WHT-2026-10-03-r1"}"#;
     const VALID_DECISION: &[u8] =
         br#"{"expectedVersion":1,"action":"approve","reason":"Verified statutory evidence."}"#;
 
@@ -590,7 +590,7 @@ mod tests {
 
         assert_eq!(
             fake.seen.lock().unwrap().as_slice(),
-            ["prepare|new|0107555000001", "decide|tax-1|approve"]
+            ["prepare|new|0107555000007", "decide|tax-1|approve"]
         );
     }
 

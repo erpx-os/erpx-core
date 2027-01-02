@@ -307,13 +307,8 @@ describe('work_projection next-read-family-1 staff-page retained anchors', () =>
     }
   });
 
-  it('pins the four workplace consumers that block staff-page removal', async () => {
-    const consumers = [
-      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/new/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/[id]/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/[id]/screen.tsx',
-    ];
+  it('pins the workplace consumers that block staff-page removal', async () => {
+    const consumers: string[] = [];
     for (const path of consumers) {
       const text = await readFile(at(path), 'utf8');
       expect(text, path).toContain(

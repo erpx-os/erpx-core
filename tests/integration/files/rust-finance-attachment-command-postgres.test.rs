@@ -10,7 +10,8 @@
 mod fixture;
 
 use erpx_files_server::public::finance_attachment_command::{
-    FinanceAttachmentActor, FinanceAttachmentCommand, FinanceAttachmentVersionPort,
+    BumpVersion, FinanceAttachmentActor, FinanceAttachmentCommand,
+    FinanceAttachmentVersionPort,
     FinanceVersionStep, bind_finance_attachment, execute_on_unit,
 };
 use erpx_finance_server::public::attachment_version::{
@@ -45,18 +46,26 @@ async fn setup(pool: &DatabasePool) {
          INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,memo,status,created_by,created_at,updated_at) VALUES('journal-1','company','chart','period','J-1','2026-11-23','THB','Binding','draft','user-1',10,10);\
          INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) \
            VALUES('upload-1','finance_journal','journal-1','manual','proof.pdf','application/pdf',10,'stage-1','ready','user-1',4102444800000,1000,1000),\
-           ('upload-x','finance_journal','journal-1','manual','foreign.pdf','application/pdf',10,'stage-x','ready','user-1',4102444800000,1000,1000);\
+           ('upload-x','finance_journal','journal-1','manual','foreign.pdf','application/pdf',10,'stage-x','ready','user-1',4102444800000,1000,1000),\
+           ('upload-foreign','finance_journal','journal-1','manual','other.pdf','application/pdf',10,'stage-foreign','ready','user-1',4102444800000,1000,1000),\
+           ('upload-stale-proof','finance_journal','journal-1','manual','pending.pdf','application/pdf',10,'stage-stale-proof','ready','user-1',4102444800000,1000,1000);\
          INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) \
            VALUES('source-1','upload-1','finance_journal','journal-1','manual','object-1',1,'proof.pdf','application/pdf',10,repeat('a',64),'user-1',1000,'company','application/pdf','available',1000,1000),\
-           ('source-x','upload-x','finance_journal','journal-1','manual','object-x',1,'foreign.pdf','application/pdf',10,repeat('b',64),'user-1',1000,'company','application/pdf','available',1000,1000);\
+           ('source-x','upload-x','finance_journal','journal-1','manual','object-x',1,'foreign.pdf','application/pdf',10,repeat('b',64),'user-1',1000,'company','application/pdf','available',1000,1000),\
+           ('source-foreign','upload-foreign','finance_journal','journal-1','manual','object-foreign',1,'other.pdf','application/pdf',10,repeat('c',64),'user-1',1000,'other-company','application/pdf','available',1000,1000),\
+           ('source-stale-proof','upload-stale-proof','finance_journal','journal-1','manual','object-stale-proof',1,'pending.pdf','application/pdf',10,repeat('d',64),'user-1',1000,'company','application/pdf','scanning',NULL,NULL);\
          INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
            VALUES('set-1','company','finance_journal','journal-1','record','manual',1,1,'internal','{}',1,10,'draft','user-1',1000,1000),\
            ('set-x','company','finance_unknown','journal-1','record','manual',1,1,'internal','{}',1,10,'draft','user-1',1000,1000),\
-           ('set-stale','company','finance_journal','journal-1','record','manual',99,1,'internal','{}',1,10,'draft','user-1',1000,1000);\
+           ('set-stale','company','finance_journal','journal-1','record','manual',99,1,'internal','{}',1,10,'draft','user-1',1000,1000),\
+           ('set-foreign','other-company','finance_journal','journal-1','record','manual',1,1,'internal','{}',1,10,'draft','user-1',1000,1000),\
+           ('set-stale-proof','company','finance_journal','journal-1','record','proof-stale',1,1,'internal','{}',1,10,'draft','user-1',1000,1000);\
          INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) \
            VALUES('link-1','set-1','source-1','draft','user-1',1000,4102444800000),\
            ('link-x','set-x','source-x','draft','user-1',1000,4102444800000),\
-           ('link-stale','set-stale','source-1','draft','user-1',1000,4102444800000);",
+           ('link-stale','set-stale','source-1','draft','user-1',1000,4102444800000),\
+           ('link-foreign','set-foreign','source-foreign','draft','user-1',1000,4102444800000),\
+           ('link-stale-proof','set-stale-proof','source-stale-proof','draft','user-1',1000,4102444800000);",
     )
     .execute(pool.raw())
     .await
@@ -70,6 +79,7 @@ fn test_actor() -> FinanceAttachmentActor {
         company_id: "company".into(),
         role: "finance_writer".into(),
         scope_kind: "company".into(),
+        permissions: vec!["finance.write".to_owned()],
     }
 }
 
@@ -139,6 +149,7 @@ fn finance_actor(actor: &FinanceAttachmentActor) -> AttachmentVersionActor {
         company_id: actor.company_id.clone(),
         role: actor.role.clone(),
         scope_kind: actor.scope_kind.clone(),
+        permissions: actor.permissions.clone(),
     }
 }
 
@@ -188,11 +199,14 @@ impl FinanceAttachmentVersionPort for PgFinancePort {
         c: &'a mut PgConnection,
         actor: &'a FinanceAttachmentActor,
         command_key: &'a CommandKey,
-        target_type: &'a str,
-        target_id: &'a str,
-        expected_version: i64,
-        now: i64,
+        call: BumpVersion<'a>,
     ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
+        let BumpVersion {
+            target_type,
+            target_id,
+            expected_version,
+            now,
+        } = call;
         Box::pin(async move {
             let state = observed_set_state(c, &actor.company_id, target_id).await?;
             self.calls.lock().unwrap().push(format!(
@@ -234,6 +248,25 @@ fn denied<T: std::fmt::Debug>(result: &Result<T, Error>) -> &'static str {
         Err(PgTransactionError::Business(error)) => error.code,
         _ => panic!("expected an owner denial, got {result:?}"),
     }
+}
+
+async fn write_counts(pool: &DatabasePool) -> [i64; 7] {
+    let mut counts = [0; 7];
+    for (slot, query) in counts.iter_mut().zip([
+        "SELECT version FROM finance_journals WHERE id='journal-1'",
+        "SELECT count(*) FROM attachment_sets WHERE state='bound'",
+        "SELECT count(*) FROM attachment_links WHERE state='bound'",
+        "SELECT count(*) FROM attachment_events",
+        "SELECT count(*) FROM command_receipts",
+        "SELECT count(*) FROM audit_events",
+        "SELECT count(*) FROM outbox_events",
+    ]) {
+        *slot = sqlx::query_scalar(query)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    }
+    counts
 }
 
 #[tokio::test]
@@ -462,6 +495,62 @@ async fn stale_guard_and_unsupported_target_write_nothing() {
 }
 
 #[tokio::test]
+async fn cross_company_link_and_stale_scan_proof_write_nothing() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let port = PgFinancePort::default();
+        let calls = port.calls.clone();
+        let before = write_counts(&pool).await;
+
+        let foreign = Input::with_link(
+            "finance_journal",
+            "link-foreign",
+            1,
+            NOW,
+            "finance-attachment-0003",
+        );
+        let result = run(&pool, {
+            let port = port.clone();
+            let foreign = foreign.clone();
+            move |c| {
+                Box::pin(async move {
+                    execute_on_unit(c, &port, &foreign.view())
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            }
+        })
+        .await;
+        assert_eq!(denied(&result), "ATTACHMENT_SET_NOT_FOUND");
+        assert_eq!(write_counts(&pool).await, before);
+
+        let stale_proof = Input::with_link(
+            "finance_journal",
+            "link-stale-proof",
+            1,
+            NOW,
+            "finance-attachment-0004",
+        );
+        let result = run(&pool, {
+            let port = port.clone();
+            let stale_proof = stale_proof.clone();
+            move |c| {
+                Box::pin(async move {
+                    execute_on_unit(c, &port, &stale_proof.view())
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            }
+        })
+        .await;
+        assert_eq!(denied(&result), "ATTACHMENT_SCAN_PENDING");
+        assert_eq!(write_counts(&pool).await, before);
+        assert!(calls.lock().unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn caller_rollback_stages_no_files_or_finance_effect() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
@@ -635,6 +724,67 @@ async fn unbounded_session_lock_timeout_is_bounded_by_the_owner_and_retryable() 
             move |c| {
                 Box::pin(async move {
                     execute_on_unit(c, &port, &input.view())
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.version, 2);
+        assert!(result.changed);
+        assert!(!result.replay);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wrong_capability_denied_without_version_bind_or_receipt_effects() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let port = PgFinancePort::default();
+        let calls = port.calls.clone();
+        let before = write_counts(&pool).await;
+
+        let mut denied_input = Input::new("finance_journal", 1, NOW, "finance-attachment-0005");
+        denied_input.actor.permissions = vec!["finance.pay".to_owned()];
+        let result = run(&pool, {
+            let port = port.clone();
+            let denied_input = denied_input.clone();
+            move |c| {
+                Box::pin(async move {
+                    execute_on_unit(c, &port, &denied_input.view())
+                        .await
+                        .map_err(PgTransactionError::Business)
+                })
+            }
+        })
+        .await;
+        assert_eq!(denied(&result), "PERMISSION_REQUIRED");
+        assert_eq!(write_counts(&pool).await, before);
+        let version: i64 =
+            sqlx::query_scalar("SELECT version FROM finance_journals WHERE id='journal-1'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(version, 1);
+        assert_eq!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.starts_with("bump"))
+                .count(),
+            0
+        );
+
+        let allowed = Input::new("finance_journal", 1, NOW, "finance-attachment-0006");
+        let result = run(&pool, {
+            let port = port.clone();
+            let allowed = allowed.clone();
+            move |c| {
+                Box::pin(async move {
+                    execute_on_unit(c, &port, &allowed.view())
                         .await
                         .map_err(PgTransactionError::Business)
                 })

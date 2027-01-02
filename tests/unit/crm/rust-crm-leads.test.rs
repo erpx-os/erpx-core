@@ -275,21 +275,19 @@ fn intake_descriptors_carry_retained_create_and_qualify_contracts() {
         ["commerce.read", "commerce.sales", "pms.read"]
     );
 
-    let qualify_plan = validate_lead_change(
-        &actor(),
-        &LeadChangeInput {
-            action: "qualify".into(),
-            expected_version: 1,
-            owner_id: None,
-            due_date: None,
-            reason: "Confirmed customer".into(),
-            customer_id: Some("customer".into()),
-            expected_value: Some("100.00".into()),
-            close_date: Some("2026-12-01".into()),
-        },
-    )
-    .unwrap();
-    let qualify = IntakeDescriptor::lead_qualify("key-3", "lead-1", &qualify_plan).unwrap();
+    let qualify_input = LeadChangeInput {
+        action: "qualify".into(),
+        expected_version: 1,
+        owner_id: None,
+        due_date: None,
+        reason: "Confirmed customer".into(),
+        customer_id: Some("customer".into()),
+        expected_value: Some("100.00".into()),
+        close_date: Some("2026-12-01".into()),
+    };
+    let qualify_plan = validate_lead_change(&actor(), &qualify_input).unwrap();
+    let qualify =
+        IntakeDescriptor::lead_qualify("key-3", "lead-1", &qualify_plan, &qualify_input).unwrap();
     assert_eq!(qualify.operation, "crm.lead.qualify");
     assert!(qualify.existing);
     assert_eq!(
@@ -298,7 +296,7 @@ fn intake_descriptors_carry_retained_create_and_qualify_contracts() {
     );
     assert_eq!(
         qualify.canonical_input,
-        r#"{"action":"qualify","expectedVersion":1,"customerId":"customer","expectedValue":"100.00","closeDate":"2026-12-01","reason":"Confirmed customer"}"#
+        r#"{"action":"qualify","expectedVersion":1,"ownerId":null,"dueDate":null,"reason":"Confirmed customer","customerId":"customer","expectedValue":"100.00","closeDate":"2026-12-01"}"#
     );
 
     assert!(require_selected_branch(None, "branch").is_ok());

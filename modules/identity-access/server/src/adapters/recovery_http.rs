@@ -93,8 +93,8 @@ fn proof(
     headers: &HeaderMap,
 ) -> Result<crate::application::account_ports::DeviceProof, BusinessError> {
     let host = one_header(headers, "host")?.ok_or_else(not_found)?;
-    require_origin(&host, one_header(headers, "origin")?)?;
-    service.proof(&host, &presented(headers, &RequestAudience::Account)?)
+    require_origin(host, one_header(headers, "origin")?)?;
+    service.proof(host, &presented(headers, &RequestAudience::Account)?)
 }
 
 fn data(value: Value) -> Response {
@@ -117,7 +117,7 @@ async fn activate(State(service): State<Arc<EmergencyAccess>>, request: Request)
         let proof = proof(&service, &headers)?;
         let key = one_header(&headers, "idempotency-key")?.unwrap_or_default();
         let body: Value = json(request).await?;
-        service.activate(proof, &body, &key).await.map(data)
+        service.activate(proof, &body, key).await.map(data)
     }
     .await;
     result.unwrap_or_else(failed)
@@ -129,7 +129,7 @@ async fn revoke(State(service): State<Arc<EmergencyAccess>>, request: Request) -
         let proof = proof(&service, &headers)?;
         let key = one_header(&headers, "idempotency-key")?.unwrap_or_default();
         let body: Value = json(request).await?;
-        service.revoke(proof, &body, &key).await.map(data)
+        service.revoke(proof, &body, key).await.map(data)
     }
     .await;
     result.unwrap_or_else(failed)

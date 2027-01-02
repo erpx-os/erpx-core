@@ -136,7 +136,7 @@ pub async fn can_override_staff_step(
         now,
     )
     .await;
-    let reviewer = active_staff(connection, &actor.company_id, &actor.user_id, now).await;
+    let reviewer = active_staff(connection, &context.company_id, &actor.user_id, now).await;
     let (Some(assigned), Some(reviewer)) = (assigned, reviewer) else {
         return Ok(false);
     };
@@ -178,7 +178,7 @@ pub async fn can_override_staff_step(
         .is_some();
     let role = sqlx::query_scalar::<_, i32>(SQL_OVERRIDE_ROLE)
         .bind(&actor.assignment_id)
-        .bind(&actor.company_id)
+        .bind(&context.company_id)
         .bind(&actor.user_id)
         .bind(context.branch_id.as_deref())
         .bind(context.department_id.as_deref())
@@ -189,12 +189,7 @@ pub async fn can_override_staff_step(
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
     use super::*;
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, load_migrations, migrate_database,
@@ -270,7 +265,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut tx = connection
@@ -284,6 +279,32 @@ mod tests {
                 can_override_staff_step(
                     &mut tx,
                     &context("assigned-user"),
+                    &actor("reviewer-user", "a-reviewer"),
+                    NOW,
+                )
+                .await
+                .unwrap()
+            );
+            assert!(
+                can_override_staff_step(
+                    &mut tx,
+                    &context("assigned-user"),
+                    &StaffStepOverrideActor {
+                        company_id: "other-company".into(),
+                        ..actor("reviewer-user", "a-reviewer")
+                    },
+                    NOW,
+                )
+                .await
+                .unwrap()
+            );
+            assert!(
+                !can_override_staff_step(
+                    &mut tx,
+                    &StaffStepOverrideContext {
+                        requester_user_id: "reviewer-user".into(),
+                        ..context("assigned-user")
+                    },
                     &actor("reviewer-user", "a-reviewer"),
                     NOW,
                 )
@@ -316,6 +337,19 @@ mod tests {
                     &mut tx,
                     &context("assigned-user"),
                     &actor("reviewer-user", "a-reviewer"),
+                    NOW,
+                )
+                .await
+                .unwrap()
+            );
+            assert!(
+                can_override_staff_step(
+                    &mut tx,
+                    &context("assigned-user"),
+                    &StaffStepOverrideActor {
+                        company_id: "other-company".into(),
+                        ..actor("reviewer-user", "a-reviewer")
+                    },
                     NOW,
                 )
                 .await

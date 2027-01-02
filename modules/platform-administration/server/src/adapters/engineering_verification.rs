@@ -35,7 +35,7 @@ use crate::adapters::legal_release::EngineeringReadConfiguration;
 use crate::adapters::native_roster_snapshot::capture_attested_native_roster_snapshot;
 use crate::adapters::native_service_child::capture_native_service_child_snapshot;
 use crate::adapters::release_predicate::{current_artifact_version, release_table_exists_sql};
-use erpx_platform_runtime_server::public::native_engineering_roster::NativeEngineeringRoster;
+use erpx_platform_runtime_server::public::engineering_roster::NativeEngineeringRoster;
 use std::path::{Component, Path, PathBuf};
 
 /// Same bounded attestation budget the composition engineering
@@ -309,7 +309,7 @@ fn native_engineering_identity_predicate(roster: &NativeEngineeringRoster) -> St
 fn is_write_binding(binding: &str) -> bool {
     // /^H00[1-3]_DB$/
     let bytes = binding.as_bytes();
-    bytes.len() == 7
+    binding.chars().count() == 7
         && binding.starts_with("H00")
         && matches!(bytes.get(3), Some(b'1' | b'2' | b'3'))
         && binding.ends_with("_DB")
@@ -411,7 +411,7 @@ pub fn is_engineering_verification_origin(url: &str, has_context: bool) -> bool 
 }
 
 fn hexadecimal(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -420,7 +420,7 @@ fn hexadecimal(value: &str, length: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_runtime_server::public::native_engineering_roster::validate_native_engineering_roster;
+    use erpx_platform_runtime_server::public::engineering_roster::validate_native_engineering_roster;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
 

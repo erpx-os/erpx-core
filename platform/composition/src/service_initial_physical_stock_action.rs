@@ -1221,6 +1221,8 @@ pub async fn execute_service_count_action<
             command_id: key.into(),
             binding_type: "stock_count_submission".into(),
             binding_id: format!("count-submit-{key}"),
+            linked_transit_id: None,
+            linked_transit_version: None,
         })
     };
     let files_owner = binding

@@ -18,6 +18,7 @@ use sqlx::Row;
 /// Executed statement (`$1`, `$2` placeholders).
 pub const SQL_CONNECTION_BY_ID: &str =
     "SELECT * FROM iam_connections WHERE company_id=$1 AND id=$2";
+pub const ACTOR_ACTIVE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint))";
 
 /// Pre-migration TypeScript statement (`?` placeholders), pinned only as the
 /// parity oracle for the retired authority.
@@ -96,6 +97,33 @@ impl ConnectionRead for PgConnectionRead {
                     row.map(|row| fields(&row)?.into_row())
                         .transpose()
                         .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(persistence)
+        })
+    }
+
+    fn actor_active<'a>(
+        &'a self,
+        company_id: &'a str,
+        actor: &'a str,
+    ) -> ConnectionReadFuture<'a, bool> {
+        let unit = PgUnitOfWork::new(self.control.clone());
+        let company_id = company_id.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company_id = company_id.clone();
+                let actor = actor.clone();
+                Box::pin(async move {
+                    let row = sqlx::query_scalar::<_, bool>(ACTOR_ACTIVE_SQL)
+                        .bind(company_id.as_str())
+                        .bind(actor.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    Ok(row)
                 })
             })
             .await

@@ -40,6 +40,12 @@ pub struct ViewTarget {
     pub company_id: String,
 }
 
+pub type ViewConfiguredTarget = (
+    ViewTarget,
+    Arc<dyn HandoverViewFacts>,
+    Arc<dyn HandoverVersionsRead>,
+);
+
 struct ViewState {
     company_id: String,
     handler: HandoverViewHandler,
@@ -69,7 +75,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -142,11 +148,7 @@ fn now_ms() -> i64 {
 /// port (snapshot/plan/directory/PMS) and the versions port (owner-local
 /// Postgres reader or a test probe).
 pub fn configured(
-    targets: Vec<(
-        ViewTarget,
-        Arc<dyn HandoverViewFacts>,
-        Arc<dyn HandoverVersionsRead>,
-    )>,
+    targets: Vec<ViewConfiguredTarget>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, facts, versions) in targets {

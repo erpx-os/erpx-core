@@ -5,11 +5,6 @@
 //! set, the breakdown-to-read-kind selection, the date window and the row
 //! shapes. It has no SQL, no HTTP and no I/O; the PostgreSQL adapter binds
 //! the owner-read statements from `owner_read_sql`.
-use crate::adapters::owner_read_sql::{
-    RD_DUPLICATE_REVIEWS_PENDING, RD_EXEC_DUPLICATE_READ, RD_EXEC_DUPLICATE_SEARCH,
-    RD_EXEC_IDENTITY_READ, RD_EXEC_IDENTITY_SEARCH, RD_IDENTITY_CHANGE_EVENTS_ACTION,
-    RD_IDENTITY_CHANGE_EVENTS_MONTH,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 
@@ -20,6 +15,16 @@ pub const METRICS: [&str; 2] = [
     METRIC_DUPLICATE_REVIEWS_PENDING,
     METRIC_IDENTITY_CHANGE_EVENTS,
 ];
+
+pub const RD_DUPLICATE_REVIEWS_PENDING: &str = "customer_authority_rd_duplicate_reviews_pending";
+pub const RD_EXEC_DUPLICATE_READ: &str = "customer_authority_rd_exec_duplicate_read";
+pub const RD_EXEC_DUPLICATE_SEARCH: &str = "customer_authority_rd_exec_duplicate_search";
+pub const RD_EXEC_IDENTITY_READ: &str = "customer_authority_rd_exec_identity_read";
+pub const RD_EXEC_IDENTITY_SEARCH: &str = "customer_authority_rd_exec_identity_search";
+pub const RD_IDENTITY_CHANGE_EVENTS_ACTION: &str =
+    "customer_authority_rd_identity_change_events_action";
+pub const RD_IDENTITY_CHANGE_EVENTS_MONTH: &str =
+    "customer_authority_rd_identity_change_events_month";
 
 /// One day in milliseconds, added to the inclusive `to` date exactly as the
 /// retired TypeScript window (`Date.parse(to) + 86400000`).
@@ -45,7 +50,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= 200 && !value.contains('\0')
 }
 
 /// Normalize a search string exactly as the retired callers did: an empty
@@ -84,7 +89,7 @@ impl ExecutiveWindow {
 /// series, every other breakdown reads the action series, and the pending
 /// duplicate metric ignores the breakdown.
 pub fn metric_kind(metric: &str, breakdown: &str) -> Result<&'static str, BusinessError> {
-    if breakdown.len() > 32 || breakdown.contains('\0') {
+    if breakdown.chars().count() > 32 || breakdown.contains('\0') {
         return Err(invalid());
     }
     match metric {
@@ -426,5 +431,13 @@ mod tests {
             vec![json!("company-1"), json!(10), json!(20 + DAY_MS)]
         );
         assert!(pending.validate().is_ok());
+    }
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(bounded(&"😀".repeat(200)));
+        assert!(!bounded(&"ก".repeat(201)));
+        assert!(metric_kind(METRIC_DUPLICATE_REVIEWS_PENDING, &"ก".repeat(32)).is_ok());
+        assert!(metric_kind(METRIC_DUPLICATE_REVIEWS_PENDING, &"ก".repeat(33)).is_err());
     }
 }

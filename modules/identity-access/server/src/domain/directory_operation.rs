@@ -360,7 +360,7 @@ impl DirectoryChangeInput {
     }
     pub fn validate(mut self) -> Result<Self, BusinessError> {
         self.reason = self.reason.trim().to_owned();
-        if self.connection_id.is_empty() || self.connection_id.len() > 500 {
+        if self.connection_id.is_empty() || self.connection_id.chars().count() > 500 {
             return Err(request_invalid());
         }
         if self.expected_version < 1 || self.expected_version > i64::from(i32::MAX) {
@@ -375,7 +375,7 @@ impl DirectoryChangeInput {
         if self
             .affected_company_ids
             .iter()
-            .any(|id| id.is_empty() || id.len() > 500)
+            .any(|id| id.is_empty() || id.chars().count() > 500)
         {
             return Err(request_invalid());
         }
@@ -387,7 +387,7 @@ impl DirectoryChangeInput {
 }
 
 fn id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 500
+    !id.is_empty() && id.chars().count() <= 500
 }
 fn text_ok(value: &str) -> bool {
     let value = value.trim();
@@ -418,7 +418,7 @@ fn username_ok(value: &str) -> bool {
 }
 fn unc_ok(value: &str) -> bool {
     value.starts_with("\\\\")
-        && value.len() <= 500
+        && value.chars().count() <= 500
         && !value
             .split(['\\', '/'])
             .any(|part| part.contains(char::is_whitespace))
@@ -441,14 +441,13 @@ fn validate_windows_policy(policy: &WindowsPolicyDefinition) -> Result<(), Busin
             "Review the Windows policy fields.",
         ));
     }
-    if let Some(seconds) = policy.lock_seconds {
-        if !(60..=86_400).contains(&seconds) {
+    if let Some(seconds) = policy.lock_seconds
+        && !(60..=86_400).contains(&seconds) {
             return Err(invalid(
                 "DIRECTORY_POLICY_INVALID",
                 "Review the Windows policy fields.",
             ));
         }
-    }
     if policy.scope == "computer" && policy.computer_target_id.is_none() {
         return Err(invalid(
             "DIRECTORY_POLICY_INVALID",
@@ -465,13 +464,13 @@ fn validate_windows_policy(policy: &WindowsPolicyDefinition) -> Result<(), Busin
     }
     if let Some(wallpaper) = &policy.wallpaper {
         let lower = wallpaper.to_ascii_lowercase();
-        if wallpaper.len() > 500
+        if wallpaper.chars().count() > 500
             || !(lower.ends_with(".bmp")
                 || lower.ends_with(".jpg")
                 || lower.ends_with(".jpeg")
                 || lower.ends_with(".jpe"))
             || !(wallpaper.starts_with("\\\\")
-                || (wallpaper.len() > 2
+                || (wallpaper.chars().count() > 2
                     && wallpaper.as_bytes()[1] == b':'
                     && wallpaper.as_bytes()[2] == b'\\'))
             || wallpaper.contains(['\r', '\n'])
@@ -489,7 +488,7 @@ fn validate_windows_policy(policy: &WindowsPolicyDefinition) -> Result<(), Busin
         .collect::<BTreeSet<_>>();
     if letters.len() != policy.drives.len()
         || policy.drives.iter().any(|drive| {
-            drive.letter.len() != 1
+            drive.letter.chars().count() != 1
                 || !drive.letter.as_bytes()[0].is_ascii_uppercase()
                 || !(b'D'..=b'Z').contains(&drive.letter.as_bytes()[0])
                 || !unc_ok(&drive.path)
@@ -663,11 +662,10 @@ pub fn hash_value(value: &Value) -> String {
 }
 
 fn push_id(set: &mut BTreeSet<String>, value: Option<&str>) {
-    if let Some(value) = value {
-        if !value.is_empty() {
+    if let Some(value) = value
+        && !value.is_empty() {
             set.insert(value.to_owned());
         }
-    }
 }
 
 /// Transitive impact of one action inside the observed inventory.
@@ -711,15 +709,14 @@ pub fn affected_objects(
         for object in &inventory.objects {
             if ids.contains(&object.id) {
                 let mut members = object.member_ids.clone();
-                if object.kind == "gpo" {
-                    if let Some(values) = object
+                if object.kind == "gpo"
+                    && let Some(values) = object
                         .properties
                         .get("securityFilterGroupIds")
                         .and_then(Value::as_array)
                     {
                         members.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
                     }
-                }
                 for id in members {
                     if ids.insert(id) {
                         changed = true;
@@ -773,11 +770,10 @@ pub fn validate_object_target(
     if let Some(id) = action.object_id() {
         by_id(inventory, id)?;
     }
-    if let Some(parent) = action.parent_id() {
-        if by_id(inventory, parent)?.kind != "ou" {
+    if let Some(parent) = action.parent_id()
+        && by_id(inventory, parent)?.kind != "ou" {
             return Err(target_invalid("Choose a directory OU or container."));
         }
-    }
     match action {
         DirectoryAction::AccountUpdate { object_id, fields } => {
             if by_id(inventory, object_id)?.kind != "account" {
@@ -896,11 +892,10 @@ pub fn validate_object_target(
                             "Nested groups cannot form a cycle.",
                         ));
                     }
-                    if seen.insert(next.clone()) {
-                        if let Some(object) = inventory.object(&next) {
+                    if seen.insert(next.clone())
+                        && let Some(object) = inventory.object(&next) {
                             todo.extend(object.member_ids.iter().cloned());
                         }
-                    }
                 }
             }
         }
@@ -915,13 +910,12 @@ pub fn validate_object_target(
                 return Err(target_invalid("Choose a Windows GPO."));
             }
             if object_id.is_some() {
-                if let Some(target) = &definition.computer_target_id {
-                    if !by_id(inventory, target)
+                if let Some(target) = &definition.computer_target_id
+                    && !by_id(inventory, target)
                         .is_ok_and(|object| matches!(object.kind.as_str(), "ou" | "group"))
                     {
                         return Err(target_invalid("Choose an explicit computer group or OU."));
                     }
-                }
                 return Ok(());
             }
             let target = by_id(inventory, &definition.target_ou_id)?;

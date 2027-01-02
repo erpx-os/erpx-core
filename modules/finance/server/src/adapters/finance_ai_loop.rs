@@ -124,7 +124,6 @@ pub trait FinanceAiLoopPort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<AiCommandFacts, Error>> + Send + 'a>>;
     /// TS `currentAuthority` recheck (job authority + scope
     /// + IAM mutation guards); typed stale failures surface
-    /// as `IAM_JOB_STALE` / `FINANCE_AI_SCOPE_REQUIRED`.
     fn current_authority<'a>(
         &'a self,
         connection: &'a mut PgConnection,
@@ -185,6 +184,12 @@ pub trait FinanceAiLoopPort: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
 }
 
+type RequiredPorts<'a> = (
+    &'a dyn FinanceAiProviderPort,
+    &'a dyn FinanceAiSnapshotPort,
+    &'a Arc<dyn FinanceAiLoopPort>,
+);
+
 /// Loop ports composition wires for the background duties.
 pub struct AiLoopPorts<'a> {
     pub provider: Option<&'a dyn FinanceAiProviderPort>,
@@ -202,16 +207,7 @@ impl AiLoopPorts<'_> {
         }
     }
 
-    fn require(
-        &self,
-    ) -> Result<
-        (
-            &dyn FinanceAiProviderPort,
-            &dyn FinanceAiSnapshotPort,
-            &Arc<dyn FinanceAiLoopPort>,
-        ),
-        Error,
-    > {
+    fn require(&self) -> Result<RequiredPorts<'_>, Error> {
         let provider = self.provider.ok_or_else(unavailable)?;
         let snapshot = self.snapshot.ok_or_else(unavailable)?;
         let generation = self.generation.as_ref().ok_or_else(unavailable)?;
@@ -488,14 +484,14 @@ fn is_scan_skip_code(code: &str) -> bool {
 
 fn error_code(error: &Error) -> Option<&str> {
     match error {
-        PgTransactionError::Business(error) => Some(&error.code),
+        PgTransactionError::Business(error) => Some(error.code),
         _ => None,
     }
 }
 
 fn error_message(error: &Error) -> Option<&str> {
     match error {
-        PgTransactionError::Business(error) => Some(&error.message),
+        PgTransactionError::Business(error) => Some(error.message),
         _ => None,
     }
 }
@@ -508,7 +504,7 @@ fn generation_content(kind: &str, sources: &Value) -> String {
     format!(
         "{{\"kind\":{},\"sources\":{}}}",
         json_string(kind),
-        sources.to_string()
+        sources
     )
 }
 
@@ -882,7 +878,7 @@ pub async fn run_finance_ai(
             .provider_snapshot(connection, &actor, "text")
             .await?;
         seen_provider = Some(provider.clone());
-        if before.hash != claimed.source_hash || provider.to_string() != claimed.provider_json {
+        if before.hash != claimed.source_hash || provider != claimed.provider_json {
             return Err(conflict(
                 "AI_STALE",
                 "The source or provider changed. Prepare a fresh proposal.",
@@ -933,7 +929,7 @@ pub async fn run_finance_ai(
             .await?;
         if current.hash != claimed.source_hash
             || latest_version != claimed.policy_version
-            || latest.to_string() != claimed.provider_json
+            || latest != claimed.provider_json
         {
             return Err(conflict(
                 "AI_STALE",
@@ -999,7 +995,7 @@ pub async fn run_finance_ai(
             "{{\"sourceHash\":{},\"sourceVersion\":{},\"provider\":{},\"resultHash\":{}}}",
             json_string(&claimed.source_hash),
             claimed.source_version,
-            latest.to_string(),
+            latest,
             json_string(&sha256_hex(&result_json)),
         );
         insert_ai_event(

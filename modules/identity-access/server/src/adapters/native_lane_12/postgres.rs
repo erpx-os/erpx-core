@@ -16,6 +16,7 @@ pub const ATTRIBUTES_SQL: &str =
 /// `activeIamRoleProbeSql(false)` rendered with the fixed active-role head.
 pub const ACTIVE_ROLE_SQL: &str =
     "SELECT 1 FROM iam_roles WHERE id=$1 AND company_id IN ('*',$2) AND status='active'";
+pub const ACTOR_ACTIVE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments a WHERE a.company_id=$1 AND a.user_id=$2 AND a.revoked_at IS NULL AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint))";
 /// `SELECT 1 FROM um_groups ... EXISTS(jsonbArrayHeadSql(...))` fully rendered.
 pub const GROUP_REFERENCES_SQL: &str = "SELECT 1 FROM um_groups WHERE company_id=$1 AND NOT (definition->>'archived')::boolean AND EXISTS(SELECT 1 FROM jsonb_array_elements(definition->'rule'->'conditions') x WHERE x->>'field'=$2)";
 
@@ -223,6 +224,25 @@ impl PeopleTemplateRead for PgPeopleTemplateRead {
                     Ok(ReadPage::new(rows))
                 }
             }
+        })
+    }
+
+    fn actor_active<'a>(
+        &'a self,
+        company: &'a str,
+        actor: &'a str,
+    ) -> AttributeReadFuture<'a, bool> {
+        let pool = self.pool.clone();
+        let company = company.to_owned();
+        let actor = actor.to_owned();
+        Box::pin(async move {
+            let row = sqlx::query_scalar::<_, bool>(ACTOR_ACTIVE_SQL)
+                .bind(&company)
+                .bind(&actor)
+                .fetch_one(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            Ok(row)
         })
     }
 }

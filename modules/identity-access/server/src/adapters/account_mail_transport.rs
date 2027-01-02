@@ -8,7 +8,7 @@ use erpx_platform_shared_server::public::BusinessError;
 use sha2::{Digest, Sha256};
 use std::{net::SocketAddr, time::Duration};
 fn validate_from(value: &str) -> Result<(), BusinessError> {
-    if value.is_empty() || value.len() > 998 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > 998 || value.chars().any(char::is_control) {
         return Err(account_mail_unavailable());
     }
     let address = if let Some((name, address)) = value.split_once('<') {
@@ -28,7 +28,7 @@ fn validate_from(value: &str) -> Result<(), BusinessError> {
 
 fn scope(name: &str, values: &[&str]) -> Result<String, BusinessError> {
     if name.is_empty()
-        || name.len() > 100
+        || name.chars().count() > 100
         || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
@@ -103,12 +103,12 @@ impl ResendAccountMail {
         local: bool,
     ) -> Result<Self, BusinessError> {
         validate_from(&from)?;
-        if key.len() < 16
-            || key.len() > 4096
+        if key.chars().count() < 16
+            || key.chars().count() > 4096
             || !key.is_ascii()
             || key.chars().any(|c| c.is_whitespace() || c.is_control())
             || from.is_empty()
-            || from.len() > 998
+            || from.chars().count() > 998
             || from.chars().any(|c| c.is_control())
         {
             return Err(account_mail_unavailable());
@@ -199,7 +199,7 @@ impl AccountMailProvider for ResendAccountMail {
             let Ok(receipt) = serde_json::from_slice::<Receipt>(&body) else {
                 return AccountMailSendOutcome::Uncertain(AccountMailFailure::DeliveryUncertain);
             };
-            let valid = receipt.id.len() == 36
+            let valid = receipt.id.chars().count() == 36
                 && receipt.id.bytes().enumerate().all(|(index, byte)| {
                     if matches!(index, 8 | 13 | 18 | 23) {
                         byte == b'-'
@@ -242,14 +242,14 @@ impl SmtpAccountMail {
     ) -> Result<Self, BusinessError> {
         validate_from(&from)?;
         if server.is_empty()
-            || server.len() > 253
+            || server.chars().count() > 253
             || server.chars().any(|c| c.is_whitespace() || c.is_control())
             || url::Host::parse(&server).is_err()
             || port == 0
             || username.is_empty()
-            || username.len() > 4096
+            || username.chars().count() > 4096
             || password.is_empty()
-            || password.len() > 4096
+            || password.chars().count() > 4096
             || username.chars().any(char::is_control)
             || password.chars().any(char::is_control)
         {

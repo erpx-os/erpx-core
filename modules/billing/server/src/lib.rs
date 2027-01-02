@@ -7,4 +7,5 @@
 mod adapters;
 mod application;
 mod domain;
+mod plans;
 pub mod public;

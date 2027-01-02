@@ -27,7 +27,19 @@ struct TransactionIdentity {
     backend: i32,
     xid: String,
     postmaster: String,
+    user: String,
+    search_path: String,
+    relations: Vec<i64>,
 }
+const TRANSACTION_SQL: &str = "SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text,current_setting('search_path'),ARRAY['public.attachment_scan_attempts'::regclass::oid::bigint,'public.attachments'::regclass::oid::bigint,'public.upload_intents'::regclass::oid::bigint,'public.attachment_links'::regclass::oid::bigint,'public.attachment_sets'::regclass::oid::bigint,'public.attachment_storage_ledger'::regclass::oid::bigint,'public.attachment_events'::regclass::oid::bigint]";
+
+fn database_oid(database: &str) -> i64 {
+    let digest = Sha256::digest(database.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    i64::from_be_bytes(bytes)
+}
+
 async fn transaction(c: &mut PgConnection) -> Result<TransactionIdentity, Error> {
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("ATTACHMENT_SCAN_OWNER_TRANSACTION_REQUIRED").into());
@@ -38,13 +50,24 @@ async fn transaction(c: &mut PgConnection) -> Result<TransactionIdentity, Error>
     if isolation != "serializable" {
         return Err(PersistenceError::new("ATTACHMENT_SCAN_SERIALIZABLE_REQUIRED").into());
     }
-    let (database, database_oid, backend, xid, postmaster): (String, i64, i32, String, String) = sqlx::query_as("SELECT current_database(),(SELECT oid::bigint FROM pg_database WHERE datname=current_database()),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?;
+    let (database, backend, xid, postmaster, user, search_path, relations): (
+        String,
+        i32,
+        String,
+        String,
+        String,
+        String,
+        Vec<i64>,
+    ) = sqlx::query_as(TRANSACTION_SQL).fetch_one(c).await?;
     Ok(TransactionIdentity {
+        database_oid: database_oid(&database),
         database,
-        database_oid,
         backend,
         xid,
         postmaster,
+        user,
+        search_path,
+        relations,
     })
 }
 
@@ -98,12 +121,12 @@ WITH projected AS MATERIALIZED (
  )::text AS image
  FROM attachment_scan_attempts j
  JOIN attachments a ON a.id=j.attachment_id
- JOIN upload_intents u ON u.id=a.upload_id
+ JOIN upload_intents u ON u.id=a.upload_id AND u.company_id=$2
  JOIN attachment_links l ON l.id=u.attachment_link_id
- JOIN attachment_sets s ON s.id=u.attachment_set_id AND l.set_id=s.id
- JOIN attachment_storage_ledger o ON o.attachment_id=a.id AND o.object_key=a.object_key AND o.variant='original'
+ JOIN attachment_sets s ON s.id=u.attachment_set_id AND l.set_id=s.id AND s.company_id=$2
+ JOIN attachment_storage_ledger o ON o.attachment_id=a.id AND o.object_key=a.object_key AND o.variant='original' AND o.company_id=$2
  JOIN LATERAL (
-  SELECT ev.id,ev.company_id,ev.attachment_id,ev.link_id,ev.set_id,ev.actor_id,ev.action,CASE WHEN octet_length(ev.details_json)<=16384 THEN ev.details_json::jsonb ELSE '{}'::jsonb END AS details FROM attachment_events ev WHERE ev.attachment_id=a.id AND ev.link_id=l.id AND ev.set_id=s.id
+  SELECT ev.id,ev.company_id,ev.attachment_id,ev.link_id,ev.set_id,ev.actor_id,ev.action,CASE WHEN octet_length(ev.details_json)<=16384 THEN ev.details_json::jsonb ELSE '{}'::jsonb END AS details FROM attachment_events ev WHERE ev.attachment_id=a.id AND ev.link_id=l.id AND ev.set_id=s.id AND ev.company_id=$2
    AND ((ev.action='file.quarantined' AND ev.actor_id=a.created_by
         AND (CASE WHEN octet_length(ev.details_json)<=16384 THEN ev.details_json::jsonb ELSE '{}'::jsonb END)->>'checksum'=a.checksum_sha256
         AND (CASE WHEN octet_length(ev.details_json)<=16384 THEN ev.details_json::jsonb ELSE '{}'::jsonb END)->'bytes'=to_jsonb(a.bytes)
@@ -323,18 +346,26 @@ fn data_identity(p: &Projection) -> Result<AttachmentScanInputIdentity, Error> {
     })
 }
 
-pub async fn read_current_attachment_scan_source(
-    c: &mut PgConnection,
+fn require_claim_database(
+    tx: &TransactionIdentity,
     claim: &AttachmentScanClaim,
-    clock: &impl Clock,
-) -> Result<CurrentAttachmentScanSource, Error> {
-    let tx = transaction(c).await?;
+) -> Result<(), Error> {
     if tx.database != claim.database
         || tx.database_oid != claim.database_oid
         || tx.postmaster != claim.postmaster
     {
         return Err(changed().into());
     }
+    Ok(())
+}
+
+pub async fn read_current_attachment_scan_source(
+    c: &mut PgConnection,
+    claim: &AttachmentScanClaim,
+    clock: &impl Clock,
+) -> Result<CurrentAttachmentScanSource, Error> {
+    let tx = transaction(c).await?;
+    require_claim_database(&tx, claim)?;
     let projection = projection(c, claim, clock.now().get()).await?;
     let identity = data_identity(&projection)?;
     Ok(CurrentAttachmentScanSource {
@@ -501,4 +532,95 @@ pub async fn prepare_current_attachment_scan(
         identity: current.identity,
         original,
     })
+}
+
+#[cfg(test)]
+mod exact_tenant_tests {
+    use super::SOURCE;
+
+    #[test]
+    fn source_claims_exact_tenant_rows_only() {
+        for predicate in [
+            "a.company_id=$2",
+            "u.company_id=$2",
+            "s.company_id=$2",
+            "o.company_id=$2",
+            "ev.company_id=$2",
+        ] {
+            assert!(SOURCE.contains(predicate), "missing {predicate}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod db_identity_tests {
+    use super::{TRANSACTION_SQL, TransactionIdentity, database_oid, require_claim_database};
+    use crate::{
+        application::attachment_scan::AttachmentScanClaim,
+        domain::attachment_scan::AttachmentScanScope,
+    };
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+
+    fn tx(db: &str, postmaster: &str) -> TransactionIdentity {
+        TransactionIdentity {
+            database: db.into(),
+            database_oid: database_oid(db),
+            backend: 7,
+            xid: "10".into(),
+            postmaster: postmaster.into(),
+            user: "files".into(),
+            search_path: "$user,public".into(),
+            relations: vec![1, 2, 3],
+        }
+    }
+    fn claim(db: &str, postmaster: &str) -> AttachmentScanClaim {
+        AttachmentScanClaim {
+            scope: AttachmentScanScope {
+                holding_id: HoldingId::new("holding-1").unwrap(),
+                company_id: CompanyId::new("company-1").unwrap(),
+            },
+            database: db.into(),
+            database_oid: database_oid(db),
+            postmaster: postmaster.into(),
+            job_id: "job-1".into(),
+            source_id: "source-1".into(),
+            token: "token-1".into(),
+            attempt: 1,
+            claimed_at: 1,
+            claim_until: 2,
+        }
+    }
+    #[test]
+    fn claim_database_rejects_replaced_pool() {
+        let base = tx("erpx_dev", "2026-01-01 00:00:00+00");
+        assert!(require_claim_database(&base, &claim("erpx_dev", "2026-01-01 00:00:00+00")).is_ok());
+        assert!(require_claim_database(&base, &claim("erpx_other", "2026-01-01 00:00:00+00")).is_err());
+        let mut tampered = claim("erpx_dev", "2026-01-01 00:00:00+00");
+        tampered.database_oid += 1;
+        assert!(require_claim_database(&base, &tampered).is_err());
+        assert!(require_claim_database(&base, &claim("erpx_dev", "2026-01-02 00:00:00+00")).is_err());
+    }
+    #[test]
+    fn database_oid_is_deterministic_and_name_bound() {
+        assert_eq!(database_oid("erpx_dev_files"), database_oid("erpx_dev_files"));
+        assert_ne!(database_oid("erpx_dev_files"), database_oid("erpx_dev_holding"));
+    }
+    #[test]
+    fn transaction_sql_reads_no_shared_catalog() {
+        let catalog = ["pg_", "database"].concat();
+        assert!(!TRANSACTION_SQL.contains(&catalog));
+    }
+    #[test]
+    fn transaction_identity_distinguishes_recreated_relations() {
+        let a = tx("erpx_dev", "2026-01-01 00:00:00+00");
+        let mut b = a.clone();
+        b.relations = vec![1, 2, 99];
+        assert_ne!(a, b);
+        let mut b = a.clone();
+        b.user = "other".into();
+        assert_ne!(a, b);
+        let mut b = a.clone();
+        b.search_path = "other_schema,public".into();
+        assert_ne!(a, b);
+    }
 }

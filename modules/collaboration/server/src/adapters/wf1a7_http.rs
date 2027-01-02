@@ -10,7 +10,7 @@ use crate::adapters::http_ingress::{
     bounded, command_key, error_response, json_body, unique_header, valid_origin,
 };
 use crate::adapters::notification_statement::NotificationStatement;
-use crate::adapters::wf1a7::{supported, system_supported};
+use crate::adapters::wf1a7::{resolve_predicate, supported, system_supported};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, Path, Request, Response, Router, State, header, routing::post,
 };
@@ -41,21 +41,14 @@ impl OwnerWriteCommand {
         if !supported(&self.kind) || self.values.is_empty() || self.values.len() > 64 {
             return Err(invalid());
         }
-        if let Some(target) = &self.target {
-            if !matches!(target.as_str(), "room" | "team" | "social_draft") {
+        if let Some(target) = &self.target
+            && !matches!(target.as_str(), "room" | "team" | "social_draft") {
                 return Err(invalid());
             }
-        }
-        if let Some(predicate) = &self.predicate {
-            if predicate.is_empty()
-                || predicate.len() > 4_000
-                || predicate.contains(';')
-                || predicate.contains("--")
-                || predicate.contains("/*")
-                || predicate.contains("*/")
-            {
-                return Err(invalid());
-            }
+        if let Some(predicate) = &self.predicate
+            && resolve_predicate(predicate).is_none()
+        {
+            return Err(invalid());
         }
         Ok(())
     }
@@ -63,6 +56,9 @@ impl OwnerWriteCommand {
 
 pub type OwnerWriteFuture<'a> =
     Pin<Box<dyn Future<Output = Result<NotificationStatement, BusinessError>> + Send + 'a>>;
+
+pub type OwnerWriteExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Value>, BusinessError>> + Send + 'a>>;
 
 pub struct OwnerWriteRequest<'a> {
     pub host: &'a str,
@@ -77,6 +73,10 @@ pub struct OwnerWriteRequest<'a> {
 /// Composition-owned session, Company and serializable-unit adapter.
 pub trait OwnerWriteBackend: Send + Sync {
     fn statement<'a>(&'a self, request: OwnerWriteRequest<'a>) -> OwnerWriteFuture<'a>;
+
+    fn execute_plan<'a>(&'a self, _request: OwnerWriteRequest<'a>) -> OwnerWriteExecuteFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 #[derive(Clone)]
@@ -151,7 +151,21 @@ async fn write(
         let target = target(&state, &headers, &slug)?;
         let key = command_key(&headers)?;
         let command = decode(json_body(request).await?)?;
-        target
+        if let Some(value) = target
+            .backend
+            .execute_plan(OwnerWriteRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                command: &command,
+                key: key.as_str(),
+                system: false,
+            })
+            .await?
+        {
+            return Ok(value);
+        }
+        let statement = target
             .backend
             .statement(OwnerWriteRequest {
                 host: &target.host,
@@ -161,11 +175,12 @@ async fn write(
                 key: key.as_str(),
                 system: false,
             })
-            .await
+            .await?;
+        serde_json::to_value(statement).map_err(|_| invalid())
     }
     .await;
     match result {
-        Ok(statement) => bounded(statement),
+        Ok(value) => bounded(value),
         Err(error) => error_response(error),
     }
 }
@@ -186,7 +201,20 @@ async fn company_write(
             .ok_or_else(missing)?;
         let key = command_key(&headers)?;
         let command = decode(json_body(request).await?)?;
-        backend
+        if let Some(value) = backend
+            .execute_plan(OwnerWriteRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &command,
+                key: key.as_str(),
+                system: false,
+            })
+            .await?
+        {
+            return Ok(value);
+        }
+        let statement = backend
             .statement(OwnerWriteRequest {
                 host: "",
                 holding_slug: "",
@@ -195,11 +223,12 @@ async fn company_write(
                 key: key.as_str(),
                 system: false,
             })
-            .await
+            .await?;
+        serde_json::to_value(statement).map_err(|_| invalid())
     }
     .await;
     match result {
-        Ok(statement) => bounded(statement),
+        Ok(value) => bounded(value),
         Err(error) => error_response(error),
     }
 }
@@ -229,7 +258,20 @@ async fn system_write(
         if !system_supported(&command.kind) {
             return Err(invalid());
         }
-        backend
+        if let Some(value) = backend
+            .execute_plan(OwnerWriteRequest {
+                host: "",
+                holding_slug: "",
+                headers: &headers,
+                command: &command,
+                key: key.as_str(),
+                system: true,
+            })
+            .await?
+        {
+            return Ok(value);
+        }
+        let statement = backend
             .statement(OwnerWriteRequest {
                 host: "",
                 holding_slug: "",
@@ -238,11 +280,12 @@ async fn system_write(
                 key: key.as_str(),
                 system: true,
             })
-            .await
+            .await?;
+        serde_json::to_value(statement).map_err(|_| invalid())
     }
     .await;
     match result {
-        Ok(statement) => bounded(statement),
+        Ok(value) => bounded(value),
         Err(error) => error_response(error),
     }
 }
@@ -843,5 +886,215 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    struct ExecutingBackend {
+        seen: Mutex<Vec<String>>,
+        statements: Mutex<usize>,
+        fail: Mutex<Option<BusinessError>>,
+    }
+
+    impl ExecutingBackend {
+        fn new() -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+                statements: Mutex::new(0),
+                fail: Mutex::new(None),
+            }
+        }
+    }
+
+    impl OwnerWriteBackend for ExecutingBackend {
+        fn statement<'a>(&'a self, _request: OwnerWriteRequest<'a>) -> OwnerWriteFuture<'a> {
+            *self.statements.lock().unwrap() += 1;
+            Box::pin(async {
+                Ok(NotificationStatement {
+                    sql: "UPDATE t SET v=? WHERE id=?".to_owned(),
+                    values: vec![json!(1), json!("id")],
+                })
+            })
+        }
+
+        fn execute_plan<'a>(&'a self, request: OwnerWriteRequest<'a>) -> OwnerWriteExecuteFuture<'a> {
+            self.seen.lock().unwrap().push(format!(
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                request.host,
+                request.holding_slug,
+                request.command.kind,
+                serde_json::to_string(&request.command.values).unwrap(),
+                request.key,
+                request.system,
+                request.command.target.as_deref().unwrap_or("-"),
+                request.command.predicate.as_deref().unwrap_or("-"),
+                request.command.now
+            ));
+            let failure = self.fail.lock().unwrap().clone();
+            Box::pin(async move {
+                if let Some(failure) = failure {
+                    return Err(failure);
+                }
+                Ok(Some(json!({
+                    "kind": "social_post_version_step",
+                    "sql": "UPDATE social_posts SET version=version+1",
+                    "values": [1, "id", 2],
+                    "affected": 1,
+                })))
+            })
+        }
+    }
+
+    fn executing_state(backend: Arc<ExecutingBackend>) -> Arc<AppState> {
+        state(OwnerWriteTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: backend.clone() as Arc<dyn OwnerWriteBackend>,
+        })
+    }
+
+    #[tokio::test]
+    async fn browser_write_executes_with_full_payload_before_planning() {
+        let backend = Arc::new(ExecutingBackend::new());
+        let app_state = executing_state(backend.clone());
+        let body = r#"{"kind":"social_post_version_step","values":[1,"id",2],"now":7}"#;
+        let response = write(
+            State(app_state.clone()),
+            Path("acme".into()),
+            post(Some("https://acme.example.test"), Some("owner-key-0020"), body),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["data"]["affected"], json!(1));
+        assert_eq!(payload["data"]["kind"], json!("social_post_version_step"));
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|social_post_version_step|[1,\"id\",2]|owner-key-0020|false|-|-|7"]
+        );
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+        let missing = write(
+            State(app_state.clone()),
+            Path("unknown".into()),
+            post(Some("https://acme.example.test"), Some("owner-key-0020"), body),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let forbidden = write(
+            State(app_state.clone()),
+            Path("acme".into()),
+            post(Some("https://evil.test"), Some("owner-key-0020"), body),
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        let invalid = write(
+            State(app_state),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-0020"),
+                r#"{"kind":"not_an_owner_write","values":[1]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(backend.seen.lock().unwrap().len(), 1);
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn company_and_system_writes_execute_with_full_payload() {
+        let backend = Arc::new(ExecutingBackend::new());
+        let company = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn OwnerWriteBackend>,
+            )]),
+            system_backend: None,
+            default_company: None,
+        });
+        let body = r#"{"kind":"social_post_version_step","values":[1,"id",2],"now":9}"#;
+        let response = company_write(
+            State(company),
+            Path("company-1".into()),
+            post(None, Some("owner-key-0021"), body),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let system_app = Arc::new(AppState {
+            targets: BTreeMap::new(),
+            company_targets: BTreeMap::new(),
+            system_backend: Some(backend.clone() as Arc<dyn OwnerWriteBackend>),
+            default_company: None,
+        });
+        let response = system_write(
+            State(system_app.clone()),
+            post(None, Some("owner-key-0022"), body),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rejected = system_write(
+            State(system_app),
+            post(
+                None,
+                Some("owner-key-0023"),
+                r#"{"kind":"msg_room_insert","values":[1]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            [
+                "||social_post_version_step|[1,\"id\",2]|owner-key-0021|false|-|-|9",
+                "||social_post_version_step|[1,\"id\",2]|owner-key-0022|true|-|-|9",
+            ]
+        );
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn execute_plan_failure_maps_without_planning_fallback() {
+        let backend = Arc::new(ExecutingBackend::new());
+        *backend.fail.lock().unwrap() = Some(BusinessError::new(
+            FailureKind::Conflict,
+            "COLLABORATION_OWNER_WRITE_CONFLICT",
+            "Conflicting write.",
+        ));
+        let response = write(
+            State(executing_state(backend.clone())),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-0024"),
+                r#"{"kind":"social_post_version_step","values":[1,"id",2]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(*backend.statements.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn predicate_bounds_count_unicode_scalars() {
+        let at_limit = OwnerWriteCommand {
+            kind: "social_post_version_step".into(),
+            values: vec![json!(1)],
+            now: 0,
+            target: None,
+            predicate: Some("é".repeat(4_000)),
+        };
+        assert!(at_limit.validate().is_err());
+        let accepted = OwnerWriteCommand {
+            predicate: Some("TRUE".into()),
+            ..at_limit
+        };
+        assert!(accepted.validate().is_ok());
+        let over_limit = OwnerWriteCommand {
+            predicate: Some("é".repeat(4_001)),
+            ..accepted
+        };
+        assert!(over_limit.validate().is_err());
     }
 }

@@ -29,9 +29,10 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
+use erpx_identity_access_server::public::{DeviceProof, work_context::HoldingWorkspaceRequest};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -54,13 +55,44 @@ pub enum StaffApiResource {
 /// through this struct. `assignment_id` carries the selected assignment
 /// the Operations authority facts bind (`companyAuthority` /
 /// `staffSettings`); `None` keeps those ports fail-closed unless a
-/// composition resolver supplies it.
-#[derive(Clone, Debug, PartialEq)]
+/// composition resolver supplies it. `proof` and `selection` carry the
+/// authentic Account proof and captured branch/department selection
+/// from that resolution so downstream ports re-verify them instead of
+/// re-seeding actor strings; `None` keeps proof-bound ports fail-closed.
+#[derive(Clone)]
 pub struct StaffApiActor {
     pub company_id: String,
     pub user_id: String,
     pub beta: bool,
     pub assignment_id: Option<String>,
+    pub proof: Option<DeviceProof>,
+    pub selection: Option<HoldingWorkspaceRequest>,
+}
+
+impl std::fmt::Debug for StaffApiActor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaffApiActor")
+            .field("company_id", &self.company_id)
+            .field("user_id", &self.user_id)
+            .field("beta", &self.beta)
+            .field("assignment_id", &self.assignment_id)
+            .field("proof_present", &self.proof.is_some())
+            .field("branch_slug", &self.branch_slug())
+            .field("department_slug", &self.department_slug())
+            .finish()
+    }
+}
+
+impl StaffApiActor {
+    pub fn branch_slug(&self) -> Option<&str> {
+        self.selection.as_ref().and_then(|value| value.branch_slug.as_deref())
+    }
+
+    pub fn department_slug(&self) -> Option<&str> {
+        self.selection
+            .as_ref()
+            .and_then(|value| value.department_slug.as_deref())
+    }
 }
 
 /// Parsed `POST approvals/{id}/reroute` body (TS zod object; unknown keys
@@ -325,7 +357,7 @@ struct AppState {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -333,7 +365,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -395,7 +427,7 @@ fn target_for<'a>(
     slug: &str,
 ) -> Result<&'a StaffApiTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -447,11 +479,10 @@ async fn handle(
         .await;
     }
     // TS order after authority: Origin, then key, then JSON body.
-    if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-        if origin != target.origin {
+    if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+        && origin != target.origin {
             return Err(origin_forbidden());
         }
-    }
     let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
@@ -516,7 +547,7 @@ fn register_targets(
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured
@@ -671,7 +702,34 @@ mod tests {
             user_id: "user-1".into(),
             beta,
             assignment_id: None,
+            proof: None,
+            selection: None,
         }
+    }
+
+    #[test]
+    fn actor_debug_redacts_proof_and_keeps_verified_slugs() {
+        let mut who = actor(false);
+        who.proof = Some(DeviceProof {
+            browser: None,
+            active: None,
+            saved: vec![(
+                "proof-marker".into(),
+                erpx_identity_access_server::public::SecretDigest::new("a".repeat(64)).unwrap(),
+            )],
+        });
+        who.selection = Some(HoldingWorkspaceRequest {
+            company_id: erpx_platform_shared_server::public::CompanyId::new("company-1").unwrap(),
+            branch_slug: Some("main-branch".into()),
+            department_slug: Some("ops".into()),
+            expected: None,
+            mutation: true,
+        });
+        let rendered = format!("{who:?}");
+        assert!(!rendered.contains("proof-marker"));
+        assert!(rendered.contains("proof_present: true"));
+        assert_eq!(who.branch_slug(), Some("main-branch"));
+        assert_eq!(who.department_slug(), Some("ops"));
     }
 
     fn path(segments: &[&str]) -> Vec<String> {
@@ -1059,10 +1117,10 @@ mod tests {
         assert_eq!(status, 404);
 
         // Retained reroute against the WP ports (no task intercept here).
-        let body = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
+        let raw = "{\"expectedVersion\":4,\"instanceVersion\":3,\"approverUserId\":\"u2\",\"reason\":\"Approver left\"}";
         let (status, body) = http(
             addr,
-            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", body),
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute", raw),
         )
         .await;
         assert_eq!(status, 200);
@@ -1070,7 +1128,7 @@ mod tests {
         // Extra segments still hit the retained arm (TS checks p[1] only).
         let (status, _) = http(
             addr,
-            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", body),
+            &post_raw("/api/v1/holdings/acme/approvals/inst-1/reroute/extra", raw),
         )
         .await;
         assert_eq!(status, 200);
@@ -1080,7 +1138,7 @@ mod tests {
             "/api/v1/holdings/acme/approvals/inst-1",
             "/api/v1/holdings/acme/approvals/inst-1/other",
         ] {
-            let (status, body) = http(addr, &post_raw(path, body)).await;
+            let (status, body) = http(addr, &post_raw(path, raw)).await;
             assert_eq!(status, 404, "{path}");
             assert_eq!(
                 body,

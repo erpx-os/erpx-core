@@ -112,7 +112,7 @@ pub struct AccountLinkFinancePlan {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= ID_LIMIT && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= ID_LIMIT && !value.chars().any(char::is_control)
 }
 
 pub fn validate_account_link_finance(

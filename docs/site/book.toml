@@ -1,0 +1,20 @@
+[book]
+title = "ERPX Documentation"
+authors = ["ERPX Community"]
+description = "Public documentation for ERPX, the open operations platform for finance, purchasing, inventory, and field service. Functionality that is not yet delivered is marked as planned."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "dark"
+additional-css = ["theme/custom.css"]
+fold = { enable = true, level = 0 }
+
+[output.html.search]
+enable = true
+limit-results = 30
+use-boolean-and = true

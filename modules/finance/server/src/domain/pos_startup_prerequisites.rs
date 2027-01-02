@@ -229,7 +229,7 @@ impl PosStartupPrerequisitesView {
 }
 
 fn date10(value: &str) -> Result<String, BusinessError> {
-    if value.len() < 10 {
+    if value.chars().count() < 10 {
         return Err(data_unavailable());
     }
     Ok(value[..10].to_owned())
@@ -349,7 +349,7 @@ pub fn pos_startup_prerequisites_view(
 }
 
 pub fn valid_context_key(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

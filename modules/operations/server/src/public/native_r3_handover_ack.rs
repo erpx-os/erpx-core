@@ -3,12 +3,15 @@
 //! retired `handoverAcknowledgement` SQL.
 
 pub use crate::adapters::native_r3_handover_ack::{
-    configured, router, router_for_holdings, AckTarget, PgHandoverAckSource,
+    AckConfiguredTarget, AckTarget, PgHandoverAckSource, configured, router, router_for_holdings,
 };
 pub use crate::application::native_r3_handover_ack::{
     AckFuture, HandoverAckHandler, HandoverAckRead, HandoverPostSource,
 };
+pub use crate::adapters::native_r3_handover_ack::{
+    ACKNOWLEDGEMENTS_HEAD, RECIPIENTS_SQL, render_acknowledgements_sql,
+};
 pub use crate::domain::native_r3_handover_ack::{
-    not_found, project, render_acknowledgements_sql, validate_post_id, validate_user_id,
-    ACKNOWLEDGEMENTS_HEAD, RECIPIENTS_SQL, HandoverAcknowledgementView, HandoverPostFacts,
+    not_found, project, validate_post_id, validate_user_id, HandoverAcknowledgementView,
+    HandoverPostFacts,
 };

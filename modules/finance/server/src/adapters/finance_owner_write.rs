@@ -84,7 +84,7 @@ pub fn statement_sql(kind: &str, value_count: usize) -> Option<String> {
     }
     if kind == MONEY_SNAPSHOT_BATCH_KIND {
         if value_count == 0
-            || value_count % MONEY_SNAPSHOT_BATCH_COLUMNS != 0
+            || !value_count.is_multiple_of(MONEY_SNAPSHOT_BATCH_COLUMNS)
             || value_count / MONEY_SNAPSHOT_BATCH_COLUMNS > MONEY_SNAPSHOT_BATCH_MAX_ROWS
         {
             return None;
@@ -325,6 +325,31 @@ mod tests {
         let sql = statement_sql(MONEY_SNAPSHOT_BATCH_KIND, 24).unwrap();
         assert_eq!(sql.matches(MONEY_SNAPSHOT_BATCH_ROW).count(), 2);
         assert!(statement_sql(MONEY_SNAPSHOT_BATCH_KIND, 13).is_none());
+        assert!(statement_sql(MONEY_SNAPSHOT_BATCH_KIND, 12 * 501).is_none());
+    }
+
+    #[test]
+    fn money_kinds_reject_wrong_arity() {
+        use crate::application::finance_owner_write::FinanceOwnerWrite;
+        let use_case = FinanceOwnerWrite::new(SqlStatementPort);
+        for (kind, arity) in [
+            ("money_snapshot_insert", 12),
+            ("money_snapshot_insert2", 16),
+            ("money_snapshot_insert3", 15),
+        ] {
+            let built = use_case.build(kind, vec![Value::Null; arity]).unwrap();
+            assert_eq!(built.sql.matches('?').count(), arity);
+            assert_eq!(built.values.len(), arity);
+            assert!(use_case.build(kind, vec![Value::Null; arity - 1]).is_err());
+            assert!(use_case.build(kind, vec![Value::Null; arity + 1]).is_err());
+        }
+    }
+
+    #[test]
+    fn money_batch_exact_500_and_501_rejected() {
+        let sql = statement_sql(MONEY_SNAPSHOT_BATCH_KIND, 12 * 500).unwrap();
+        assert_eq!(sql.matches(MONEY_SNAPSHOT_BATCH_ROW).count(), 500);
+        assert_eq!(sql.matches('?').count(), 12 * 500);
         assert!(statement_sql(MONEY_SNAPSHOT_BATCH_KIND, 12 * 501).is_none());
     }
 }

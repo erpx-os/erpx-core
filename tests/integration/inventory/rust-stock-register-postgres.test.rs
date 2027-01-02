@@ -636,6 +636,418 @@ mod transfer_landed_reorder_pg {
         .await;
     }
 
+    async fn landed_counts(
+        pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+    ) -> (i64, i64, i64, i64) {
+        let headers: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_landed_costs WHERE id='landed-round-trip'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let lines: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_landed_cost_lines WHERE landed_cost_id='landed-round-trip'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let lots: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_landed_cost_lots x JOIN inventory_landed_cost_lines l ON l.id=x.landed_cost_line_id WHERE l.landed_cost_id='landed-round-trip'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_landed_cost_events WHERE landed_cost_id='landed-round-trip'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        (headers, lines, lots, events)
+    }
+
+    async fn landed_transition(
+        pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+        action: LandedCostAction,
+        expected_version: i64,
+        actor: &str,
+        same_person: bool,
+        branch: Option<&str>,
+        key: Option<&str>,
+        now: i64,
+        journal: Option<&str>,
+    ) -> Result<erpx_inventory_server::public::landed_costs::LandedCostTransitionPlan, Error>
+    {
+        let actor = actor.to_owned();
+        let branch = branch.map(str::to_owned);
+        let key = key.map(str::to_owned);
+        let journal = journal.map(str::to_owned);
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                let actor = actor.clone();
+                let branch = branch.clone();
+                let key = key.clone();
+                let journal = journal.clone();
+                Box::pin(async move {
+                    lock_landed_cost_sources(c).await?;
+                    let source = read_landed_cost_transition_source(
+                        c,
+                        "company",
+                        None,
+                        "landed-round-trip",
+                    )
+                    .await?;
+                    let period = if source.periods.len() == 1 {
+                        Some(source.periods[0].clone())
+                    } else {
+                        None
+                    };
+                    let input = LandedCostActionInput {
+                        expected_version,
+                        reason: "Independent freight review".into(),
+                    };
+                    let plan = plan_landed_transition(
+                        &source,
+                        &input,
+                        action,
+                        &actor,
+                        same_person,
+                        branch.as_deref(),
+                        period,
+                    )?;
+                    if let Some(key) = &key {
+                        apply_landed_cost_transition(
+                            c,
+                            &plan,
+                            key,
+                            &actor,
+                            now,
+                            journal.as_deref(),
+                        )
+                        .await?;
+                    }
+                    Ok(plan)
+                })
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn landed_cost_create_read_replay_conflict_and_denied_actor() {
+        fixture::with_database(2, |pool| async move {
+            super::facts::setup(&pool).await;
+            seed_purchase_receipt(&pool).await;
+            PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                    Box::pin(async move {
+                        lock_landed_cost_sources(c).await?;
+                        let source =
+                            read_landed_cost_create_source(c, "company", None, "receipt").await?;
+                        let credit = landed_cost_credit_account(
+                            c,
+                            "company",
+                            &source.receipt.chart_id,
+                            "variance-account",
+                        )
+                        .await?;
+                        let source =
+                            erpx_inventory_server::public::landed_costs::LandedCostCreateSource {
+                                credit_account_exists: credit,
+                                ..source
+                            };
+                        let input = LandedCostCreateInput {
+                            fulfillment_id: "receipt".into(),
+                            cost_date: "2026-11-02".into(),
+                            description: "Ocean freight and duty".into(),
+                            allocation_method: "receipt_value".into(),
+                            amount: "3.00".into(),
+                            credit_account_id: "variance-account".into(),
+                        };
+                        let plan = plan_create(
+                            &source,
+                            &input,
+                            "company",
+                            "preparer",
+                            "landed-round-trip",
+                            "LC-ROUND-TRIP",
+                        )?;
+                        apply_landed_cost_create(c, &plan, "rt-create", "preparer", 100).await?;
+                        Ok(())
+                    })
+                })
+                .await
+                .unwrap();
+            let created: (String, i64, i64) = sqlx::query_as(
+                "SELECT status,version,amount_minor FROM inventory_landed_costs WHERE id='landed-round-trip'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(created, ("submitted".into(), 1, 300));
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+
+            let source = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                    Box::pin(async move {
+                        lock_landed_cost_sources(c).await?;
+                        read_landed_cost_transition_source(
+                            c,
+                            "company",
+                            None,
+                            "landed-round-trip",
+                        )
+                        .await
+                    })
+                })
+                .await
+                .unwrap();
+            assert_eq!(source.cost.id, "landed-round-trip");
+            assert_eq!(source.cost.company_id, "company");
+            assert_eq!(source.cost.branch_id, "branch");
+            assert_eq!(source.cost.fulfillment_id, "receipt");
+            assert_eq!(source.cost.number, "LC-ROUND-TRIP");
+            assert_eq!(source.cost.cost_date, "2026-11-02");
+            assert_eq!(source.cost.description, "Ocean freight and duty");
+            assert_eq!(source.cost.allocation_method, "receipt_value");
+            assert_eq!(source.cost.amount_minor, 300);
+            assert_eq!(source.cost.currency, "THB");
+            assert_eq!(source.cost.credit_account_id, "variance-account");
+            assert_eq!(source.cost.inventory_account_id, "inventory-account");
+            assert_eq!(source.cost.warehouse_id, "warehouse");
+            assert_eq!(source.cost.status, "submitted");
+            assert_eq!(source.cost.version, 1);
+            assert_eq!(source.cost.created_by, "preparer");
+            assert_eq!(source.cost.journal_id, None);
+            assert_eq!(source.lines.len(), 1);
+            assert_eq!(source.lines[0].id, "landed-round-trip-0");
+            assert_eq!(source.lines[0].fulfillment_line_id, "receipt-line");
+            assert_eq!(source.lines[0].product_id, "product");
+            assert_eq!(source.lines[0].quantity_milli, 1000);
+            assert_eq!(source.lines[0].receipt_value_minor, 1000);
+            assert_eq!(source.lines[0].allocated_minor, 300);
+            assert_eq!(source.lines[0].stock_quantity_milli, 3000);
+            assert_eq!(source.lines[0].stock_value_minor, 3000);
+            assert_eq!(source.lines[0].stock_version, 3);
+            assert_eq!(source.lots.len(), 1);
+            assert_eq!(source.lots[0].id, "landed-round-trip-0-lot-0");
+            assert_eq!(source.lots[0].lot_id, "lot-a");
+            assert_eq!(source.lots[0].cost_line_id, "landed-round-trip-0");
+            assert_eq!(source.lots[0].quantity_milli, 1000);
+            assert_eq!(source.lots[0].receipt_value_minor, 1000);
+            assert_eq!(source.lots[0].allocated_minor, 300);
+            assert_eq!(source.lots[0].balance_quantity_milli, 2000);
+            assert_eq!(source.lots[0].balance_value_minor, 2000);
+            assert_eq!(source.lots[0].balance_version, 1);
+            assert_eq!(source.lots[0].line_product_id, "product");
+            assert_eq!(source.periods, vec!["period-landed".to_owned()]);
+
+            let replay = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                    Box::pin(async move {
+                        lock_landed_cost_sources(c).await?;
+                        let source =
+                            read_landed_cost_create_source(c, "company", None, "receipt").await?;
+                        let credit = landed_cost_credit_account(
+                            c,
+                            "company",
+                            &source.receipt.chart_id,
+                            "variance-account",
+                        )
+                        .await?;
+                        let source =
+                            erpx_inventory_server::public::landed_costs::LandedCostCreateSource {
+                                credit_account_exists: credit,
+                                ..source
+                            };
+                        let input = LandedCostCreateInput {
+                            fulfillment_id: "receipt".into(),
+                            cost_date: "2026-11-02".into(),
+                            description: "Ocean freight and duty".into(),
+                            allocation_method: "receipt_value".into(),
+                            amount: "3.00".into(),
+                            credit_account_id: "variance-account".into(),
+                        };
+                        let plan = plan_create(
+                            &source,
+                            &input,
+                            "company",
+                            "preparer",
+                            "landed-round-trip",
+                            "LC-ROUND-TRIP",
+                        )?;
+                        apply_landed_cost_create(c, &plan, "rt-create", "preparer", 100).await?;
+                        Ok(())
+                    })
+                })
+                .await;
+            assert!(replay.is_err(), "post-commit exact create replay was accepted");
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+
+            match landed_transition(&pool, LandedCostAction::Approve, 1, "preparer", false, None, None, 200, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "INDEPENDENT_FINANCE_REQUIRED");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("preparer approved its own landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+            match landed_transition(&pool, LandedCostAction::Approve, 1, "preparer-alias", true, None, None, 201, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "INDEPENDENT_FINANCE_REQUIRED");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("same-person alias approved the landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+            match landed_transition(&pool, LandedCostAction::Post, 1, "preparer", false, None, None, 202, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "INDEPENDENT_FINANCE_REQUIRED");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("preparer posted its own landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+            match landed_transition(&pool, LandedCostAction::Approve, 1, "approver", false, Some("branch"), None, 203, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "INDEPENDENT_FINANCE_REQUIRED");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("branch-scoped approver approved the landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+            match landed_transition(&pool, LandedCostAction::Cancel, 1, "approver", false, None, None, 204, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "LANDED_COST_CANCEL_FORBIDDEN");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("non-preparer cancelled the landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+            match landed_transition(&pool, LandedCostAction::Approve, 99, "approver", false, None, None, 205, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "LANDED_COST_STATUS_INVALID");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Conflict);
+                }
+                _ => panic!("stale-version approve was accepted"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 1));
+
+            let approved = landed_transition(&pool, LandedCostAction::Approve, 1, "approver", false, None, Some("rt-approve"), 101, None).await.unwrap();
+            assert_eq!(approved.status, "approved");
+            assert_eq!(approved.version, 2);
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 2));
+
+            match landed_transition(&pool, LandedCostAction::Approve, 1, "approver", false, None, None, 206, None).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "LANDED_COST_STATUS_INVALID");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Conflict);
+                }
+                _ => panic!("exact approve replay was accepted"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 2));
+            match landed_transition(&pool, LandedCostAction::Post, 1, "approver", false, None, Some("rt-post-stale"), 207, Some("landed-journal")).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "LANDED_COST_STATUS_INVALID");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Conflict);
+                }
+                _ => panic!("stale-version post was accepted"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 2));
+            match landed_transition(&pool, LandedCostAction::Post, 2, "preparer", false, None, Some("rt-post"), 209, Some("landed-journal")).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "INDEPENDENT_FINANCE_REQUIRED");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
+                }
+                _ => panic!("changed-user retry posted the approved landed cost"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 2));
+            let stock: (i64, i64) = sqlx::query_as(
+                "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(stock, (3_000, 3_000));
+
+            let posted = landed_transition(&pool, LandedCostAction::Post, 2, "approver", false, None, Some("rt-post"), 102, Some("landed-journal")).await.unwrap();
+            assert_eq!(posted.status, "posted");
+            assert_eq!(posted.version, 3);
+            let journal = posted.journal.as_ref().expect("post journal plan");
+            assert_eq!(journal.period_id, "period-landed");
+            assert_eq!(journal.debit_account_id, "inventory-account");
+            assert_eq!(journal.credit_account_id, "variance-account");
+            assert_eq!(journal.amount_minor, 300);
+            assert_eq!(journal.entry_date, "2026-11-02");
+            assert_eq!(journal.currency, "THB");
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 3));
+            let stock: (i64, i64) = sqlx::query_as(
+                "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(stock, (3_000, 3_300));
+            let lot: i64 = sqlx::query_scalar(
+                "SELECT value_minor FROM inventory_lot_balances WHERE lot_id='lot-a' AND warehouse_id='warehouse'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(lot, 2_300);
+            let moves: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(value_minor)::bigint,0) FROM inventory_landed_cost_moves WHERE landed_cost_id='landed-round-trip'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(moves, 300);
+
+            match landed_transition(&pool, LandedCostAction::Post, 2, "approver", false, None, None, 208, Some("landed-journal")).await {
+                Err(Error::Business(error)) => {
+                    assert_eq!(error.code, "LANDED_COST_STATUS_INVALID");
+                    assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Conflict);
+                }
+                _ => panic!("exact post replay was accepted"),
+            }
+            assert_eq!(landed_counts(&pool).await, (1, 1, 1, 3));
+            let stock: (i64, i64) = sqlx::query_as(
+                "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(stock, (3_000, 3_300));
+
+            let source = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                    Box::pin(async move {
+                        lock_landed_cost_sources(c).await?;
+                        read_landed_cost_transition_source(
+                            c,
+                            "company",
+                            None,
+                            "landed-round-trip",
+                        )
+                        .await
+                    })
+                })
+                .await
+                .unwrap();
+            assert_eq!(source.cost.status, "posted");
+            assert_eq!(source.cost.version, 3);
+            assert_eq!(source.cost.journal_id.as_deref(), Some("landed-journal"));
+            assert_eq!(source.cost.created_by, "preparer");
+            let cost: (String, i64, Option<String>) = sqlx::query_as(
+                "SELECT status,version,journal_id FROM inventory_landed_costs WHERE id='landed-round-trip'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(cost, ("posted".into(), 3, Some("landed-journal".into())));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn reorder_proposal_requires_independent_approval_and_retirement() {
         fixture::with_database(2, |pool| async move {

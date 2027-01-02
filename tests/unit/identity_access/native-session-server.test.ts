@@ -306,3 +306,78 @@ it('lane697: account security reader factory is internal-only; prod singleton st
  expect(src).toContain('function createNativeAccountSecurityReader(');
  expect(src).toContain('export const nativeAccountSecurityRead=createNativeAccountSecurityReader();');
 });
+
+it('forwards GET /account/launch and /account/device-return only on exact Account host with approved encoded redirects and no-store',async()=>{
+ const {createNativeAccountHttpTransport}=await import('@erpx/platform-native-sdk/session');
+ const cases=[
+  {path:'/account/launch?next=%2Fsecurity%3Fcode%3Dsecret%26tag%3Done%26tag%3Dtwo%23sessions',location:'https://account.example.test/security?tag=one&tag=two#sessions'},
+  {path:'/account/launch?next=%2Fmy-profile%3Ftoken%3Dsecret%26tag%3Done%26tag%3Dtwo%23profile',location:'https://account.example.test/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fmy-profile%253Ftag%253Done%2526tag%253Dtwo%2523profile'},
+  {path:'/account/device-return?app=finance&next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%3Fcode%3Dprivate%26token%3Dprivate%26queue%3Dopen',location:'https://account.example.test/login?next=%2Faccount%2Fdevice-return%3Fapp%3Dfinance%26next%3D%252Fholdings%252Facme%252Ffinance%252Fdocuments%253Fqueue%253Dopen'},
+  {path:'/account/device-return?app=finance&next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%3Fcode%3Dprivate%26token%3Dprivate%26queue%3Dopen',location:'https://finance.example.test/sso/start?next=%2Faccount%2Fcontinue%3Fapp%3Dfinance%26next%3D%252Fholdings%252Facme%252Ffinance%252Fdocuments%253Fqueue%253Dopen'},
+ ];
+ for(const {path,location} of cases){
+  const send=vi.fn(async(url:URL,init:RequestInit)=>{
+   expect(url.origin).toBe(configuration.privateBaseUrl);expect(url.pathname+url.search).toBe(path);expect(init.method).toBe('GET');expect(init.redirect).toBe('manual');expect(init.cache).toBe('no-store');expect(init.body).toBeUndefined();
+   const headers=new Headers(init.headers);expect(headers.get('host')).toBe('account.example.test');expect(headers.has('x-forwarded-host')).toBe(false);expect(headers.has('origin')).toBe(false);
+   return new Response(null,{status:303,headers:{location}});
+  });
+  const response=await createNativeAccountHttpTransport(configuration,send)(new Request(configuration.accountOrigin+path,{headers:{host:'account.example.test',cookie:'__Host-erpx-product=synthetic','x-forwarded-host':'forged.example.test'}}));
+  expect(response.status).toBe(303);expect(response.headers.get('location')).toBe(location);expect(response.headers.get('cache-control')).toBe('private, no-store');expect(send).toHaveBeenCalledOnce();
+ }
+});
+
+it('blocks cross-host and unsafe-method launch requests without forwarding',async()=>{
+ const {createNativeAccountHttpTransport}=await import('@erpx/platform-native-sdk/session');
+ const send=vi.fn<NativeSessionFetch>(async()=>new Response(null,{status:303,headers:{location:'https://account.example.test/security'}}));
+ const run=createNativeAccountHttpTransport(configuration,send);
+ for(const path of ['/account/launch?next=%2Fsecurity','/account/device-return?app=finance&next=%2F']){
+  expect((await run(new Request(configuration.accountOrigin+path,{headers:{host:'acme.example.test'}}))).status).toBe(404);
+  await expect(run(new Request(configuration.accountOrigin+path,{headers:{host:'retired.example.test'}}))).rejects.toMatchObject({code:'NATIVE_ACCOUNT_AUTHORITY_INVALID'});
+ }
+ for(const path of ['/account/launch?next=%2Fsecurity','/account/device-return?app=finance&next=%2F']){
+  await expect(run(new Request(configuration.accountOrigin+path,{method:'POST',headers:{host:'account.example.test',origin:configuration.accountOrigin,'content-type':'application/json'},body:'{}'}))).resolves.toMatchObject({status:404});
+  await expect(run(new Request(configuration.accountOrigin+path,{method:'DELETE',headers:{host:'account.example.test',origin:configuration.accountOrigin,'content-type':'application/json'},body:'{}'}))).resolves.toMatchObject({status:404});
+  await expect(run(new Request(configuration.accountOrigin+path,{method:'PUT',headers:{host:'account.example.test',origin:configuration.accountOrigin},body:'{}'}))).resolves.toMatchObject({status:405});
+  await expect(run(new Request(configuration.accountOrigin+path,{method:'HEAD',headers:{host:'account.example.test'}}))).rejects.toMatchObject({code:'NATIVE_ACCOUNT_ORIGIN_FORBIDDEN'});
+ }
+ expect(send).not.toHaveBeenCalled();
+});
+
+it('returns 405 for HEAD with a valid Origin without forwarding',async()=>{
+ const {createNativeAccountHttpTransport}=await import('@erpx/platform-native-sdk/session');
+ const send=vi.fn<NativeSessionFetch>(async()=>new Response(null,{status:303,headers:{location:'https://account.example.test/security'}}));
+ const run=createNativeAccountHttpTransport(configuration,send);
+ for(const path of ['/account/launch?next=%2Fsecurity','/account/device-return?app=finance&next=%2F'])await expect(run(new Request(configuration.accountOrigin+path,{method:'HEAD',headers:{host:'account.example.test',origin:configuration.accountOrigin}}))).resolves.toMatchObject({status:405});
+ expect(send).not.toHaveBeenCalled();
+});
+
+it('forwards loopback GET browser returns only on exact Account origin and refuses malformed host, wrong origin and unsafe methods',async()=>{
+ const {createNativeAccountHttpTransport}=await import('@erpx/platform-native-sdk/session');
+ const loopback={...configuration,accountOrigin:'http://account.erpxbrowser.test:3102',holdingOrigins:['http://holding.erpxbrowser.test:3102'],originProfile:'loopback' as const};
+ const cases=[
+  {path:'/account/launch?next=%2Fsecurity%3Ftag%3Done%26tag%3Dtwo%23sessions',location:'http://account.erpxbrowser.test:3102/security?tag=one&tag=two#sessions',returned:'http://127.0.0.1:3102/security?tag=one&tag=two#sessions'},
+  {path:'/account/device-return?app=finance&next=%2F',location:'http://account.erpxbrowser.test:3102/login?next=%2Faccount%2Fdevice-return%3Fapp%3Dfinance%26next%3D%252F',returned:'http://127.0.0.1:3102/login?next=%2Faccount%2Fdevice-return%3Fapp%3Dfinance%26next%3D%252F'},
+ ];
+ for(const {path,location,returned} of cases){
+  for(const origin of [undefined,'http://127.0.0.1:3102']){
+   const send=vi.fn(async(url:URL,init:RequestInit)=>{
+    expect(url.origin).toBe(loopback.privateBaseUrl);expect(url.pathname+url.search).toBe(path);expect(init.method).toBe('GET');expect(init.redirect).toBe('manual');expect(init.cache).toBe('no-store');expect(init.body).toBeUndefined();
+    const headers=new Headers(init.headers);expect(headers.get('host')).toBe('account.erpxbrowser.test:3102');expect(headers.get('origin')).toBe(loopback.accountOrigin);expect(headers.get('cookie')).toBe('__Host-erpx-product=synthetic');expect(headers.has('x-forwarded-host')).toBe(false);
+    return new Response(null,{status:303,headers:{location}});
+   });
+   const response=await createNativeAccountHttpTransport(loopback,send)(new Request('http://127.0.0.1:3102'+path,{headers:{host:'127.0.0.1:3102',cookie:'__Host-erpx-product=synthetic','x-forwarded-host':'forged.example.test',...(origin?{origin}:{})}}));
+   expect(response.status).toBe(303);expect(response.headers.get('location')).toBe(returned);expect(response.headers.get('cache-control')).toBe('private, no-store');expect(send).toHaveBeenCalledOnce();
+  }
+ }
+ const send=vi.fn<NativeSessionFetch>(async()=>new Response(null,{status:303,headers:{location:'http://account.erpxbrowser.test:3102/security'}}));
+ const run=createNativeAccountHttpTransport(loopback,send);
+ for(const path of ['/account/launch?next=%2Fsecurity','/account/device-return?app=finance&next=%2F']){
+  for(const host of ['localhost:3102','127.0.0.1','account.erpxbrowser.test:3102','[::1]:3102','127.0.0.1:3102x'])await expect(run(new Request('http://127.0.0.1:3102'+path,{headers:{host}}))).rejects.toMatchObject({code:'NATIVE_ACCOUNT_AUTHORITY_INVALID'});
+  for(const origin of ['https://account.example.test','http://127.0.0.1:3104','http://holding.erpxbrowser.test:3102','http://account.erpxbrowser.test:3102'])await expect(run(new Request('http://127.0.0.1:3102'+path,{headers:{host:'127.0.0.1:3102',origin}}))).rejects.toMatchObject({code:'NATIVE_ACCOUNT_ORIGIN_FORBIDDEN',status:403});
+  for(const method of ['POST','DELETE','OPTIONS'])await expect(run(new Request('http://127.0.0.1:3102'+path,{method,headers:{host:'127.0.0.1:3102',origin:'http://127.0.0.1:3102','content-type':'application/json'},body:method==='OPTIONS'?undefined:'{}'}))).resolves.toMatchObject({status:404});
+  await expect(run(new Request('http://127.0.0.1:3102'+path,{method:'PUT',headers:{host:'127.0.0.1:3102',origin:'http://127.0.0.1:3102','content-type':'application/json'},body:'{}'}))).resolves.toMatchObject({status:405});
+  await expect(run(new Request('http://127.0.0.1:3102'+path,{method:'HEAD',headers:{host:'127.0.0.1:3102',origin:'http://127.0.0.1:3102'}}))).resolves.toMatchObject({status:405});
+  await expect(run(new Request('http://127.0.0.1:3102'+path,{method:'HEAD',headers:{host:'127.0.0.1:3102'}}))).resolves.toMatchObject({status:405});
+ }
+ expect(send).not.toHaveBeenCalled();
+});

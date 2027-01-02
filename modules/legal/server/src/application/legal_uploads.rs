@@ -134,17 +134,30 @@ pub trait LegalUploadPorts {
     ) -> OperationsFuture<'a, Value>;
 }
 
+pub struct DocumentUploadCommand<'a> {
+    pub actor: &'a LegalAuxiliaryActor,
+    pub key: &'a CommandKey,
+    pub request_hash: &'a str,
+    pub id: &'a str,
+    pub expected_version: i64,
+    pub attachment_link_id: &'a str,
+    pub name: &'a str,
+}
+
 /// Execute a staged document import (`document.import`).
 pub async fn execute_document_upload_command<P: LegalUploadPorts>(
     ports: &mut P,
-    actor: &LegalAuxiliaryActor,
-    key: &CommandKey,
-    request_hash: &str,
-    id: &str,
-    expected_version: i64,
-    attachment_link_id: &str,
-    name: &str,
+    req: DocumentUploadCommand<'_>,
 ) -> Result<Value, OperationsError> {
+    let DocumentUploadCommand {
+        actor,
+        key,
+        request_hash,
+        id,
+        expected_version,
+        attachment_link_id,
+        name,
+    } = req;
     version_ok(expected_version).map_err(OperationsError::from)?;
     ports
         .document_import(
@@ -159,17 +172,30 @@ pub async fn execute_document_upload_command<P: LegalUploadPorts>(
         .await
 }
 
+pub struct ExecutedCopyCommand<'a> {
+    pub actor: &'a LegalAuxiliaryActor,
+    pub key: &'a CommandKey,
+    pub request_hash: &'a str,
+    pub id: &'a str,
+    pub expected_version: i64,
+    pub attachment_link_id: &'a str,
+    pub metadata: &'a Value,
+}
+
 /// Execute a staged executed-copy import (`executed.import`).
 pub async fn execute_executed_copy_command<P: LegalUploadPorts>(
     ports: &mut P,
-    actor: &LegalAuxiliaryActor,
-    key: &CommandKey,
-    request_hash: &str,
-    id: &str,
-    expected_version: i64,
-    attachment_link_id: &str,
-    metadata: &Value,
+    req: ExecutedCopyCommand<'_>,
 ) -> Result<Value, OperationsError> {
+    let ExecutedCopyCommand {
+        actor,
+        key,
+        request_hash,
+        id,
+        expected_version,
+        attachment_link_id,
+        metadata,
+    } = req;
     version_ok(expected_version).map_err(OperationsError::from)?;
     ports
         .executed_import(
@@ -322,13 +348,15 @@ mod tests {
         let mut ports = Fake::default();
         let bad = execute_document_upload_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            "item-1",
-            0,
-            "link-1",
-            "Doc",
+            DocumentUploadCommand {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                id: "item-1",
+                expected_version: 0,
+                attachment_link_id: "link-1",
+                name: "Doc",
+            },
         )
         .await
         .unwrap_err();
@@ -337,26 +365,30 @@ mod tests {
 
         let result = execute_document_upload_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            "item-1",
-            2,
-            "link-1",
-            "Doc",
+            DocumentUploadCommand {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                id: "item-1",
+                expected_version: 2,
+                attachment_link_id: "link-1",
+                name: "Doc",
+            },
         )
         .await
         .unwrap();
         assert_eq!(result["version"], 3);
         let result = execute_executed_copy_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            "item-1",
-            3,
-            "link-2",
-            &json!({"signers": []}),
+            ExecutedCopyCommand {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                id: "item-1",
+                expected_version: 3,
+                attachment_link_id: "link-2",
+                metadata: &json!({"signers": []}),
+            },
         )
         .await
         .unwrap();

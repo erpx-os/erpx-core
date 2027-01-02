@@ -289,7 +289,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -477,20 +477,31 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &FinanceOwnershipEditionCommandActor,
-    operation: &str,
-    record_id: &str,
+struct ReceiptCommit<'a, T> {
+    actor: &'a FinanceOwnershipEditionCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    command: &CommandKey,
+    request_hash: &'a str,
+    command: &'a CommandKey,
     now: i64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -646,39 +657,37 @@ pub fn validate_edition_input(
     let ownership_bps = i64::try_from(input.ownership_bps)
         .ok()
         .filter(|bps| (0..=10_000).contains(bps))
-        .ok_or_else(|| fail())?;
+        .ok_or_else(fail)?;
     let voting_bps = i64::try_from(input.voting_bps)
         .ok()
         .filter(|bps| (0..=10_000).contains(bps))
-        .ok_or_else(|| fail())?;
+        .ok_or_else(fail)?;
     if input.method == "equity" && ownership_bps == 0 {
         return Err(fail());
     }
     let control_assessment =
-        trimmed_in_range(&input.control_assessment, 3, 2000).ok_or_else(|| fail())?;
-    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(|| fail())?;
+        trimmed_in_range(&input.control_assessment, 3, 2000).ok_or_else(fail)?;
+    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(fail)?;
     if !valid_date(&input.effective_from) {
         return Err(fail());
     }
-    if let Some(effective_to) = &input.effective_to {
-        if !valid_date(effective_to) || effective_to.as_str() < input.effective_from.as_str() {
+    if let Some(effective_to) = &input.effective_to
+        && (!valid_date(effective_to) || effective_to.as_str() < input.effective_from.as_str()) {
             return Err(fail());
         }
-    }
     if input.parent_id.is_some() != input.parent_version.is_some() {
         return Err(fail());
     }
-    if let Some(parent_id) = &input.parent_id {
-        if utf16_len(parent_id) < 1 {
+    if let Some(parent_id) = &input.parent_id
+        && utf16_len(parent_id) < 1 {
             return Err(fail());
         }
-    }
     let parent_version = match input.parent_version {
         Some(version) => Some(
             i64::try_from(version)
                 .ok()
                 .filter(|version| *version >= 1)
-                .ok_or_else(|| fail())?,
+                .ok_or_else(fail)?,
         ),
         None => None,
     };
@@ -708,11 +717,11 @@ pub fn validate_decision_input(
             "Review the ownership edition decision.",
         )
     };
-    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(|| fail())?;
+    let reason = trimmed_in_range(&input.reason, 3, 2000).ok_or_else(fail)?;
     let expected_version = i64::try_from(input.expected_version)
         .ok()
         .filter(|version| *version >= 1)
-        .ok_or_else(|| fail())?;
+        .ok_or_else(fail)?;
     Ok(PreparedOwnershipDecision {
         expected_version,
         reason,
@@ -1055,7 +1064,20 @@ pub async fn prepare_ownership_edition(
         version: 1,
     };
     let request_hash = fingerprint(actor, operation, &id, &input_json);
-    commit_receipt(c, actor, operation, &id, 1, &request_hash, command, now, &result).await
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
 }
 
 fn stored_edition(source_json: &str) -> Result<PreparedOwnershipEdition, Error> {
@@ -1066,16 +1088,29 @@ fn stored_edition(source_json: &str) -> Result<PreparedOwnershipEdition, Error> 
     validate_edition_input(&wire).map_err(|_| unavailable())
 }
 
+pub struct OwnershipEditionDecisionRequest<'a> {
+    pub actor: &'a FinanceOwnershipEditionCommandActor,
+    pub facts: &'a FinanceOwnershipEditionCommandFacts,
+    pub command: &'a CommandKey,
+    pub ownership_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a OwnershipEditionDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_ownership_edition(
     c: &mut PgConnection,
-    actor: &FinanceOwnershipEditionCommandActor,
-    facts: &FinanceOwnershipEditionCommandFacts,
-    command: &CommandKey,
-    ownership_id: &str,
-    action: &str,
-    input: &OwnershipEditionDecisionInput,
-    now: i64,
+    req: OwnershipEditionDecisionRequest<'_>,
 ) -> Result<DecidedOwnershipEditionResult, Error> {
+    let OwnershipEditionDecisionRequest {
+        actor,
+        facts,
+        command,
+        ownership_id,
+        action,
+        input,
+        now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1179,14 +1214,16 @@ pub async fn decide_ownership_edition(
     let hash = fingerprint(actor, operation, ownership_id, &input_json);
     commit_receipt(
         c,
-        actor,
-        operation,
-        ownership_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            actor,
+            operation,
+            record_id: ownership_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

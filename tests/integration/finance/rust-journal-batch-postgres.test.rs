@@ -158,3 +158,55 @@ async fn duplicate_scope_and_version_failures_roll_back_the_entire_batch() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn foreign_company_journal_denies_entire_batch_without_effects() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping journal_batch_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        facts::setup(&pool, false).await;
+        sqlx::query("INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,memo,is_opening,status,created_by,created_at,updated_at)VALUES('foreign-journal','other-company','chart','period','foreign-journal','2026-01-01','THB',1000000,'manual','Foreign journal',0,'draft','preparer',0,0)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal)VALUES('foreign-journal-0','foreign-journal','cash',10000,0,10000,0,0),('foreign-journal-1','foreign-journal','sales',0,10000,0,10000,1)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let denied = run(
+            &pool,
+            "batch-native-foreign",
+            &["journal", "foreign-journal"],
+            1,
+        )
+        .await;
+        match denied {
+            Err(PgTransactionError::Business(e)) => assert_eq!(e.code, "JOURNAL_NOT_FOUND"),
+            other => panic!("Expected JOURNAL_NOT_FOUND, got {other:?}"),
+        }
+        assert_eq!(counts(&pool, "batch-native-foreign").await, (0, 0, 0));
+        assert_eq!(counts(&pool, "batch-native-foreign:0").await, (0, 0, 0));
+        assert_eq!(counts(&pool, "batch-native-foreign:1").await, (0, 0, 0));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_batch_review_items WHERE command_id='batch-native-foreign'")
+                .fetch_one(pool.raw()).await.unwrap(),
+            0
+        );
+        let states: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT status,version FROM finance_journals WHERE id IN('journal','foreign-journal') ORDER BY id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            states,
+            vec![
+                ("draft".to_owned(), 1),
+                ("draft".to_owned(), 1)
+            ]
+        );
+    })
+    .await;
+}

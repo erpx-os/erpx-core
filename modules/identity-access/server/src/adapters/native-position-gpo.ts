@@ -246,11 +246,11 @@ export async function nativePositionGpoOverviewSystem(companyId: string): Promis
 }
 
 /** Server-side transport by the selected Holding identity (no browser slug). */
-export function nativePositionGpoOverviewForHolding(
+export async function nativePositionGpoOverviewForHolding(
   source: Headers,
   holdingId: string,
-): Promise<unknown> {
-  return requestHolding(source, holdingById(holdingId, configuration()), '', 'GET');
+): Promise<GpoRulesOverview> {
+  return (await requestHolding(source, holdingById(holdingId, configuration()), '', 'GET')) as GpoRulesOverview;
 }
 
 /** One reviewed command: preview, publish, unmap, retry, retry-config or not-required. */

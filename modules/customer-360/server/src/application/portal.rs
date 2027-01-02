@@ -219,6 +219,11 @@ where
     if !binding.is_actionable() {
         return Err(source_unavailable().into());
     }
+    if input.action == PortalAction::RequestCancellation
+        && !binding.is_cancellation_requestable()
+    {
+        return Err(source_unavailable().into());
+    }
     if !unit.identity(&binding.binding_id, actor).await? {
         return Err(identity_required().into());
     }
@@ -272,6 +277,9 @@ where
         }
         PortalAction::AcknowledgeDelivery => {
             "Customer acknowledged delivery; review the order and fulfillment record."
+        }
+        PortalAction::RequestCancellation => {
+            "Customer requested cancellation of an order; review the order and contact the customer."
         }
     };
     unit.notify(&command, message).await?;

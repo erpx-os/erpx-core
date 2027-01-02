@@ -446,12 +446,39 @@ pub trait MessagingFilesAudience: Send + Sync {
     ) -> MessagingFilesFuture<'a, ()> {
         self.require_room(connection, actor, room_id)
     }
+
+    fn room_authority<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        lock: bool,
+    ) -> MessagingFilesFuture<'a, MessagingRoomAuthority>;
+
+    fn require_message<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a MessagingFilesActor,
+        room_id: &'a str,
+        message_id: &'a str,
+    ) -> MessagingFilesFuture<'a, ()>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessagingFilesActor {
     pub company_id: CompanyId,
     pub user_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MessagingRoomAuthority {
+    pub company_id: CompanyId,
+    pub room_id: String,
+    pub version: i64,
+}
+
+fn room_matches(authority: &MessagingRoomAuthority, company: &str, room_id: &str) -> bool {
+    authority.company_id.as_str() == company && authority.room_id == room_id
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -480,17 +507,29 @@ impl MessagingFileVariant {
     }
 }
 
+pub struct MessagingSource<'a> {
+    pub source_state: Option<&'a str>,
+    pub scanned_at: Option<i64>,
+    pub scanner_definition_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+    pub destroyed_at: Option<i64>,
+    pub bytes: Option<i64>,
+    pub checksum_sha256: Option<&'a str>,
+    pub media_type: Option<&'a str>,
+}
+
 /// Pure quarantine/scan policy shared by bind and content reads.
-pub fn valid_messaging_attachment_source(
-    source_state: Option<&str>,
-    scanned_at: Option<i64>,
-    scanner_definition_at: Option<i64>,
-    revoked_at: Option<i64>,
-    destroyed_at: Option<i64>,
-    bytes: Option<i64>,
-    checksum_sha256: Option<&str>,
-    media_type: Option<&str>,
-) -> bool {
+pub fn valid_messaging_attachment_source(source: MessagingSource<'_>) -> bool {
+    let MessagingSource {
+        source_state,
+        scanned_at,
+        scanner_definition_at,
+        revoked_at,
+        destroyed_at,
+        bytes,
+        checksum_sha256,
+        media_type,
+    } = source;
     source_state == Some("available")
         && scanned_at.is_some()
         && scanner_definition_at.is_some()
@@ -504,7 +543,7 @@ pub fn valid_messaging_attachment_source(
 }
 
 fn valid_command(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn command_key(
@@ -776,6 +815,25 @@ struct ExistingIntent {
     revision: i64,
 }
 
+fn upload_intent_matches(
+    intent: &ExistingIntent,
+    set_id: &str,
+    link_id: &str,
+    room_id: &str,
+    name: &str,
+    media_type: &str,
+    bytes: i64,
+) -> bool {
+    intent.attachment_set_id.as_deref() == Some(set_id)
+        && intent.attachment_link_id.as_deref() == Some(link_id)
+        && intent.owner_type == "messaging_room"
+        && intent.owner_id == room_id
+        && intent.purpose == "message_attachment"
+        && intent.original_name == name
+        && intent.media_type == media_type
+        && intent.declared_bytes == bytes
+}
+
 async fn load_intent(
     c: &mut PgConnection,
     company: &str,
@@ -950,16 +1008,11 @@ async fn upload_attachment<A: MessagingFilesAudience>(
     }
     lock_write_sources(c).await?;
     let actor = audience.current(c, host, holding_slug, headers).await?;
-    let room: Option<(String, i64)> = sqlx::query_as(
-        "SELECT company_id,version FROM messaging_rooms WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
-    .bind(room_id)
-    .bind(actor.company_id.as_str())
-    .fetch_optional(&mut *c)
-    .await?;
-    let Some((_, room_version)) = room else {
+    let room = audience.room_authority(c, &actor, room_id, true).await?;
+    if !room_matches(&room, actor.company_id.as_str(), room_id) {
         return Err(not_found().into());
-    };
+    }
+    let room_version = room.version;
     audience.require_room(c, &actor, room_id).await?;
     let company = actor.company_id.as_str();
     let ids = messaging_upload_ids(company, &actor.user_id, file_id);
@@ -1012,14 +1065,16 @@ async fn upload_attachment<A: MessagingFilesAudience>(
             .ok_or_else(changed)?;
         if source.object_key != file.get::<String, _>("object_key")
             || !valid_messaging_attachment_source(
-                Some(&source.source_state),
-                source.scanned_at,
-                source.scanner_definition_at,
-                source.revoked_at,
-                source.destroyed_at,
-                Some(source.bytes),
-                Some(&source.checksum_sha256),
-                Some(&source.media_type),
+                MessagingSource {
+                    source_state: Some(&source.source_state),
+                    scanned_at: source.scanned_at,
+                    scanner_definition_at: source.scanner_definition_at,
+                    revoked_at: source.revoked_at,
+                    destroyed_at: source.destroyed_at,
+                    bytes: Some(source.bytes),
+                    checksum_sha256: Some(&source.checksum_sha256),
+                    media_type: Some(&source.media_type),
+                },
             )
         {
             return Err(changed().into());
@@ -1044,23 +1099,28 @@ async fn upload_attachment<A: MessagingFilesAudience>(
         match source.source_state.as_str() {
             "available" => {
                 let intent_matches = intent.as_ref().is_some_and(|intent| {
-                    intent.attachment_set_id.as_deref() == Some(set_id.as_str())
-                        && intent.attachment_link_id.as_deref()
-                            == Some(ids.attachment_link_id.as_str())
-                        && intent.original_name == validated.name
-                        && intent.media_type == media_type
-                        && intent.declared_bytes == byte_length
+                    upload_intent_matches(
+                        intent,
+                        &set_id,
+                        &ids.attachment_link_id,
+                        room_id,
+                        &validated.name,
+                        media_type,
+                        byte_length,
+                    )
                 });
                 if !intent_matches
                     || !valid_messaging_attachment_source(
-                        Some(&source.source_state),
-                        source.scanned_at,
-                        source.scanner_definition_at,
-                        source.revoked_at,
-                        source.destroyed_at,
-                        Some(source.bytes),
-                        Some(&source.checksum_sha256),
-                        Some(&source.media_type),
+                        MessagingSource {
+                            source_state: Some(&source.source_state),
+                            scanned_at: source.scanned_at,
+                            scanner_definition_at: source.scanner_definition_at,
+                            revoked_at: source.revoked_at,
+                            destroyed_at: source.destroyed_at,
+                            bytes: Some(source.bytes),
+                            checksum_sha256: Some(&source.checksum_sha256),
+                            media_type: Some(&source.media_type),
+                        },
                     )
                 {
                     return Err(changed().into());
@@ -1095,14 +1155,15 @@ async fn upload_attachment<A: MessagingFilesAudience>(
         }
     }
     if let Some(intent) = &intent {
-        let matches = intent.attachment_set_id.as_deref() == Some(set_id.as_str())
-            && intent.attachment_link_id.as_deref() == Some(ids.attachment_link_id.as_str())
-            && intent.owner_type == "messaging_room"
-            && intent.owner_id == room_id
-            && intent.purpose == "message_attachment"
-            && intent.original_name == validated.name
-            && intent.media_type == media_type
-            && intent.declared_bytes == byte_length;
+        let matches = upload_intent_matches(
+            intent,
+            &set_id,
+            &ids.attachment_link_id,
+            room_id,
+            &validated.name,
+            media_type,
+            byte_length,
+        );
         if !matches {
             return Err(idempotency_conflict().into());
         }
@@ -1683,28 +1744,14 @@ async fn bind_attachment<A: MessagingFilesAudience>(
     }
     lock_write_sources(c).await?;
     let actor = audience.current(c, host, holding_slug, headers).await?;
-    let room: Option<(String, i64)> = sqlx::query_as(
-        "SELECT company_id,version FROM messaging_rooms WHERE id=$1 AND company_id=$2",
-    )
-    .bind(room_id)
-    .bind(actor.company_id.as_str())
-    .fetch_optional(&mut *c)
-    .await?;
-    let Some((_, room_version)) = room else {
+    let room = audience.room_authority(c, &actor, room_id, false).await?;
+    if !room_matches(&room, actor.company_id.as_str(), room_id) {
         return Err(not_found().into());
-    };
+    }
+    let room_version = room.version;
     audience.require_room(c, &actor, room_id).await?;
     if let Some(message_id) = message_id {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messaging_messages WHERE id=$1 AND room_id=$2)",
-        )
-        .bind(message_id)
-        .bind(room_id)
-        .fetch_one(&mut *c)
-        .await?;
-        if !exists {
-            return Err(not_found().into());
-        }
+        audience.require_message(c, &actor, room_id, message_id).await?;
     }
     let sets = sqlx::query(
         "SELECT id,component_ref,expected_target_version,policy_version FROM attachment_sets \
@@ -1750,14 +1797,16 @@ async fn bind_attachment<A: MessagingFilesAudience>(
         let source_id = source_id.ok_or_else(changed)?;
         if link_state != "draft"
             || !valid_messaging_attachment_source(
-                link.get::<Option<String>, _>("source_state").as_deref(),
-                link.get("scanned_at"),
-                link.get("scanner_definition_at"),
-                link.get("revoked_at"),
-                link.get("destroyed_at"),
-                link.get("bytes"),
-                link.get::<Option<String>, _>("checksum_sha256").as_deref(),
-                link.get::<Option<String>, _>("media_type").as_deref(),
+                MessagingSource {
+                    source_state: link.get::<Option<String>, _>("source_state").as_deref(),
+                    scanned_at: link.get("scanned_at"),
+                    scanner_definition_at: link.get("scanner_definition_at"),
+                    revoked_at: link.get("revoked_at"),
+                    destroyed_at: link.get("destroyed_at"),
+                    bytes: link.get("bytes"),
+                    checksum_sha256: link.get::<Option<String>, _>("checksum_sha256").as_deref(),
+                    media_type: link.get::<Option<String>, _>("media_type").as_deref(),
+                },
             )
         {
             return Err(scan_pending().into());
@@ -1872,7 +1921,7 @@ async fn read_content<A: MessagingFilesAudience, S: OriginalByteStore>(
     now: i64,
 ) -> Result<MessagingFileContent, PgTransactionError<BusinessError>> {
     if file_id.is_empty()
-        || file_id.len() > 200
+        || file_id.chars().count() > 200
         || file_id.chars().any(char::is_control)
         || !(0..=9_007_199_254_740_991).contains(&now)
     {
@@ -1932,19 +1981,26 @@ async fn read_content<A: MessagingFilesAudience, S: OriginalByteStore>(
         || binding_id.is_none()
         || message_id.is_none() && created_by != actor.user_id
         || !valid_messaging_attachment_source(
-            source_state.as_deref(),
-            scanned_at,
-            scanner_definition_at,
-            revoked_at,
-            destroyed_at,
-            source_bytes,
-            source_checksum.as_deref(),
-            source_media_type.as_deref(),
+            MessagingSource {
+                source_state: source_state.as_deref(),
+                scanned_at,
+                scanner_definition_at,
+                revoked_at,
+                destroyed_at,
+                bytes: source_bytes,
+                checksum_sha256: source_checksum.as_deref(),
+                media_type: source_media_type.as_deref(),
+            },
         )
     {
         return Err(not_found().into());
     }
     audience.require_read_room(c, &actor, &room_id).await?;
+    if let Some(message_id) = message_id.as_deref() {
+        audience
+            .require_message(c, &actor, &room_id, message_id)
+            .await?;
+    }
     let (object_key, bytes, checksum, media_type, filename) = match variant {
         MessagingFileVariant::Original => {
             let object_key: Option<String> = row.get("object_key");
@@ -2124,6 +2180,63 @@ mod tests {
         assert!(!messaging_storage_quota_exceeded(10, 5, 5, 20));
         assert!(messaging_storage_quota_exceeded(10, 5, 6, 20));
         assert!(messaging_storage_quota_exceeded(i64::MAX, 1, 1, i64::MAX));
+    }
+
+    #[test]
+    fn room_authority_requires_exact_company_and_room() {
+        let authority = MessagingRoomAuthority {
+            company_id: CompanyId::new("company").unwrap(),
+            room_id: "room-1".into(),
+            version: 5,
+        };
+        assert!(room_matches(&authority, "company", "room-1"));
+        assert!(!room_matches(&authority, "other", "room-1"));
+        assert!(!room_matches(&authority, "company", "room-2"));
+        assert!(!room_matches(&authority, "other", "room-2"));
+    }
+
+    #[test]
+    fn upload_intent_match_rejects_changed_room_owner_or_purpose() {
+        let make = |owner_type: &str, purpose: &str| ExistingIntent {
+            attachment_set_id: Some("set-1".into()),
+            attachment_link_id: Some("link-1".into()),
+            status: "ready".into(),
+            original_name: "notes.csv".into(),
+            media_type: "text/csv".into(),
+            declared_bytes: 7,
+            owner_type: owner_type.into(),
+            owner_id: "room-1".into(),
+            purpose: purpose.into(),
+            revision: 1,
+        };
+        let intent = make("messaging_room", "message_attachment");
+        assert!(upload_intent_matches(
+            &intent, "set-1", "link-1", "room-1", "notes.csv", "text/csv", 7
+        ));
+        assert!(!upload_intent_matches(
+            &intent, "set-1", "link-1", "room-2", "notes.csv", "text/csv", 7
+        ));
+        assert!(!upload_intent_matches(
+            &make("other", "message_attachment"),
+            "set-1",
+            "link-1",
+            "room-1",
+            "notes.csv",
+            "text/csv",
+            7
+        ));
+        assert!(!upload_intent_matches(
+            &make("messaging_room", "other"),
+            "set-1",
+            "link-1",
+            "room-1",
+            "notes.csv",
+            "text/csv",
+            7
+        ));
+        assert!(!upload_intent_matches(
+            &intent, "set-2", "link-1", "room-1", "notes.csv", "text/csv", 7
+        ));
     }
 
     #[test]

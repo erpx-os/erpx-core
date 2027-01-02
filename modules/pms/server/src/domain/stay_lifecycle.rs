@@ -595,8 +595,8 @@ fn stay_bits(record: &PmsRecord) -> Result<StayBits, BusinessError> {
     if !matches!(
         state.as_str(),
         "reserved" | "in_house" | "checked_out" | "cancelled" | "no_show"
-    ) || arrival.len() != 10
-        || departure.len() != 10
+    ) || arrival.chars().count() != 10
+        || departure.chars().count() != 10
         || parse_date(&arrival).is_none()
         || parse_date(&departure).is_none()
     {
@@ -615,8 +615,8 @@ fn stay_bits(record: &PmsRecord) -> Result<StayBits, BusinessError> {
                     to: text(value, "to")?,
                 };
                 if segment.room_id.is_empty()
-                    || segment.from.len() != 10
-                    || segment.to.len() != 10
+                    || segment.from.chars().count() != 10
+                    || segment.to.chars().count() != 10
                     || parse_date(&segment.from).is_none()
                     || parse_date(&segment.to).is_none()
                     || segment.from > segment.to
@@ -656,7 +656,7 @@ fn stay_prices(record: &PmsRecord) -> Result<Vec<Price>, BusinessError> {
                     tax: integer(value, "tax")?,
                     total: integer(value, "total")?,
                 };
-                if price.date.len() != 10
+                if price.date.chars().count() != 10
                     || parse_date(&price.date).is_none()
                     || !valid_money(price.net)
                     || !valid_money(price.service)
@@ -868,17 +868,30 @@ fn created_entry_id(key: &CommandKey, property_id: &str, scope: &str) -> String 
     format!("pms-entry-{}", hex::encode(&digest[..16]))
 }
 
-fn entry_record(
+struct EntryRecord<'a> {
     id: String,
-    account_id: &str,
-    business_date: &str,
-    description: &str,
+    account_id: &'a str,
+    business_date: &'a str,
+    description: &'a str,
     totals: (i64, i64, i64, i64),
-    stay_id: &str,
-    source_key: &str,
-    user_id: &str,
+    stay_id: &'a str,
+    source_key: &'a str,
+    user_id: &'a str,
     now: i64,
-) -> PmsRecord {
+}
+
+fn entry_record(entry: EntryRecord<'_>) -> PmsRecord {
+    let EntryRecord {
+        id,
+        account_id,
+        business_date,
+        description,
+        totals,
+        stay_id,
+        source_key,
+        user_id,
+        now,
+    } = entry;
     PmsRecord {
         id,
         kind: "entry".to_owned(),
@@ -957,34 +970,48 @@ fn apply_charge(
     );
     account.due = due_after;
     account_record.data["due"] = Value::from(due_after);
-    new_entries.push(entry_record(
-        entry_id,
-        &account_record.id.clone(),
-        &property.business_date,
-        &description,
+    new_entries.push(entry_record(EntryRecord {
+        id: entry_id,
+        account_id: &account_record.id.clone(),
+        business_date: &property.business_date,
+        description: &description,
         totals,
         stay_id,
         source_key,
         user_id,
         now,
-    ));
+    }));
     Ok(())
 }
 
 /// Retained `postNights(stay, until)`: charge every stored night price
 /// before `until` whose `night:{stay}:{date}` source entry is absent.
-fn post_nights(
-    key: &CommandKey,
-    property: &PmsPropertyRow,
-    facts: &PmsStayLifecycleFacts,
-    stay_record: &PmsRecord,
-    account_record: &mut PmsRecord,
-    account: &mut AccountBits,
-    until: &str,
-    user_id: &str,
+struct PostNights<'a> {
+    key: &'a CommandKey,
+    property: &'a PmsPropertyRow,
+    facts: &'a PmsStayLifecycleFacts,
+    stay_record: &'a PmsRecord,
+    account_record: &'a mut PmsRecord,
+    account: &'a mut AccountBits,
+    until: &'a str,
+    user_id: &'a str,
     now: i64,
-    new_entries: &mut Vec<PmsRecord>,
-) -> Result<(), BusinessError> {
+    new_entries: &'a mut Vec<PmsRecord>,
+}
+
+fn post_nights(nights: PostNights<'_>) -> Result<(), BusinessError> {
+    let PostNights {
+        key,
+        property,
+        facts,
+        stay_record,
+        account_record,
+        account,
+        until,
+        user_id,
+        now,
+        new_entries,
+    } = nights;
     for price in stay_prices(stay_record)? {
         if price.date.as_str() >= until {
             continue;
@@ -1106,7 +1133,7 @@ pub fn plan_stay_lifecycle(
             .branch_id
             .as_ref()
             .is_some_and(|branch| branch != &property.branch_id)
-        || property.business_date.len() != 10
+        || property.business_date.chars().count() != 10
         || parse_date(&property.business_date).is_none()
         || property.version < 1
     {
@@ -1179,9 +1206,9 @@ fn target_stay<'a>(
     Ok((stay, stay_bits(stay)?))
 }
 
-fn parent_reservation<'a>(
-    facts: &'a PmsStayLifecycleFacts,
-) -> Result<&'a PmsRecord, BusinessError> {
+fn parent_reservation(
+    facts: &PmsStayLifecycleFacts,
+) -> Result<&PmsRecord, BusinessError> {
     let reservation = facts.reservation.as_ref().ok_or_else(record_not_found)?;
     if reservation.kind != "reservation" {
         return Err(record_invalid());
@@ -1403,7 +1430,7 @@ fn check_room(
         let state = text(&block.data, "state")?;
         let block_room = opt_text(&block.data, "roomId");
         let block_from = text(&block.data, "from")?;
-        if block_from.len() != 10 || parse_date(&block_from).is_none() {
+        if block_from.chars().count() != 10 || parse_date(&block_from).is_none() {
             return Err(record_invalid());
         }
         if kind == "maintenance"
@@ -1521,18 +1548,18 @@ fn plan_preview(
     }
     let until = checkout_until(&property.business_date, &bits.arrival)?;
     let mut plan = base_plan(property, stay_record.id.clone());
-    post_nights(
+    post_nights(PostNights {
         key,
         property,
         facts,
         stay_record,
-        &mut account_record,
-        &mut account,
-        &until,
-        &actor.board.user_id,
+        account_record: &mut account_record,
+        account: &mut account,
+        until: &until,
+        user_id: &actor.board.user_id,
         now,
-        &mut plan.new_entries,
-    )?;
+        new_entries: &mut plan.new_entries,
+    })?;
     if !plan.new_entries.is_empty() {
         touch(&mut account_record, now);
         plan.account = Some(account_record);
@@ -1558,18 +1585,18 @@ fn plan_check_out(
     }
     let until = checkout_until(&property.business_date, &bits.arrival)?;
     let mut plan = base_plan(property, stay_record.id.clone());
-    post_nights(
+    post_nights(PostNights {
         key,
         property,
         facts,
         stay_record,
-        &mut account_record,
-        &mut account,
-        &until,
-        &actor.board.user_id,
+        account_record: &mut account_record,
+        account: &mut account,
+        until: &until,
+        user_id: &actor.board.user_id,
         now,
-        &mut plan.new_entries,
-    )?;
+        new_entries: &mut plan.new_entries,
+    })?;
     if input.late_fee > 0 {
         let config = property_config(property)?;
         let totals = price_amounts(

@@ -101,14 +101,14 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -212,7 +212,7 @@ fn percent_decode(value: &str, guest: bool) -> Result<String, BusinessError> {
 /// never ignored.
 pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError> {
     let raw = request.uri().query().unwrap_or("");
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(workspace_malformed());
     }
     let mut pairs: Vec<(String, String)> = Vec::new();
@@ -226,11 +226,11 @@ pub fn crm_route_query(request: &Request) -> Result<CrmRouteQuery, BusinessError
         }
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         let name = percent_decode(name, guest)?;
-        let value = percent_decode(&value, guest)?;
+        let value = percent_decode(value, guest)?;
         pairs.push((name, value));
     }
     if guest {
-        if raw.len() > GUEST_QUERY_LIMIT {
+        if raw.chars().count() > GUEST_QUERY_LIMIT {
             return Err(guest_malformed());
         }
         let mut contact_id: Option<String> = None;

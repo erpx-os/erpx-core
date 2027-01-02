@@ -16,7 +16,7 @@ import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-work
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {checkPurchasedCapability, readPurchasedAccess, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {workforceSourceReadLocks} from '@erpx/people-payroll-server/adapters/workforce-purchases';

@@ -261,7 +261,11 @@ describe('native PMS posting-journal read retirement', () => {
     expect(adapter).not.toContain(nativeLockSql.PROPERTY_COMMAND);
     const rust = await readFile(new URL('../../../modules/pms/server/src/adapters/native_read_sql.rs', import.meta.url), 'utf8');
     expectRustLock(rust, 'PROPERTY_COMMAND', 'pms_lock_property_command', nativeLockSql.PROPERTY_COMMAND, 3);
-    expect(adapter).toContain('nativePmsOwnerWrite');
+    expect(adapter).toContain('const write = ownerWrite(companyId,');
+    expect(adapter).toContain(': undefined, db);');
+    const writer = await readFile(new URL('../../../modules/pms/server/src/adapters/pms-owner-write-rows.ts', import.meta.url), 'utf8');
+    expect(writer).toContain('nativePmsOwnerWrite(companyId, kind, values,');
+    expect(writer).toContain('executeNativeRun(db, result.statement)');
   });
 
   it('plans the posting reads in Rust and runs them on the caller unit', async () => {
@@ -1914,9 +1918,7 @@ const pmsChoicesSql = `WITH matched AS (
   SELECT id FROM pms_records WHERE property_id=? AND kind=? 
   AND (?='' OR position(lower(?) in lower(concat_ws(' ',data_json::jsonb->>'name',data_json::jsonb->>'email',id)))>0)
   ORDER BY data_json::jsonb->>'name',id LIMIT 50
- ) SELECT id,kind,version,updated_at,
- CASE WHEN kind='guest' THEN jsonb_build_object('name',data_json::jsonb->>'name','email',COALESCE(data_json::jsonb->>'email',''),'phone','')
- ELSE jsonb_build_object('name',data_json::jsonb->>'name','kind','group','state','active') END::text data_json
+ ) SELECT id,kind,version,updated_at,data_json
  FROM pms_records WHERE property_id=? AND kind=? 
  AND (id IN (SELECT id FROM matched) OR id=?) ORDER BY data_json::jsonb->>'name',id`;
 const pmsChoicesBlockSql = pmsChoicesSql.replaceAll('AND kind=? ', "AND kind=? AND data_json::jsonb->>'kind'='group' AND data_json::jsonb->>'state'='active' AND COALESCE(data_json::jsonb->>'bookingChangeId','')=''");

@@ -27,9 +27,10 @@ pub const MAX_ENROLL_TOKEN_UNITS: usize = 8000;
 pub const MAX_ENROLL_NAME_UNITS: usize = 100;
 pub const MIN_ENROLL_PASSWORD_UNITS: usize = 12;
 pub const MAX_ENROLL_PASSWORD_UNITS: usize = 200;
-pub const MAX_RETURN_PATH_CHARS: usize = 2000;
-pub const MAX_RETURN_HOLDING_CHARS: usize = 100;
-pub const MAX_RETURN_SHARE_CHARS: usize = 200;
+pub use crate::domain::legal_enrollment_continuation::{
+    MAX_RETURN_HOLDING_CHARS, MAX_RETURN_PATH_CHARS, MAX_RETURN_SHARE_CHARS,
+    legal_enrollment_return_path, portal_continue_target,
+};
 /// `appLegalEnrollmentAttempt` window: one hour, attempts above 3 refuse.
 pub const ENROLL_ATTEMPT_WINDOW_MS: i64 = 3_600_000;
 pub const ENROLL_MAX_ATTEMPTS: i64 = 3;
@@ -231,90 +232,6 @@ fn form_encode(value: &str) -> String {
 /// Lenient `decodeURIComponent`/`URLSearchParams` decoding: returns `None`
 /// only when a `%` escape is malformed or decodes to invalid UTF-8, which
 /// is exactly when JS `decodeURIComponent` throws.
-fn decode_component(value: &str, form: bool) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                if index + 2 >= bytes.len() {
-                    return None;
-                }
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
-                decoded.push(u8::from_str_radix(hex, 16).ok()?);
-                index += 3;
-            }
-            b'+' if form => {
-                decoded.push(b' ');
-                index += 1;
-            }
-            byte => {
-                decoded.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn return_token_ok(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// `legalEnrollmentReturnPath` (`domain/public-surface-entry.ts`, imported
-/// by the retired enroll route): accepts only the closed
-/// `/legal-portal/continue?holding=..&share=..` return, normalized to
-/// holding-then-share order; every other shape is `None`, never repaired.
-pub fn legal_enrollment_return_path(value: &str) -> Option<String> {
-    if value.is_empty()
-        || value.encode_utf16().count() > MAX_RETURN_PATH_CHARS
-        || !value.starts_with("/legal-portal/continue?")
-        || value
-            .chars()
-            .any(|c| c == '\\' || c.is_whitespace() || (c as u32) < 0x20 || (c as u32) == 0x7f)
-    {
-        return None;
-    }
-    decode_component(value, false)?;
-    let (before_hash, fragment) = match value.split_once('#') {
-        Some((before, frag)) => (before, frag),
-        None => (value, ""),
-    };
-    if !fragment.is_empty() {
-        return None;
-    }
-    let query = before_hash.strip_prefix("/legal-portal/continue?")?;
-    let mut holding: Option<String> = None;
-    let mut share: Option<String> = None;
-    for pair in query.split('&') {
-        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = decode_component(raw_key, true)?;
-        let decoded = decode_component(raw_value, true)?;
-        match (key.as_str(), &mut holding, &mut share) {
-            ("holding", slot, _) if slot.is_none() => *slot = Some(decoded),
-            ("share", _, slot) if slot.is_none() => *slot = Some(decoded),
-            _ => return None,
-        }
-    }
-    let holding = holding?;
-    let share = share?;
-    if !return_token_ok(&holding, MAX_RETURN_HOLDING_CHARS)
-        || !return_token_ok(&share, MAX_RETURN_SHARE_CHARS)
-    {
-        return None;
-    }
-    Some(format!(
-        "/legal-portal/continue?holding={}&share={}",
-        form_encode(&holding),
-        form_encode(&share)
-    ))
-}
-
 /// The enroll route's continuation: build the closed return path from the
 /// verified invite facts and keep it only when it passes
 /// [`legal_enrollment_return_path`] unchanged in meaning.
@@ -326,21 +243,9 @@ pub fn legal_enroll_continuation(slug: &str, share_id: &str) -> Option<String> {
     ))
 }
 
-/// The product-bridge continuation target (`legalEnrollmentContinuation`):
-/// ``/legal-portal/${encodeURIComponent(slug)}?share=${id}`` with the id
-/// form-encoded by `URLSearchParams`. The retired TS built exactly this
-/// string and the wave-4 bridge shape-pins the native reply to it.
-pub fn portal_continue_target(holding_slug: &str, source_id: &str) -> String {
-    format!(
-        "/legal-portal/{}?share={}",
-        encode_uri_component(holding_slug),
-        form_encode(source_id)
-    )
-}
-
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_SLUG
+        && value.chars().count() <= MAX_SLUG
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -368,7 +273,7 @@ pub fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -483,7 +388,7 @@ pub(crate) const BUILT_ROLLOUT_ACTIVE_TEMPLATE: &str = r#"(CASE WHEN f.module_id
       AND NOT iam_same_person(gate.reviewer_id,release.requested_by,release.company_id)))))) END)"#;
 
 fn roster_lower_hex(value: &str, len: usize) -> bool {
-    value.len() == len
+    value.chars().count() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -492,7 +397,7 @@ fn roster_lower_hex(value: &str, len: usize) -> bool {
 fn roster_canonical(value: &str, min: u64, max: u64) -> Option<u64> {
     if value.is_empty()
         || !value.bytes().all(|b| b.is_ascii_digit())
-        || (value.len() > 1 && value.starts_with('0'))
+        || (value.chars().count() > 1 && value.starts_with('0'))
     {
         return None;
     }

@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
+const CONTEXT_DEPARTMENT: HeaderName = HeaderName::from_static("x-erpx-workspace-department");
 
 pub struct PriceListTarget {
     pub host: String,
@@ -32,6 +34,13 @@ fn invalid() -> BusinessError {
         "Use one bounded price-list workspace read.",
     )
 }
+fn scope_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "COMPANY_PRICING_SCOPE_REQUIRED",
+        "Use a Company sales assignment to manage price lists.",
+    )
+}
 fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "SALES_PRICE_LIST_WORKSPACE_CONFIG_INVALID",
@@ -40,7 +49,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -172,6 +181,13 @@ async fn current(
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| !value.is_empty())
             .ok_or_else(invalid)?;
+        let branch = unique_header(&headers, CONTEXT_BRANCH)?;
+        let department = unique_header(&headers, CONTEXT_DEPARTMENT)?;
+        if branch.is_some_and(|value| !value.is_empty())
+            || department.is_some_and(|value| !value.is_empty())
+        {
+            return Err(scope_forbidden());
+        }
         let query = PriceListQuery {
             company: company.to_owned(),
         };
@@ -261,6 +277,12 @@ mod tests {
         )
     }
 
+    fn request_scoped(host: &str, slug: &str, company: &str, scoped: &str) -> String {
+        format!(
+            "GET /api/v1/holdings/{slug}/sales/price-list-workspace HTTP/1.1\r\nHost: {host}\r\nx-erpx-context-company: {company}\r\n{scoped}\r\nConnection: close\r\n\r\n"
+        )
+    }
+
     #[test]
     fn configuration_requires_exact_distinct_holdings() {
         let reader: Arc<dyn PriceListRead> = Arc::new(Probe {
@@ -325,6 +347,31 @@ mod tests {
             unavailable.1["error"]["code"],
             "SALES_PRICE_LIST_WORKSPACE_UNAVAILABLE"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn scoped_context_is_forbidden_before_read() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let reader: Arc<dyn PriceListRead> = Arc::new(Probe {
+            seen: seen.clone(),
+            failing: false,
+        });
+        let router = router_with_reader(reader, vec![target("acme.test", "acme")]).unwrap();
+        let (port, server) = serve(router).await;
+        let addr = format!("127.0.0.1:{port}").parse().unwrap();
+        for scoped in [
+            "x-erpx-workspace-branch: bkk",
+            "x-erpx-workspace-department: sales",
+        ] {
+            let denied = http(addr, request_scoped("acme.test", "acme", "acme-co", scoped)).await;
+            assert_eq!(denied.0, 403);
+            assert_eq!(denied.1["error"]["code"], "COMPANY_PRICING_SCOPE_REQUIRED");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        let allowed = http(addr, request("acme.test", "acme", "acme-co")).await;
+        assert_eq!(allowed.0, 200);
+        assert_eq!(*seen.lock().unwrap(), vec!["acme-co".to_owned()]);
         server.abort();
     }
 }

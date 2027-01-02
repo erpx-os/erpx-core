@@ -12,10 +12,6 @@ pub const SALES_GOODS_OPERATION: &str = "commerce.sales-goods-posting-setup.init
 /// TS-issued receipt replays as source-changed (D3, commerce OC39 precedent;
 /// Rust-issued receipts round-trip internally).
 pub const MANUFACTURING_OPERATION: &str = "commerce.manufacturing-posting-setup.initialize";
-/// Deleted-TS POS operation (`commerce.pos-posting-setup.initialize`),
-/// named by the read assembler's census; the write pin lands with it.
-pub const POS_POSTING_OPERATION: &str = "commerce.pos-posting-setup.initialize";
-
 /// The 11 mapping fields, in TS `columns` order.
 pub const MAPPING_FIELDS: [&str; 11] = [
     "chartId",
@@ -71,7 +67,7 @@ pub fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 
 /// TS zod string length counts UTF-16 code units, not UTF-8 bytes.
 fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 fn account(raw: &Value, field: &str, err: BusinessError) -> Result<String, BusinessError> {
@@ -100,7 +96,7 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
         .get("contextKey")
         .and_then(Value::as_str)
         .filter(|s| {
-            s.len() == 64
+            s.chars().count() == 64
                 && s.bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
@@ -109,7 +105,7 @@ fn parse_base(raw: &Value, err: BusinessError) -> Result<PostingSetupInput, Busi
     let currency = raw
         .get("currency")
         .and_then(Value::as_str)
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
+        .filter(|s| s.chars().count() == 3 && s.bytes().all(|b| b.is_ascii_uppercase()))
         .ok_or_else(|| err.clone())?;
     let _ = currency;
     let reason = raw

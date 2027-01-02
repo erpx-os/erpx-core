@@ -3,6 +3,9 @@
 //! Composition assembles the actor, scope, purchase and Hotel-history facts
 //! plus the serializable unit behind `GuestHistoryHttpBackend`; the router and
 //! PostgreSQL adapter remain owner-owned and have no TypeScript fallback.
+pub use crate::adapters::guest_history_backend::{
+    FailClosedGuestHistorySessionPort, GuestHistoryBackend, GuestHistorySessionPort,
+};
 pub use crate::adapters::guest_history_http::{
     GuestHistoryHttpBackend, GuestHistoryHttpFuture, GuestHistoryHttpResponse,
     GuestHistoryHttpTarget, GuestHistoryReadRequest, guest_history_http_router,

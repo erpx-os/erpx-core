@@ -6,8 +6,9 @@
 //! maps the stored rows into the exact retained `ProjectMemberRow[]` payload.
 
 use crate::domain::project_members::{
-    ProjectMemberRow, ProjectMemberScope, project_member_rows,
+    ProjectMemberRoster, ProjectMemberScope, ProjectMembers, project_member_rows,
 };
+use crate::domain::project_read::viewer_proof;
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
 use std::pin::Pin;
@@ -16,18 +17,28 @@ pub type ProjectMemberFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait ProjectMemberRepository: Send + Sync {
-    /// Ordered user ids for one current Company project.
-    fn user_ids<'a>(&'a self, scope: &'a ProjectMemberScope) -> ProjectMemberFuture<'a, Vec<String>>;
+    fn roster<'a>(
+        &'a self,
+        scope: &'a ProjectMemberScope,
+    ) -> ProjectMemberFuture<'a, ProjectMemberRoster>;
 }
 
 /// Read-only query: no command key, receipt, audit or outbox write. The
-/// complete result is the retained `{user_id}[]` member roster.
 pub async fn read_project_members<R: ProjectMemberRepository>(
     scope: &ProjectMemberScope,
     repository: &R,
-) -> Result<Vec<ProjectMemberRow>, BusinessError> {
-    let user_ids = repository.user_ids(scope).await?;
-    project_member_rows(user_ids)
+) -> Result<ProjectMembers, BusinessError> {
+    let roster = repository.roster(scope).await?;
+    let members = project_member_rows(roster.user_ids)?;
+    let (is_owner, can_write) = match (&scope.viewer_user_id, &roster.owner_user_id) {
+        (Some(viewer), Some(owner)) => viewer_proof(owner, viewer, scope.can_write_records),
+        _ => (false, false),
+    };
+    Ok(ProjectMembers {
+        members,
+        is_owner,
+        can_write,
+    })
 }
 
 #[cfg(test)]
@@ -36,33 +47,88 @@ mod tests {
 
     struct Repo(Vec<String>);
     impl ProjectMemberRepository for Repo {
-        fn user_ids<'a>(
+        fn roster<'a>(
             &'a self,
             _: &'a ProjectMemberScope,
-        ) -> ProjectMemberFuture<'a, Vec<String>> {
-            Box::pin(async move { Ok(self.0.clone()) })
+        ) -> ProjectMemberFuture<'a, ProjectMemberRoster> {
+            let roster = ProjectMemberRoster {
+                user_ids: self.0.clone(),
+                owner_user_id: Some("owner".into()),
+            };
+            Box::pin(async move { Ok(roster) })
         }
     }
 
     #[tokio::test]
     async fn returns_complete_ordered_roster() {
         let scope = ProjectMemberScope::new("company", "project").unwrap();
-        let rows = read_project_members(&scope, &Repo(vec!["owner".into(), "member".into()]))
+        let reply = read_project_members(&scope, &Repo(vec!["owner".into(), "member".into()]))
             .await
             .unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].user_id, "owner");
-        assert_eq!(rows[1].user_id, "member");
+        assert_eq!(reply.members.len(), 2);
+        assert_eq!(reply.members[0].user_id, "owner");
+        assert_eq!(reply.members[1].user_id, "member");
+        assert!(!reply.is_owner);
+        assert!(!reply.can_write);
+    }
+
+    #[tokio::test]
+    async fn viewer_proof_follows_owner_member_and_write_fact() {
+        let repo = Repo(vec!["owner".into(), "member".into()]);
+        let owner_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", true);
+        let reply = read_project_members(&owner_scope, &repo).await.unwrap();
+        assert!(reply.is_owner);
+        assert!(reply.can_write);
+        let member_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("member", true);
+        let reply = read_project_members(&member_scope, &repo).await.unwrap();
+        assert!(!reply.is_owner);
+        assert!(!reply.can_write);
+        let read_only_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", false);
+        let reply = read_project_members(&read_only_scope, &repo).await.unwrap();
+        assert!(reply.is_owner);
+        assert!(!reply.can_write);
+    }
+
+    #[tokio::test]
+    async fn empty_roster_keeps_owner_proof() {
+        let repo = Repo(vec![]);
+        let owner_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", true);
+        let reply = read_project_members(&owner_scope, &repo).await.unwrap();
+        assert!(reply.members.is_empty());
+        assert!(reply.is_owner);
+        assert!(reply.can_write);
+        let read_only_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("owner", false);
+        let reply = read_project_members(&read_only_scope, &repo).await.unwrap();
+        assert!(reply.members.is_empty());
+        assert!(reply.is_owner);
+        assert!(!reply.can_write);
+        let member_scope = ProjectMemberScope::new("company", "project")
+            .unwrap()
+            .with_viewer("member", true);
+        let reply = read_project_members(&member_scope, &repo).await.unwrap();
+        assert!(reply.members.is_empty());
+        assert!(!reply.is_owner);
+        assert!(!reply.can_write);
     }
 
     #[tokio::test]
     async fn repository_failure_propagates() {
         struct Broken;
         impl ProjectMemberRepository for Broken {
-            fn user_ids<'a>(
+            fn roster<'a>(
                 &'a self,
                 _: &'a ProjectMemberScope,
-            ) -> ProjectMemberFuture<'a, Vec<String>> {
+            ) -> ProjectMemberFuture<'a, ProjectMemberRoster> {
                 Box::pin(async { Err(BusinessError::invalid("BROKEN", "broken")) })
             }
         }

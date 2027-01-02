@@ -10,91 +10,26 @@ use super::domain::{
     HandoffScope, LaneTarget, company_scope, handoff_scope, invalid, scope, valid_slug,
 };
 use super::postgres::PgProjectActualsRead;
+use crate::adapters::project_read_plan_http::{
+    CONTEXT_COMPANY, CONTEXT_USER, bounded, configuration_invalid, error_response, missing,
+    unique_header, valid_id,
+};
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::get, routing::post, serde_json,
+    HeaderMap, HeaderName, Path, Request, Response, Router, State, header, routing::get,
+    serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_commercial_server::public::purchases::{CommercialCatalogue, PackageEnforcementMode};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[path = "../native_read_plan.rs"]
-mod native_read_plan;
-
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const CONTEXT_PROJECT: HeaderName = HeaderName::from_static("x-erpx-context-project");
 const CONTEXT_HANDOFF: HeaderName = HeaderName::from_static("x-erpx-context-handoff");
 
 struct LaneState {
     targets: BTreeMap<(String, String), Arc<dyn ProjectActualsRead>>,
-}
-
-fn missing() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
-}
-
-fn configuration_invalid() -> BusinessError {
-    BusinessError::invalid(
-        "PROJECT_ACTUALS_LANE27_CONFIG_INVALID",
-        "Use exact distinct registered Holding targets.",
-    )
-}
-
-fn valid_id(value: &str) -> bool {
-    RecordId::new(value).is_ok()
-        && !value.is_empty()
-        && value.len() <= 200
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
-}
-
-fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
-    let mut values = headers.get_all(name).iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(invalid());
-    }
-    first
-        .map(|value| value.to_str().map_err(|_| invalid()))
-        .transpose()
-}
-
-fn status(kind: FailureKind) -> StatusCode {
-    match kind {
-        FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
-        FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
-        FailureKind::Forbidden => StatusCode::FORBIDDEN,
-        FailureKind::NotFound => StatusCode::NOT_FOUND,
-        FailureKind::Conflict => StatusCode::CONFLICT,
-        FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-    }
-}
-
-fn error_response(error: BusinessError) -> Response {
-    (
-        status(error.kind),
-        Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
-    )
-        .into_response()
-}
-
-fn bounded(body: serde_json::Value) -> Response {
-    let mut response = (StatusCode::OK, Json(body)).into_response();
-    for (name, value) in [
-        (header::CACHE_CONTROL, "private, no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-    ] {
-        response
-            .headers_mut()
-            .insert(name, HeaderValue::from_static(value));
-    }
-    response
 }
 
 /// The reader-injection path: every target carries its own reader, so distinct
@@ -150,107 +85,7 @@ fn router_from_state(state: LaneState) -> Router {
             "/api/v1/holdings/{holding_slug}/projects/visible-projects",
             get(visible_projects),
         )
-        .route(
-            "/api/v1/holdings/{holding_slug}/projects/command-plan",
-            post(plan_read),
-        )
         .with_state(Arc::new(state))
-}
-
-const PLAN_BODY_LIMIT: usize = 64 * 1024;
-
-fn plan_target(state: &LaneState, headers: &HeaderMap, slug: &str) -> Result<(), BusinessError> {
-    let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty())
-        .ok_or_else(missing)?;
-    if !state
-        .targets
-        .contains_key(&(host.to_owned(), slug.to_owned()))
-    {
-        return Err(missing());
-    }
-    Ok(())
-}
-
-/// Resolve an allow-listed owner statement. Reads, guard conditions, fixed
-/// caller-unit locks and allow-listed owner writes share the plan route;
-/// fragments and unknown kinds are never resolvable. Discrimination is
-/// exclusive: a write kind resolves only from the writes registry, and the
-/// read/lock/guard resolutions are unchanged.
-fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
-    if let Some(read) = crate::adapters::native_read_sql::read_statement(kind) {
-        return Some((read.sql, read.bind_count));
-    }
-    if let Some(lock) = crate::adapters::native_lock_sql::lock_statement(kind) {
-        return Some((lock.sql, lock.bind_count));
-    }
-    if let Some(write) = crate::adapters::native_read_sql::write_statement(kind) {
-        return Some((write.sql, write.bind_count));
-    }
-    crate::adapters::native_guard_sql::guard_statement(kind)
-        .map(|guard| (guard.condition, guard.bind_count))
-}
-
-/// Browser-facing caller-unit plan. The kind selects the exact owner SQL; the
-/// caller prepares and executes it on its own already-open unit. No SQL is
-/// accepted from the wire, no write ledger is touched and nothing is executed
-/// here.
-async fn plan_read(
-    State(state): State<Arc<LaneState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let result = async {
-        plan_target(&state, &headers, &slug)?;
-        if request.uri().query().is_some() {
-            return Err(invalid());
-        }
-        if !unique_header(&headers, header::CONTENT_TYPE)?.is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"))
-        }) {
-            return Err(invalid());
-        }
-        let bytes = to_bytes(request.into_body(), PLAN_BODY_LIMIT)
-            .await
-            .map_err(|_| invalid())?;
-        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        let object = value.as_object().ok_or_else(invalid)?;
-        let kind = object
-            .get("kind")
-            .and_then(|value| value.as_str())
-            .filter(|kind| !kind.is_empty() && kind.len() <= 120)
-            .ok_or_else(invalid)?;
-        let values = object
-            .get("values")
-            .and_then(|value| value.as_array())
-            .cloned()
-            .ok_or_else(invalid)?;
-        if values.len() > 64 {
-            return Err(invalid());
-        }
-        if native_read_plan::eng_template(kind).is_some() {
-            let planned = native_read_plan::plan_eng_read(kind, &values).map_err(|_| invalid())?;
-            return Ok(serde_json::json!({
-                "statements": [{ "sql": planned.sql, "values": planned.values }]
-            }));
-        }
-        let (sql, bind_count) = planned_statement(kind).ok_or_else(invalid)?;
-        if values.len() != bind_count {
-            return Err(invalid());
-        }
-        Ok(serde_json::json!({
-            "statements": [{ "sql": sql, "values": values }]
-        }))
-    }
-    .await;
-    match result {
-        Ok(data) => bounded(serde_json::json!({ "data": data })),
-        Err(error) => error_response(error),
-    }
 }
 
 fn now() -> TimestampMillis {
@@ -550,8 +385,9 @@ mod tests {
         ActualsScope, CostAllocationRow, HandoffProject, HandoffRow, HandoffScope, HandoffWorkRow,
         ProjectRow, WorkLogRow,
     };
-    use erpx_platform_runtime_server::public::http_support::Body;
-    use erpx_platform_shared_server::public::HoldingId;
+    use crate::adapters::project_read_plan_http::status;
+    use erpx_platform_runtime_server::public::http_support::{Body, StatusCode};
+    use erpx_platform_shared_server::public::{FailureKind, HoldingId};
 
     struct Empty;
     impl ProjectActualsRead for Empty {
@@ -601,34 +437,6 @@ mod tests {
         ) -> ActualsFuture<'a, bool> {
             Box::pin(async { Ok(true) })
         }
-    }
-
-    #[test]
-    fn plan_route_resolves_only_registered_reads_guards_locks_and_writes() {
-        let (sql, binds) =
-            planned_statement(crate::adapters::native_read_sql::RD_TASK_ALERT_IMAGE).unwrap();
-        assert!(sql.starts_with("SELECT "));
-        assert_eq!(binds, 2);
-        let (condition, binds) =
-            planned_statement(crate::adapters::native_guard_sql::GUARD_ATTACHMENT_PROJECT_VERSION)
-                .unwrap();
-        assert!(condition.starts_with("EXISTS(SELECT 1"));
-        assert_eq!(binds, 3);
-        let (lock, binds) =
-            planned_statement(crate::adapters::native_lock_sql::PROJECTS_LOCK_ALERT_SOURCE).unwrap();
-        assert!(lock.ends_with("FOR UPDATE OF t"));
-        assert_eq!(binds, 2);
-        let (write, binds) =
-            planned_statement(crate::adapters::native_read_sql::WRITE_ATTACHMENT_VERSION_STEP).unwrap();
-        assert_eq!(
-            write,
-            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=?"
-        );
-        assert_eq!(binds, 3);
-        assert!(planned_statement("projects_rd_unknown").is_none());
-        assert!(planned_statement("projects_guard_unknown").is_none());
-        assert!(planned_statement("projects_lock_unknown").is_none());
-        assert!(planned_statement("projects_write_unknown").is_none());
     }
 
     #[test]

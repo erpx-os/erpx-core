@@ -11,7 +11,7 @@ import {isTransactionalSqlDatabase} from '@erpx/platform-runtime-server/public/r
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {readPurchasedAccesses, companyPurchaseReadLocks, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {financePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {financePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import {financeSourceDocumentReadLeases} from '@erpx/finance-server/adapters/document-purchases';

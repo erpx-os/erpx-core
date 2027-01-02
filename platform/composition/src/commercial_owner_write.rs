@@ -31,11 +31,16 @@ fn business(error: Error) -> BusinessError {
 
 pub struct CommercialOwnerWriteBackend<C> {
     holding: DatabasePool,
+    control: DatabasePool,
     clock: Arc<C>,
 }
 impl<C: Clock + Send + Sync + 'static> CommercialOwnerWriteBackend<C> {
-    pub fn new(holding: DatabasePool, clock: Arc<C>) -> Self {
-        Self { holding, clock }
+    pub fn new(holding: DatabasePool, control: DatabasePool, clock: Arc<C>) -> Self {
+        Self {
+            holding,
+            control,
+            clock,
+        }
     }
     fn caller(headers: &HeaderMap) -> Result<String, BusinessError> {
         let mut values = headers.get_all(CONTEXT_USER).iter();
@@ -70,7 +75,12 @@ impl<C: Clock + Send + Sync + 'static> OwnerWriteBackend for CommercialOwnerWrit
             let body = request.body.clone();
             let key = request.key.cloned();
             let holding = self.holding.clone();
+            let control = self.control.clone();
             let clock = self.clock.clone();
+            let usage_on_control = body
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .is_some_and(|kind| kind.starts_with("usage."));
             let scope = body
                 .get("companyId")
                 .and_then(|v| v.as_str())
@@ -78,29 +88,84 @@ impl<C: Clock + Send + Sync + 'static> OwnerWriteBackend for CommercialOwnerWrit
                 .filter(|v| !v.is_empty() && v.len() <= 200)
                 .ok_or_else(unavailable)?
                 .to_owned();
-            let data = PgUnitOfWork::new(holding)
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let actor = actor.clone();
-                    let body = body.clone();
-                    let key = key.clone();
-                    let scope = scope.clone();
-                    let clock = clock.clone();
-                    Box::pin(async move {
-                        let mut repository = PgOwnerWrite::new(&mut *connection, &scope);
-                        let receipt = execute_owner_write(
-                            &actor,
-                            &body,
-                            key.as_ref(),
-                            &mut repository,
-                            clock.now(),
-                        )
-                        .await?;
-                        drop(repository);
-                        Ok(receipt)
-                    })
-                })
-                .await
-                .map_err(business)?;
+            let data = if usage_on_control {
+                PgUnitOfWork::new(control)
+                    .run::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |control_connection| {
+                            let actor = actor.clone();
+                            let body = body.clone();
+                            let key = key.clone();
+                            let scope = scope.clone();
+                            let clock = clock.clone();
+                            let holding = holding.clone();
+                            Box::pin(async move {
+                                PgUnitOfWork::new(holding)
+                                    .run_with_control(
+                                        TransactionOptions::default(),
+                                        &mut *control_connection,
+                                        true,
+                                        move |connection, apply_connection| {
+                                            let actor = actor.clone();
+                                            let body = body.clone();
+                                            let key = key.clone();
+                                            let scope = scope.clone();
+                                            let clock = clock.clone();
+                                            Box::pin(async move {
+                                                let mut repository =
+                                                    PgOwnerWrite::with_apply_connection(
+                                                        connection,
+                                                        apply_connection,
+                                                        &scope,
+                                                    );
+                                                let receipt = execute_owner_write(
+                                                    &actor,
+                                                    &body,
+                                                    key.as_ref(),
+                                                    &mut repository,
+                                                    clock.now(),
+                                                )
+                                                .await?;
+                                                drop(repository);
+                                                Ok(receipt)
+                                            })
+                                        },
+                                    )
+                                    .await
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(business)?
+            } else {
+                PgUnitOfWork::new(holding)
+                    .run::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let actor = actor.clone();
+                            let body = body.clone();
+                            let key = key.clone();
+                            let scope = scope.clone();
+                            let clock = clock.clone();
+                            Box::pin(async move {
+                                let mut repository =
+                                    PgOwnerWrite::new(&mut *connection, &scope);
+                                let receipt = execute_owner_write(
+                                    &actor,
+                                    &body,
+                                    key.as_ref(),
+                                    &mut repository,
+                                    clock.now(),
+                                )
+                                .await?;
+                                drop(repository);
+                                Ok(receipt)
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(business)?
+            };
             Ok(OwnerWriteResponse { data })
         })
     }

@@ -174,7 +174,7 @@ pub(crate) fn presented(
                     // Legacy Better Auth stored a shorter multi-account
                     // handle. Ignore an entry that cannot be a current saved
                     // proof instead of rejecting the whole session read.
-                    if handle.len() == 36
+                    if handle.chars().count() == 36
                         && handle.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
                         && proof.saved.len() < 5
                         && let Ok(secret) = OpaqueSecret::new(value.into())

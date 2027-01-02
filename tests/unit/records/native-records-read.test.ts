@@ -18,6 +18,11 @@ vi.mock('../../../modules/records/server/src/public/native-record-context', asyn
     directHttp: async (_method: string, _url: URL, _headers: Headers, body: string | undefined) => {
       const parsed = JSON.parse(body ?? '{}') as { kind: string; values: unknown[] };
       native.calls.push(parsed);
+      if (native.sql === '__422__')
+        return Response.json(
+          { error: { code: 'RECORDS_REGISTRY_REQUEST_INVALID', message: 'Request invalid.' } },
+          { status: 422 },
+        );
       return Response.json({
         data: { statements: [{ sql: native.sql, values: parsed.values }] },
       });
@@ -39,9 +44,11 @@ vi.mock('@erpx/workflow-server/public/command-assertions', () => ({
 }));
 
 import {
+  nativeRecordsActorContext,
   nativeRecordsFragmentReadAll,
   nativeRecordsGuard,
   nativeRecordsManufacturingSourceFragment,
+  nativeRecordsReadFirst,
 } from '../../../modules/records/server/src/adapters/native-records-read';
 import { nativeEmployeeRequestReadRepository } from '../../../modules/records/server/src/adapters/employee-requests-read';
 import { workflowDocument, workflowDocumentPage } from '../../../modules/records/server/src/adapters/workflow-document-sources';
@@ -254,6 +261,66 @@ describe('Records native owner read expansion', () => {
       expect(sql, name).toBeDefined();
       expect(sha(sql!), name).toBe(oracle);
     }
+  });
+
+  it('threads the work actor into the assignment-grant plan request', async () => {
+    const { db } = fakeDb();
+    const ctx = nativeRecordsActorContext({
+      ...actor,
+      modules: ['collaboration', 'records'],
+      authority: { sessionId: 'session-1', revision: 7, assignmentVersion: 3 },
+      iam: {
+        permissions: ['records.read'],
+        grantablePermissions: ['records.read'],
+        principalId: 'user',
+        personId: null,
+        identityVersion: 2,
+        roleRevision: 5,
+        hrAppointmentVersion: 9,
+        emergencyUntil: null,
+        freshUntil: null,
+        queuedAssignmentVersion: 3,
+      },
+    } as WorkContext);
+    expect(await nativeRecordsReadFirst('records_rd_source_policy_assignment_grant', ['assignment', 'company', 'user', 'holding_owner', 100, 100], 'company', db as never, undefined, ctx)).toEqual({ row: 1 });
+    expect(native.calls).toEqual([{
+      kind: 'records_rd_source_policy_assignment_grant',
+      values: ['assignment', 'company', 'user', 'holding_owner', 100, 100],
+      actorContext: {
+        userId: 'user',
+        assignmentId: 'assignment',
+        assignmentVersion: 3,
+        authorityRevision: 7,
+        role: 'holding_owner',
+        companyId: 'company',
+        branchId: null,
+        departmentId: null,
+        modules: ['collaboration', 'records'],
+        permissions: ['records.read'],
+        sessionId: 'session-1',
+        identityVersion: 2,
+        roleRevision: 5,
+        hrAppointmentVersion: 9,
+        emergencyUntil: null,
+      },
+    }]);
+  });
+
+  it('keeps absent authority and iam facts absent in the actor context', () => {
+    const ctx = nativeRecordsActorContext({ ...actor, modules: [] } as WorkContext);
+    expect(ctx.assignmentVersion).toBeNull();
+    expect(ctx.authorityRevision).toBeNull();
+    expect(ctx.permissions).toEqual([]);
+    expect(ctx).not.toHaveProperty('sessionId');
+    expect(ctx).not.toHaveProperty('emergencyUntil');
+  });
+
+  it('surfaces a structured 422 typed when an actor context was sent', async () => {
+    native.sql = '__422__';
+    const { db } = fakeDb();
+    const ctx = nativeRecordsActorContext({ ...actor, modules: ['records'] } as WorkContext);
+    await expect(nativeRecordsReadFirst('records_rd_source_policy_assignment_grant', ['assignment', 'company', 'user', 'holding_owner', 100, 100], 'company', db as never, undefined, ctx))
+      .rejects.toMatchObject({ status: 422, code: 'RECORDS_REGISTRY_REQUEST_INVALID' });
   });
 
   it('plans employee-request rows, events and children with unchanged binds', async () => {

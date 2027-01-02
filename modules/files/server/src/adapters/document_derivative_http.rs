@@ -77,7 +77,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -94,7 +94,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_attachment_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .bytes()
             .any(|byte| byte.is_ascii_control() || matches!(byte, b'/' | b'\\' | b'?' | b'#'))
@@ -280,15 +280,14 @@ async fn save(
                 "The original document is unavailable or changed.",
             ));
         }
-        if let Some(origin) = unique_header(&headers, header::ORIGIN)? {
-            if origin != target.origin {
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+            && origin != target.origin {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
                     "Use the application origin.",
                 ));
             }
-        }
         let key = command_key(&headers)?;
         let declared = unique_header(&headers, header::CONTENT_LENGTH)?
             .and_then(|value| value.parse::<usize>().ok())

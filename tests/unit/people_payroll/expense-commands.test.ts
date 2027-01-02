@@ -38,7 +38,7 @@ function accounting(): ExpenseAccountingPorts {
   return { ...common(), authority: vi.fn(async () => "authority"), expense: vi.fn(async () => row), approval: vi.fn(async () => ({ canDecide: true, instance: { id: "approval" } })), money: value => Number(value) * 100, prepareAccounting: vi.fn(async () => mutation) };
 }
 function payments(): ExpensePaymentPorts {
-  return { ...common(), expense: vi.fn(async () => ({ ...row, workflow_stage: "payment" })), payers: vi.fn(async () => [actor.userId]), preparePayment: vi.fn(async () => mutation) };
+  return { ...common(), expense: vi.fn(async () => ({ ...row, workflow_stage: "payment" })), payers: vi.fn(async () => [actor.userId]), preparePayment: vi.fn(async () => mutation), payment: vi.fn(async () => ({ expense: row, draft: row })), payable: vi.fn(async () => row), paymentEvidence: vi.fn(async () => null), hasPaymentSlip: vi.fn(async () => false), prepareConfirmation: vi.fn(async () => mutation) };
 }
 
 describe("Expense application commands with injected semantic ports", () => {

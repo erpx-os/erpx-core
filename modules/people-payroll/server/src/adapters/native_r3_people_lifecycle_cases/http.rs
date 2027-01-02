@@ -47,8 +47,10 @@ pub struct CaseTarget {
     pub origin: String,
 }
 
+type Targets = BTreeMap<(String, String), (CaseTarget, Arc<CasePorts>)>;
+
 struct CaseState {
-    targets: BTreeMap<(String, String), (CaseTarget, Arc<CasePorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -128,7 +130,7 @@ fn actor(headers: &HeaderMap) -> Result<LifecycleActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (CaseTarget, Arc<CasePorts>)>,
-) -> Result<BTreeMap<(String, String), (CaseTarget, Arc<CasePorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -493,7 +495,8 @@ async fn task_complete_h(
 mod tests {
     use super::super::application::{
         BatchChildPlan, CaseFuture, CasePorts, CaseReads, CaseUnit, NotificationPort,
-        OrgGraphGuardPort, StaffOrgError, StaffOrgFacts, StaffOrganizationPort,
+        OrgGraphGuardPort, RetirementNotifyRequest, StaffOrgError, StaffOrgFacts,
+        StaffOrganizationPort,
     };
     use super::super::domain::{
         BatchResult, Binding, CurrentCase, CurrentEmployee, EngagementRow, LegacyCaseRow, OldGrant,
@@ -715,13 +718,7 @@ mod tests {
     impl NotificationPort for ProbeNotify {
         fn plan_retirement<'a>(
             &'a self,
-            _a: &'a LifecycleActor,
-            _k: &'a str,
-            _c: &'a str,
-            _o: &'a str,
-            _t: &'a str,
-            _m: &'a str,
-            _n: i64,
+            _request: &'a RetirementNotifyRequest<'a>,
         ) -> CaseFuture<'a, PlannedStatement> {
             Box::pin(async move {
                 Ok(PlannedStatement {

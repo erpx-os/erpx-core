@@ -184,7 +184,7 @@ fn invalid_shortcuts() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -304,7 +304,7 @@ async fn command_actor(
     // The caller repeats the exact public Host it already validated; the
     // command refuses any origin that does not belong to that same Host.
     let public_host = unique_header(headers, PREFERENCE_HOST)?
-        .filter(|value| !value.is_empty() && value.len() <= 253)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 253)
         .ok_or_else(origin_forbidden)?;
     let origin_host = unique_header(headers, ORIGIN)?
         .filter(|value| !value.is_empty())
@@ -320,13 +320,13 @@ async fn command_actor(
         return Err(origin_forbidden());
     }
     let user_id = unique_header(headers, CONTEXT_USER)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(sign_in_required)?;
     let session_id = unique_header(headers, CONTEXT_SESSION)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(session_revoked)?;
     let audience = match unique_header(headers, PREFERENCE_AUDIENCE)? {
-        Some(value) if value.is_empty() || value.len() > 128 => return Err(malformed()),
+        Some(value) if value.is_empty() || value.chars().count() > 128 => return Err(malformed()),
         Some(value) => Some(value.to_owned()),
         None => None,
     };
@@ -341,7 +341,7 @@ async fn command_actor(
     let email = if verified_recipient {
         Some(
             unique_header(headers, PREFERENCE_EMAIL)?
-                .filter(|value| !value.is_empty() && value.len() <= 320)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 320)
                 .ok_or_else(malformed)?,
         )
     } else {

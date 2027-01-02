@@ -18,8 +18,8 @@ const PP = 'supply-package-sources.ts';
  * the settlement/reference sites delegate to native kinds. */
 const NATIVE_CASES = [
   { file: AF, kind: "'commerce_rd_order_attachment_quote_sales'", call: "nativeCommerceReadFirst<TargetRow>('commerce_rd_order_attachment_quote_sales',[facts.targetId,facts.companyId],db)" },
-  { file: AP, kind: "'commerce_rd_policy_sales_delivery'", call: "nativeCommerceReadFirst<{ company_id: string; branch_id: string | null; department_id: string | null; version: number; }>('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db)" },
-  { file: AP, kind: "'commerce_rd_policy_purchase_order'", call: "nativeCommerceReadFirst<{ company_id: string; branch_id: string | null; department_id: string | null; version: number; }>('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db)" },
+  { file: AP, kind: "'commerce_rd_policy_sales_delivery'", call: "nativeCommerceReadFirst<{ company_id: string; branch_id: string | null; department_id: string | null; version: number; }>('commerce_rd_policy_sales_delivery',[facts.targetId,facts.companyId],db,readActor)" },
+  { file: AP, kind: "'commerce_rd_policy_purchase_order'", call: "nativeCommerceReadFirst<{ company_id: string; branch_id: string | null; department_id: string | null; version: number; }>('commerce_rd_policy_purchase_order',[facts.targetId,facts.companyId],db,readActor)" },
 ] as const;
 
 describe('Commerce read-tail r21 order-head renderer retirement', () => {
@@ -30,6 +30,8 @@ describe('Commerce read-tail r21 order-head renderer retirement', () => {
       expect(norm(src), `${kind} delegation in ${file}`).toContain(norm(nativeCall));
       expect(src, `${kind} import in ${file}`).toContain(kind);
     }
+    expect(read(AP)).toContain('policyCommerceFacts(db:SqlDatabase,actor:WorkContext)');
+    expect(read(AP)).toContain('const readActor={userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}');
     expect(norm(read(RP))).toContain(norm("nativeCommerceReadAll<Record<string,string|number|null>>('commerce_rd_work_reference_orders',[actor.companyId],database)"));
     expect(read(SP)).not.toContain('commerceOrdersReadSql');
     expect(read(SP)).toContain("'commerce_rd_sales_package_orders'");
@@ -52,7 +54,7 @@ describe('Commerce read-tail r21 protected families and retirement', () => {
     // Near-miss heads are deliberately not folded.
     expect(read(AF)).not.toContain('SELECT company_id,branch_id,department_id,version,state FROM commerce_orders');
     expect(read(AF)).toContain("'commerce_rd_order_attachment_purchase'");
-    expect(read(AP)).toContain("('commerce_rd_policy_purchase_receipt',[facts.targetId,facts.companyId],db)");
+    expect(read(AP)).toContain("('commerce_rd_policy_purchase_receipt',[facts.targetId,facts.companyId],db,readActor)");
     expect(read(AP)).toContain("'commerce_rd_policy_commerce_order'");
     expect(read(AP)).toContain("'commerce_rd_policy_purchase_order_descriptor'");
     expect(read(AF)).not.toContain('UPDATE ${table}');

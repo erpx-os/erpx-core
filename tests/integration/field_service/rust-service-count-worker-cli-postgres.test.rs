@@ -13,7 +13,7 @@ use std::time::Duration;
 #[tokio::test]
 async fn cli_requires_distinct_read_and_drains_quarantine_then_shuts_down() {
     account::with_system(|system|async move{
-  account::database::with_database(2,move|read|async move{
+  account::database::with_database_scoped(2,"h001_read_db",move|read|async move{
    let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");let migrations=load_migrations(root,MigrationTrack::HoldingRead).await.unwrap();migrate_database(&read,MigrationTrack::HoldingRead,&migrations).await.unwrap();
    let mut doc=configuration::document(&system.control,&system.holdings).await;
    doc["fieldServiceReads"]=serde_json::json!([{"holdingId":"h001","companyId":"company"}]);
@@ -23,7 +23,7 @@ async fn cli_requires_distinct_read_and_drains_quarantine_then_shuts_down() {
    let write=|v:&serde_json::Value|{let mut f=std::fs::OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&path).unwrap();f.write_all(v.to_string().as_bytes()).unwrap();};
    write(&doc);
    let error=erpx_platform_composition::private_development_api::run_service_count_worker_file(&path,std::future::ready(())).await.unwrap_err();assert_eq!(error,"COUNT_WORKER_DISTINCT_READ_DATABASE_REQUIRED");
-   doc["holdings"][0]["readDatabase"]=configuration::database(&read).await;write(&doc);
+   doc["holdings"][0]["readDatabase"]=configuration::scoped(&read,"h001_read_db").await;write(&doc);
    let db=system.holdings[0].raw();
    sqlx::query("INSERT INTO command_receipts(command_id,operation,record_id,actor_id,request_hash,result_json,created_at,authority_json) VALUES('worker-source','inventory.count.create','worker-count','actor','hash','[]',1,'{}')").execute(db).await.unwrap();
    sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES('worker-event','worker-event','inventory.count.update','inventory_count','worker-count',1,'{}',1)").execute(db).await.unwrap();
@@ -65,7 +65,7 @@ async fn field_cli_projects_native_command_only_for_enforced_holding_and_closes_
     use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
     field::account::with_system(|system|async move{
   let mut p=field::setup_workspace(system).await;
-  field::account::database::with_database(2,|read|async move{
+  field::account::database::with_database_scoped(2,"h001_read_db",|read|async move{
    let migrations=load_migrations(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres"),MigrationTrack::HoldingRead).await.unwrap();migrate_database(&read,MigrationTrack::HoldingRead,&migrations).await.unwrap();
    let pool=p.pool().clone();let db=pool.raw();
    sqlx::raw_sql("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','field_worker_records','Synthetic worker Records role',false,1,'active'); INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','field_worker_records',1,'[\"records.read\",\"records.write\",\"module.field_service.read\",\"module.collaboration.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic',0); UPDATE assignments SET role='field_worker_records',modules_json='[\"field_service\",\"collaboration\"]',version=4 WHERE id='field-fixture-a'; UPDATE active_work_contexts SET assignment_version=4,revision=9 WHERE user_id='fixture-a';").execute(db).await.unwrap();
@@ -83,7 +83,7 @@ async fn field_cli_projects_native_command_only_for_enforced_holding_and_closes_
    assert_eq!(erpx_platform_composition::private_development_api::run_field_dependency_worker_file(&path,std::future::ready(())).await.unwrap_err(),"FIELD_WORKER_DISTINCT_READ_DATABASE_REQUIRED");
    // No read database for shadow h002: admitting it would fail startup or touch
    // its queue. Its Field event and h001's non-native owner must stay unclaimed.
-   doc["holdings"][0]["readDatabase"]=configuration::database(&read).await;save(&doc);
+   doc["holdings"][0]["readDatabase"]=configuration::scoped(&read,"h001_read_db").await;save(&doc);
    sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at)VALUES('worker-other-owner','worker-other-owner','support.ticket.create','support_ticket','other',1,'{}',1)").execute(db).await.unwrap();
    let other=p.review.system.holdings[1].raw();sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at)VALUES('worker-shadow-field','worker-shadow-field','field.order.unrecognized','field_order','other',1,'{}',1)").execute(other).await.unwrap();
    let actual_now=i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap();

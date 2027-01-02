@@ -56,6 +56,42 @@ export type NativeRecordsReadActorContext = Readonly<{
   emergencyUntil?: number | null;
 }>;
 
+export function nativeRecordsActorContext(actor: {
+  userId: string;
+  assignmentId: string;
+  role: string;
+  companyId: string;
+  branchId: string | null;
+  departmentId: string | null;
+  modules: string[];
+  authority?: { sessionId: string; revision: number; assignmentVersion: number } | null;
+  iam?: {
+    permissions: string[];
+    identityVersion?: number;
+    roleRevision?: number;
+    hrAppointmentVersion?: number;
+    emergencyUntil?: number | null;
+  } | null;
+}): NativeRecordsReadActorContext {
+  return {
+    userId: actor.userId,
+    assignmentId: actor.assignmentId,
+    assignmentVersion: actor.authority?.assignmentVersion ?? null,
+    authorityRevision: actor.authority?.revision ?? null,
+    role: actor.role,
+    companyId: actor.companyId,
+    branchId: actor.branchId,
+    departmentId: actor.departmentId,
+    modules: actor.modules,
+    permissions: actor.iam?.permissions ?? [],
+    ...(actor.authority?.sessionId !== undefined ? { sessionId: actor.authority.sessionId } : {}),
+    ...(actor.iam?.identityVersion !== undefined ? { identityVersion: actor.iam.identityVersion } : {}),
+    ...(actor.iam?.roleRevision !== undefined ? { roleRevision: actor.iam.roleRevision } : {}),
+    ...(actor.iam?.hrAppointmentVersion !== undefined ? { hrAppointmentVersion: actor.iam.hrAppointmentVersion } : {}),
+    ...(actor.iam?.emergencyUntil !== undefined ? { emergencyUntil: actor.iam.emergencyUntil } : {}),
+  };
+}
+
 const reserved = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200;

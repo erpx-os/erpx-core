@@ -6,17 +6,18 @@
 //! run version, independent approval, calculation/readiness, accrual lines and
 //! the Finance journal handoff. It never opens another transaction and never
 //! writes Finance rows.
+pub use crate::application::payroll_calculate::calculate_payroll_run;
 use crate::domain::payroll_run::{
-    APPROVE_OPERATION, ApprovePayrollRunInput, CALCULATE_OPERATION, CANCEL_OPERATION,
-    CREATE_OPERATION, CalculatePayrollRunInput, CancelPayrollRunInput, CountryPackFact,
+    APPROVE_OPERATION, ApprovePayrollRunInput, CANCEL_OPERATION,
+    CREATE_OPERATION, CancelPayrollRunInput, CountryPackFact,
     CreatePayrollRunInput, POST_OPERATION, PayrollAccrual,
     PayrollCalculationContext, PayrollCommandActor, PayrollJournalRequest, PayrollPostingBasis,
     PayrollRun, PayrollRunMode, PayrollTotals, PostPayrollInput, ResolvedPayrollPost,
-    calculate_payroll_item, calculation_digest_payload, cancellable, command_incomplete,
+    cancellable, command_incomplete,
     idempotency_conflict, journal_draft, journal_result_valid, not_found, payroll_accrual,
-    require_calculation_ready, resolve_posting,
+    resolve_posting,
 };
-use crate::domain::payroll_run::{PayrollPreparedJournal, calculated_item_id, stored_receipt};
+use crate::domain::payroll_run::{PayrollPreparedJournal, stored_receipt};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, TimestampMillis};
 use serde::Serialize;
 use serde_json::Value;
@@ -26,7 +27,7 @@ use std::pin::Pin;
 
 pub type PayrollCommandFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-fn request_invalid() -> BusinessError {
+pub(crate) fn request_invalid() -> BusinessError {
     BusinessError::invalid(
         "PAYROLL_REQUEST_INVALID",
         "Review the payroll request details.",
@@ -231,7 +232,7 @@ struct CommandIdentity<'a, I: Serialize> {
     input: &'a I,
 }
 
-async fn prepared<R: PayrollCommandRepository, I: Serialize>(
+pub(crate) async fn prepared<R: PayrollCommandRepository, I: Serialize>(
     actor: &PayrollCommandActor,
     repository: &mut R,
     key: &CommandKey,
@@ -265,22 +266,6 @@ async fn prepared<R: PayrollCommandRepository, I: Serialize>(
         };
     }
     Ok((request_hash, None))
-}
-
-fn validate_run_mode(run: &PayrollRun) -> Result<PayrollRunMode, BusinessError> {
-    let mode = run.mode()?;
-    if !matches!(
-        run.status.as_str(),
-        "draft" | "calculating" | "preview" | "failed"
-    ) || matches!(mode, PayrollRunMode::FinalPay) && run.adjustment_of_run_id.is_some()
-    {
-        return Err(BusinessError::new(
-            erpx_platform_shared_server::public::FailureKind::Conflict,
-            "PAYROLL_LOCKED",
-            "Only an unapproved payroll preview can be recalculated.",
-        ));
-    }
-    Ok(mode)
 }
 
 pub async fn create_payroll_run<R: PayrollCommandRepository>(
@@ -409,103 +394,6 @@ fn validate_pack(pack: &CountryPackFact, pay_date: &str) -> Result<(), BusinessE
         ));
     }
     Ok(())
-}
-
-pub async fn calculate_payroll_run<R: PayrollCommandRepository>(
-    actor: &PayrollCommandActor,
-    run_id: &str,
-    raw: &Value,
-    key: &CommandKey,
-    repository: &mut R,
-    now: TimestampMillis,
-) -> Result<Value, R::Error> {
-    actor.require_prepare(now)?;
-    let input = CalculatePayrollRunInput::parse(raw)?;
-    let (request_hash, prior) =
-        prepared(actor, repository, key, CALCULATE_OPERATION, run_id, &input).await?;
-    if let Some(result) = prior {
-        return Ok(result);
-    }
-    let run = repository
-        .run(&actor.company_id, run_id)
-        .await?
-        .ok_or_else(not_found)?;
-    run.validate(&actor.company_id)?;
-    let mode = validate_run_mode(&run)?;
-    if run.adjustment_of_run_id.is_some() {
-        return Err(BusinessError::new(
-            erpx_platform_shared_server::public::FailureKind::Unavailable,
-            "PAYROLL_ADJUSTMENT_COMMAND_REQUIRED",
-            "Additional-pay adjustments are not part of the native run calculation command.",
-        )
-        .into());
-    }
-    if !matches!(
-        mode,
-        PayrollRunMode::Preview | PayrollRunMode::FinalPay | PayrollRunMode::Production
-    ) {
-        return Err(request_invalid().into());
-    }
-    let context = repository.calculation_context(&run).await?;
-    require_calculation_ready(&run, &context)?;
-    let mut items = Vec::with_capacity(context.inputs.len());
-    for input in &context.inputs {
-        items.push(calculate_payroll_item(input, &run)?);
-    }
-    let mut totals = PayrollTotals {
-        gross_minor: 0,
-        deductions_minor: 0,
-        employer_cost_minor: 0,
-        net_minor: 0,
-        headcount: items.len() as i64,
-    };
-    for item in &items {
-        totals.gross_minor = totals
-            .gross_minor
-            .checked_add(item.gross_minor)
-            .ok_or_else(|| {
-                BusinessError::invalid("MONEY_OVERFLOW", "Payroll exceeds supported precision.")
-            })?;
-        totals.deductions_minor = totals
-            .deductions_minor
-            .checked_add(item.deductions_minor)
-            .ok_or_else(|| {
-                BusinessError::invalid("MONEY_OVERFLOW", "Payroll exceeds supported precision.")
-            })?;
-        totals.employer_cost_minor = totals
-            .employer_cost_minor
-            .checked_add(item.employer_cost_minor)
-            .ok_or_else(|| {
-                BusinessError::invalid("MONEY_OVERFLOW", "Payroll exceeds supported precision.")
-            })?;
-        totals.net_minor = totals
-            .net_minor
-            .checked_add(item.net_minor)
-            .ok_or_else(|| {
-                BusinessError::invalid("MONEY_OVERFLOW", "Payroll exceeds supported precision.")
-            })?;
-    }
-    totals.validate()?;
-    for (index, item) in items.iter_mut().enumerate() {
-        item.id = calculated_item_id(key.as_str(), index);
-    }
-    let digest = repository
-        .request_hash(&calculation_digest_payload(&items))
-        .await?;
-    repository
-        .save_calculation(
-            &actor.company_id,
-            &SaveCalculationCommand {
-                run_id,
-                key: key.as_str(),
-                request_hash: &request_hash,
-                items: &items,
-                totals: &totals,
-                digest: &digest,
-                now: now.get(),
-            },
-        )
-        .await
 }
 
 pub async fn cancel_payroll_run<R: PayrollCommandRepository>(

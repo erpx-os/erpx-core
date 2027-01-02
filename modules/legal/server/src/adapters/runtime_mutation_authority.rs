@@ -180,7 +180,7 @@ mod tests {
     fn pending_owner_primitives_are_the_files_orphan_registry() {
         assert_eq!(
             erpx_files_server::public::files_wave1b::sql(ORPHAN_PRESENT_KIND),
-            Some("SELECT to_regclass('attachment_orphan_preservations') present")
+            Some("SELECT to_regclass('attachment_orphan_preservations')::text present")
         );
         let pending =
             erpx_files_server::public::files_wave1b::sql(ORPHAN_PENDING_KIND).expect("pending");

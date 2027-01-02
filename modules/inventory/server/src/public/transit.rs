@@ -9,12 +9,14 @@ pub use crate::domain::transit::{
     TransitLot, TransitLotAllocationInput, TransitLotOutcome, TransitProposedLossLot,
     TransitReceiveInput, TransitReceiveLineInput, TransitReceiveLinePlan, TransitReceivePlan,
     TransitRecord, TransitSource, line_outcome_value, plan_cancel, plan_dispatch,
-    plan_loss_decision, plan_loss_request, plan_receive, require_independent_receiver,
+    plan_loss_decision, plan_loss_request, plan_receive, require_independent_finance,
+    require_independent_receiver,
 };
 
 pub use crate::adapters::transit::{
     apply_transit_cancel, apply_transit_dispatch, apply_transit_loss_decision,
-    apply_transit_loss_request, apply_transit_receive, lock_transit_sources,
+    apply_transit_loss_request, apply_transit_receive, approved_transit_transfer_version,
+    lock_transit_sources,
     purchase_witness_failure, read_proposed_loss_lots, read_transit_source,
     transit_purchase_failure,
 };

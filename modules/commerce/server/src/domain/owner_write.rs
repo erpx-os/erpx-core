@@ -9,31 +9,35 @@ use serde_json::Value;
 pub const OWNER_WRITE_OPERATION: &str = "commerce.owner-write.v1";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReceiptEnvelope {
+    pub operation: String,
+    pub record_id: String,
+    pub request_hash: String,
+    pub result: Value,
+    pub authority: Value,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OwnerWrite {
     pub kind: &'static str,
     pub values: Vec<Value>,
     pub record_type: &'static str,
     pub record_id: String,
-    /// Optional workflow-compatible envelope; when present the command uses
-    /// the caller's operation/fingerprint/result/authority instead of the
-    /// generic owner-write identity.
-    pub operation: Option<String>,
-    pub request_hash: Option<String>,
-    pub result: Option<Value>,
-    pub authority: Option<Value>,
+    pub receipt: Option<ReceiptEnvelope>,
 }
 
 /// Closed owner kind -> (SQL discriminator, arity, record type).
 pub fn kind_spec(kind: &str) -> Option<(&'static str, usize, &'static str)> {
     Some(match kind {
         "settings.initialize" => ("settings_initialize", 12, "commerce_settings"),
-        "command.receipt" => ("command_receipt", 8, "commerce_settings"),
         "billing-test.document" => ("billing_test_document", 8, "billing_test_finance_documents"),
         "billing-test.entry" => ("billing_test_entry", 6, "billing_test_finance_entries"),
         "billing-test.line" => ("billing_test_line", 8, "billing_test_finance_lines"),
-        "billing-test.document-status" => {
-            ("billing_test_document_status", 3, "billing_test_finance_documents")
-        }
+        "billing-test.document-status" => (
+            "billing_test_document_status",
+            3,
+            "billing_test_finance_documents",
+        ),
         "supplier.fulfillment-version" => ("fulfillment_version", 1, "commerce_fulfillments"),
         "supplier.order-version" => ("order_version", 2, "commerce_orders"),
         "goods-carrying" => ("goods_carrying", 20, "commerce_invoice_goods_carrying"),
@@ -61,8 +65,77 @@ pub fn kind_spec(kind: &str) -> Option<(&'static str, usize, &'static str)> {
             ("mfg_existing_posting_confirmation", 10, "commerce_settings")
         }
         "supplier.fulfillment-links" => ("supplier_fulfillment_links", 2, "commerce_fulfillments"),
+        "command.receipt" => ("command_receipt", 8, "command_receipt"),
         _ => return None,
     })
+}
+
+pub fn company_positions(kind: &str) -> &'static [usize] {
+    match kind {
+        "settings_initialize" | "mfg_existing_posting_confirmation" => &[0],
+        "order_posted_revision" => &[2],
+        "billing_test_document" => &[3],
+        "goods_carrying" | "product_create" | "return_create" => &[1],
+        "order_create" => &[1, 6],
+        _ => &[],
+    }
+}
+
+fn bounded_result(value: &Value, authority: bool) -> bool {
+    value.to_string().chars().count() <= if authority { 16 * 1024 } else { 64 * 1024 }
+}
+
+fn receipt_envelope(
+    raw: &Value,
+    record_id: &str,
+) -> Result<Option<ReceiptEnvelope>, BusinessError> {
+    let present = |field: &str| !matches!(raw.get(field), None | Some(Value::Null));
+    let fields = ["operation", "requestHash", "result", "authority"];
+    if fields.iter().all(|field| !present(field)) {
+        return Ok(None);
+    }
+    if fields.iter().any(|field| !present(field)) {
+        return Err(invalid());
+    }
+    let operation = raw
+        .get("operation")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            !value.is_empty()
+                && value.chars().count() <= 180
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        })
+        .ok_or_else(invalid)?
+        .to_owned();
+    if record_id.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err(invalid());
+    }
+    let record_id = record_id.to_owned();
+    let request_hash = raw
+        .get("requestHash")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or_else(invalid)?
+        .to_owned();
+    let result = raw.get("result").cloned().ok_or_else(invalid)?;
+    if !bounded_result(&result, false) {
+        return Err(invalid());
+    }
+    let authority = raw.get("authority").cloned().ok_or_else(invalid)?;
+    if !authority.is_object() || !bounded_result(&authority, true) {
+        return Err(invalid());
+    }
+    Ok(Some(ReceiptEnvelope {
+        operation,
+        record_id,
+        request_hash,
+        result,
+        authority,
+    }))
 }
 
 pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
@@ -83,52 +156,21 @@ pub fn parse_owner_write(raw: &Value) -> Result<OwnerWrite, BusinessError> {
         return Err(invalid());
     }
     let record_id = match raw.get("recordId") {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => value.clone(),
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => {
+            value.clone()
+        }
         _ => return Err(invalid()),
     };
-    let operation = match raw.get("operation") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value))
-            if !value.is_empty()
-                && value.len() <= 180
-                && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
-        {
-            Some(value.clone())
-        }
-        Some(_) => return Err(invalid()),
-    };
-    let request_hash = match raw.get("requestHash") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value))
-            if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            Some(value.clone())
-        }
-        Some(_) => return Err(invalid()),
-    };
-    let result = match raw.get("result") {
-        None | Some(Value::Null) => None,
-        Some(value) if value.to_string().len() <= 64 * 1024 => Some(value.clone()),
-        Some(_) => return Err(invalid()),
-    };
-    let authority = match raw.get("authority") {
-        None | Some(Value::Null) => None,
-        Some(Value::Object(_)) if raw.get("authority").map(|v| v.to_string().len()).unwrap_or(0) <= 16 * 1024 =>
-        {
-            Some(raw.get("authority").cloned().unwrap_or(Value::Null))
-        }
-        Some(_) => return Err(invalid()),
-    };
-    let _ = key;
+    let receipt = receipt_envelope(raw, &record_id)?;
+    if kind == "command.receipt" && receipt.is_none() {
+        return Err(invalid());
+    }
     Ok(OwnerWrite {
         kind: key,
         values,
         record_type,
         record_id,
-        operation,
-        request_hash,
-        result,
-        authority,
+        receipt,
     })
 }
 
@@ -138,14 +180,6 @@ pub fn invalid() -> BusinessError {
         "Review the Commerce owner write.",
     )
 }
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "COMMERCE_OWNER_WRITE_UNAVAILABLE",
-        "The native Commerce service is unavailable.",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,19 +191,61 @@ mod tests {
         assert!(kind_spec("bogus").is_none());
         let good = json!({"kind":"supplier.order-version","recordId":"o","values":[1,"o"]});
         assert!(parse_owner_write(&good).is_ok());
-        assert!(
-            parse_owner_write(
-                &json!({"kind":"supplier.order-version","recordId":"o","values":[1]})
-            )
-            .is_err()
-        );
+        assert!(parse_owner_write(
+            &json!({"kind":"supplier.order-version","recordId":"o","values":[1]})
+        )
+        .is_err());
         let posted = json!({"kind":"order.posted-revision","recordId":"j","values":[1,"j","c"]});
         assert!(parse_owner_write(&posted).is_ok());
-        assert!(
-            parse_owner_write(
-                &json!({"kind":"order.posted-revision","recordId":"j","values":[1,"j"]})
-            )
-            .is_err()
+        for field in ["operation", "requestHash", "result", "authority"] {
+            let mut forged = good.clone();
+            forged[field] = json!("forged");
+            assert!(parse_owner_write(&forged).is_err(), "{field}");
+        }
+        assert!(parse_owner_write(
+            &json!({"kind":"command.receipt","recordId":"c","values":[1,2,3,4,5,6,7,8]})
+        )
+        .is_err());
+        let hash = "a".repeat(64);
+        let receipt = json!({
+            "kind":"command.receipt",
+            "recordId":"c",
+            "values":["commerce.products.create","c","unused","{}","{}","1","user-1","key-1"],
+            "operation":"commerce.products.create",
+            "requestHash":hash,
+            "result":{"id":"c","status":"active","version":1},
+            "authority":{"companyId":"acme"}
+        });
+        let parsed = parse_owner_write(&receipt).unwrap();
+        assert_eq!(parsed.kind, "command_receipt");
+        assert_eq!(
+            parsed.receipt.as_ref().unwrap().operation,
+            "commerce.products.create"
         );
+        assert_eq!(parsed.receipt.as_ref().unwrap().request_hash, hash);
+        let mut combined = good.clone();
+        combined["operation"] = json!("commerce.orders.transition");
+        combined["requestHash"] = json!(hash);
+        combined["result"] = json!({"id":"o","status":"approved","version":2});
+        combined["authority"] = json!({"companyId":"acme"});
+        assert!(parse_owner_write(&combined).is_ok());
+        for (field, value) in [
+            ("operation", json!("bad operation")),
+            ("requestHash", json!("xyz")),
+            ("result", json!("x".repeat(64 * 1024 + 1))),
+            ("authority", json!({"x":"y".repeat(16 * 1024 + 1)})),
+            ("authority", json!(["array"])),
+        ] {
+            let mut bad = receipt.clone();
+            bad[field] = value;
+            assert!(parse_owner_write(&bad).is_err(), "{field}");
+        }
+        assert_eq!(company_positions("order_create"), &[1, 6]);
+        assert_eq!(company_positions("order_posted_revision"), &[2]);
+        assert!(company_positions("product_update").is_empty());
+        assert!(parse_owner_write(
+            &json!({"kind":"order.posted-revision","recordId":"j","values":[1,"j"]})
+        )
+        .is_err());
     }
 }

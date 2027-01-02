@@ -19,7 +19,7 @@ export async function peopleWorkspaceData(
     archived: actor => measureReadPhase("people.archived", () => archivedPeopleDirectory(actor)),
     prepare: async actor => { resources = await holdingResources(actor.holdingId); },
     arrangement: actor => measureReadPhase("people.arrangement", () =>
-      organizationAccessNativeFirst(actor, async () => organizationAccessData(resources.write, actor))),
+      organizationAccessNativeFirst(actor, async () => organizationAccessData(resources.write, actor), { request: async () => incoming })),
   });
   const data = await application.peopleWorkspaceData(actor, query);
   return { ...data, purchases: await peoplePurchaseControls(actor, resources!.write) };

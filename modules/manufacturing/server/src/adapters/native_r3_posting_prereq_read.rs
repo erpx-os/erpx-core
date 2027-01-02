@@ -7,13 +7,13 @@
 //! here; composition owns those facts on its Holding transaction.
 use crate::adapters::native_r3_posting_setup_read::posting_setup_read_in_unit;
 use crate::application::native_r3_posting_prereq::{
-    posting_prerequisites, PrereqFuture, PrereqRepository,
+    PrereqFuture, PrereqRepository, posting_prerequisites,
 };
 use crate::domain::native_r3_posting_setup::PostingSetupActor;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use serde_json::Value;
-use sqlx::{types::Json, PgConnection, Row as SqlRow};
+use sqlx::{PgConnection, Row as SqlRow, types::Json};
 
 type Error = PgTransactionError<BusinessError>;
 

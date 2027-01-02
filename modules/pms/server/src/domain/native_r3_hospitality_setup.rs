@@ -10,10 +10,13 @@
 //! surface is one import. SQL execution stays in the existing
 //! `hospitality_setup_postgres` / `hospitality_setup_facts_postgres`
 //! adapters; this file owns no I/O.
+#[cfg(test)]
 use crate::domain::hospitality_setup::{
     branch_not_found, hotel_not_found_in_branch, permission_required, str_field,
 };
+#[cfg(test)]
 use erpx_platform_shared_server::public::BusinessError;
+#[cfg(test)]
 use serde_json::{Map, Value};
 
 #[allow(unused_imports)]
@@ -29,6 +32,7 @@ pub use crate::domain::hospitality_setup::{
 pub const ROUTE_PATH: &str = "/api/v1/holdings/{holding_slug}/hospitality/setup";
 
 /// TS gate permissions, in source order (application line 76).
+#[cfg(test)]
 pub const SETUP_GATE_PERMISSIONS: [&str; 4] = [
     "pms.configure",
     "pos.configure",
@@ -39,6 +43,7 @@ pub const SETUP_GATE_PERMISSIONS: [&str; 4] = [
 /// TS line 76-77: beta, a department-scoped actor, or none of the four
 /// gate permissions fails closed. TS truthiness: an empty-string
 /// department id does not block (JS `""` is falsy).
+#[cfg(test)]
 pub fn gate_setup_access(actor: &SetupActor) -> Result<(), BusinessError> {
     let department = actor
         .department_id
@@ -56,11 +61,13 @@ pub fn gate_setup_access(actor: &SetupActor) -> Result<(), BusinessError> {
 }
 
 /// TS line 87: `finance = prepare || approve`.
+#[cfg(test)]
 pub fn finance_access(actor: &SetupActor) -> bool {
     actor.has_permission("pms.accounting.prepare") || actor.has_permission("pms.accounting.approve")
 }
 
 /// TS line 88: `pms = can('pms.configure') || finance`.
+#[cfg(test)]
 pub fn hotel_access(actor: &SetupActor) -> bool {
     actor.has_permission("pms.configure") || finance_access(actor)
 }
@@ -68,6 +75,7 @@ pub fn hotel_access(actor: &SetupActor) -> bool {
 /// TS lines 80-82: actor branch wins (`??` keeps `Some("")`), then the
 /// `?branch=` query, then the first branch row id. A non-empty branch
 /// outside the accessible list is 404 `BRANCH_NOT_FOUND`.
+#[cfg(test)]
 pub fn resolve_branch(
     actor_branch: Option<&str>,
     query_branch: Option<&str>,
@@ -92,6 +100,7 @@ pub fn resolve_branch(
 
 /// TS lines 84-86: a truthy `?property=` must match a property in the
 /// branch (else 404 `PMS_NOT_FOUND`); otherwise the first property.
+#[cfg(test)]
 pub fn resolve_property<'a>(
     properties: &'a [SetupProperty],
     query_property: Option<&str>,
@@ -108,6 +117,7 @@ pub fn resolve_property<'a>(
 }
 
 /// TS line 104 role needs, verbatim (label, accepted roles).
+#[cfg(test)]
 pub const ROLE_NEEDS: [(&str, &[&str]); 9] = [
     ("Hotel administrator", &["pms_manager", "holding_owner"]),
     (
@@ -127,6 +137,7 @@ pub const ROLE_NEEDS: [(&str, &[&str]); 9] = [
 ];
 
 /// TS line 105: labels with no holder of any accepted role.
+#[cfg(test)]
 pub fn missing_roles(roles: &[Row]) -> Vec<String> {
     ROLE_NEEDS
         .iter()
@@ -140,6 +151,7 @@ pub fn missing_roles(roles: &[Row]) -> Vec<String> {
 }
 
 /// TS lines 106-107: an approver distinct from every preparer exists.
+#[cfg(test)]
 pub fn finance_independent(roles: &[Row]) -> bool {
     let preparers: Vec<&Row> = roles
         .iter()
@@ -156,6 +168,7 @@ pub fn finance_independent(roles: &[Row]) -> bool {
 }
 
 /// TS lines 111-116 step identity fields: (id, title, owner, href).
+#[cfg(test)]
 pub const STEP_DEFS: [(&str, &str, &str, &str); 6] = [
     (
         "location",
@@ -196,6 +209,7 @@ pub const STEP_DEFS: [(&str, &str, &str, &str); 6] = [
 ];
 
 /// TS line 123, verbatim.
+#[cfg(test)]
 pub const ROOM_CHARGE_REQUIREMENTS: [&str; 5] = [
     "Same company and branch",
     "Matching THB currency and business date",
@@ -206,6 +220,7 @@ pub const ROOM_CHARGE_REQUIREMENTS: [&str; 5] = [
 
 /// TS line 124: production gates the room-charge pilot; anything else
 /// is rehearsal-only. `None` mirrors TS `undefined` (not `"true"`).
+#[cfg(test)]
 pub fn activation_restrictions(
     environment: Option<&str>,
     room_charge_pilot: Option<&str>,
@@ -223,6 +238,7 @@ pub fn activation_restrictions(
 
 /// TS line 120 non-Finance redaction: every account key blanked and
 /// `chartId` cleared, other config keys preserved.
+#[cfg(test)]
 pub fn redact_finance_config(config: &Value) -> Value {
     let mut out = match config {
         Value::Object(obj) => obj.clone(),

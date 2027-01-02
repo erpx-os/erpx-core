@@ -78,14 +78,16 @@ async fn composed_directory(
     }
 }
 
+type DirectoryTargets = BTreeMap<
+    (String, String),
+    (
+        Arc<dyn HoldingDirectoryAuthority>,
+        Arc<dyn HoldingDirectoryRead>,
+    ),
+>;
+
 struct DirectoryState {
-    targets: BTreeMap<
-        (String, String),
-        (
-            Arc<dyn HoldingDirectoryAuthority>,
-            Arc<dyn HoldingDirectoryRead>,
-        ),
-    >,
+    targets: DirectoryTargets,
 }
 
 fn missing() -> BusinessError {

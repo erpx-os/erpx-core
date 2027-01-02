@@ -135,7 +135,7 @@ fn valid_batch_relation(value: &str, prefix: &str) -> bool {
         .strip_prefix(prefix)
         .and_then(|v| v.strip_suffix('"'))
         .is_some_and(|nonce| {
-            nonce.len() == 32
+            nonce.chars().count() == 32
                 && nonce
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

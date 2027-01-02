@@ -113,7 +113,9 @@ fn row_json(row: &PgRow_) -> Result<Value, Error> {
     for (index, column) in row.columns().iter().enumerate() {
         let value = match column.type_info().name() {
             "BOOL" => cell::<bool>(row, index)?.map(Value::Bool),
-            "INT2" | "INT4" | "INT8" => cell::<i64>(row, index)?.map(|value| json!(value)),
+            "INT2" => cell::<i16>(row, index)?.map(|value| json!(i64::from(value))),
+            "INT4" => cell::<i32>(row, index)?.map(|value| json!(i64::from(value))),
+            "INT8" => cell::<i64>(row, index)?.map(|value| json!(value)),
             "FLOAT4" | "FLOAT8" => cell::<f64>(row, index)?.map(|value| json!(value)),
             "JSON" | "JSONB" => cell::<Value>(row, index)?,
             "DATE" => {

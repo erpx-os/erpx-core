@@ -15,7 +15,7 @@ export async function readExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wo
     if (id === "collaboration-thread-activity") {
         const scope = await socialPostScope(a);
         kind = breakdown === "month" ? 'executive_metric_collaboration_thread_activity_month' : 'executive_metric_collaboration_thread_activity_default';
-        values = [...scope.bindings, Date.parse(f.from), Date.parse(f.to) + 86400000, scope.sql];
+        values = [...scope.bindings, Date.parse(f.from), Date.parse(f.to) + 86400000, `scope:${a.departmentId?'department':'branch'}:${a.assignmentId?1:0}`];
     }
     const planned: NativeOwnerPlan = kind ? await nativeOwnerReadPlan(a.companyId, kind, values.slice(0, -1), { runtimePredicate: String(values.at(-1)) }) : { sql: '', values: [] };
     const raw = (await executeNativeAll<RawMetricRow>(sourceDb, planned)).results;

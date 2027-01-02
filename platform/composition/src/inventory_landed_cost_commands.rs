@@ -16,7 +16,7 @@ use erpx_finance_server::public::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
@@ -36,6 +36,12 @@ use erpx_inventory_server::public::native_landed_cost_detail::{
     InventoryLandedCostDetailHttpBackend, LandedCostDetailActor, LandedCostDetailHttpFuture,
     LandedCostDetailHttpRequest, not_found as landed_cost_not_found,
     read_landed_cost_detail_pg, unavailable as landed_cost_unavailable,
+};
+use erpx_inventory_server::public::native_landed_options::{
+    InventoryLandedOptionsHttpBackend, LandedForOrderHttpFuture, LandedForOrderHttpRequest,
+    LandedOptionsActor, LandedOptionsHttpFuture, LandedOptionsHttpRequest,
+    PgLandedOptionsFinancePort, read_landed_cost_options_pg, read_landed_costs_for_order_pg,
+    unavailable as landed_options_unavailable,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -646,6 +652,12 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
     ) -> Result<(), Error> {
         let now = self.clock.now().get();
         let actor = self.current.user_id().as_str().to_owned();
+        if let Some(journal) = self.journal.take() {
+            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
+                .persist(&journal)
+                .await
+                .map_err(journal_error)?;
+        }
         match self.prepared.take().ok_or_else(changed)? {
             Prepared::Create(plan) => {
                 apply_landed_cost_create(c, &plan, self.request.key.as_str(), &actor, now).await?;
@@ -661,12 +673,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 )
                 .await?;
             }
-        }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
         }
         Ok(())
     }
@@ -883,6 +889,269 @@ impl<C: Clock + Send + Sync + 'static> InventoryLandedCostDetailHttpBackend
                 )
                 .await
                 .map_err(landed_business)
+        })
+    }
+}
+
+fn landed_options_missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn landed_options_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => landed_options_unavailable(),
+    }
+}
+
+pub struct InventoryLandedOptionsBackend<C> {
+    pub policy: Arc<AccountPolicy>,
+    pub scopes: Arc<dyn BusinessScopeSlugs>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub holding: HoldingId,
+    pub companies: Vec<CompanyId>,
+    pub catalogue: Arc<CommercialCatalogue>,
+    pub clock: Arc<C>,
+}
+
+impl<C> InventoryLandedOptionsBackend<C> {
+    fn resolve_company(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<CompanyId, BusinessError> {
+        let requested = unique_request_header(headers, "x-erpx-context-company")?;
+        if let Some(hint) = &requested {
+            if let Some(company) = self
+                .companies
+                .iter()
+                .find(|company| company.as_str() == *hint)
+            {
+                return Ok(company.clone());
+            }
+            if self.companies.len() == 1 {
+                return Ok(self.companies[0].clone());
+            }
+            if !self.companies.is_empty() {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "WORK_CONTEXT_CHANGED",
+                    "Your work role changed. Reload and review before submitting.",
+                ));
+            }
+            return Err(landed_options_missing());
+        }
+        match self.companies.len() {
+            1 => Ok(self.companies[0].clone()),
+            0 => Err(landed_options_missing()),
+            _ => Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            )),
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> InventoryLandedOptionsHttpBackend
+    for InventoryLandedOptionsBackend<C>
+{
+    fn options<'a>(
+        &'a self,
+        request: &'a LandedOptionsHttpRequest<'a>,
+    ) -> LandedOptionsHttpFuture<'a> {
+        Box::pin(async move {
+            let company = self.resolve_company(request.headers)?;
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(landed_options_missing());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: company.clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            };
+            let company = company.clone();
+            let clock = self.clock.clone();
+            let facts = LandedCostPurchaseFacts {
+                holding: self.holding.clone(),
+                catalogue: self.catalogue.clone(),
+            };
+            let fulfillment_id = request.fulfillment_id.to_owned();
+            self.authorizer
+                .execute_with_sources(
+                    request.host,
+                    inbound.into_proof(),
+                    selection,
+                    WorkAuthorizationRequest {
+                        permission: "finance.read".into(),
+                        module: Some("inventory".into()),
+                        destination: "inventory.landed-cost.options".into(),
+                        api: true,
+                    },
+                    LandedCostSources,
+                    move |connection, current| {
+                        let company = company.clone();
+                        let clock = clock.clone();
+                        let facts = facts.clone();
+                        let fulfillment_id = fulfillment_id.clone();
+                        Box::pin(async move {
+                            if current.selection().workspace().company_id != company {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "FINANCE_SCOPE_REQUIRED",
+                                    "Use a Branch or Company Finance assignment.",
+                                )
+                                .into());
+                            }
+                            let workspace = current.selection().workspace();
+                            let assignment = current.selection().assignment();
+                            let actor = LandedOptionsActor {
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                role: assignment.role.clone(),
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                has_finance_write: current.has_permission("finance.write"),
+                                has_finance_read: current.has_permission("finance.read"),
+                            };
+                            let mode = match crate::work_probe::package_mode(
+                                "ERPX_COMMERCE_PACKAGE_ENFORCEMENT",
+                            )? {
+                                PackageEnforcementMode::Disabled => {
+                                    InventoryEnforcementMode::Disabled
+                                }
+                                PackageEnforcementMode::Shadow => {
+                                    InventoryEnforcementMode::Shadow
+                                }
+                                PackageEnforcementMode::Enforced => {
+                                    InventoryEnforcementMode::Enforced
+                                }
+                            };
+                            let finance = PgLandedOptionsFinancePort::new();
+                            read_landed_cost_options_pg(
+                                connection,
+                                &actor,
+                                &fulfillment_id,
+                                mode,
+                                clock.now(),
+                                &facts,
+                                &finance,
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(landed_options_business)
+        })
+    }
+
+    fn for_order<'a>(
+        &'a self,
+        request: &'a LandedForOrderHttpRequest<'a>,
+    ) -> LandedForOrderHttpFuture<'a> {
+        Box::pin(async move {
+            let company = self.resolve_company(request.headers)?;
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(landed_options_missing());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: company.clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            };
+            let company = company.clone();
+            let clock = self.clock.clone();
+            let facts = LandedCostPurchaseFacts {
+                holding: self.holding.clone(),
+                catalogue: self.catalogue.clone(),
+            };
+            let order_id = request.order_id.to_owned();
+            self.authorizer
+                .execute_with_sources(
+                    request.host,
+                    inbound.into_proof(),
+                    selection,
+                    WorkAuthorizationRequest {
+                        permission: "finance.read".into(),
+                        module: Some("inventory".into()),
+                        destination: "inventory.landed-cost.for-order".into(),
+                        api: true,
+                    },
+                    LandedCostSources,
+                    move |connection, current| {
+                        let company = company.clone();
+                        let clock = clock.clone();
+                        let facts = facts.clone();
+                        let order_id = order_id.clone();
+                        Box::pin(async move {
+                            if current.selection().workspace().company_id != company {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "FINANCE_SCOPE_REQUIRED",
+                                    "Use a Branch or Company Finance assignment.",
+                                )
+                                .into());
+                            }
+                            let workspace = current.selection().workspace();
+                            let assignment = current.selection().assignment();
+                            let actor = LandedOptionsActor {
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                role: assignment.role.clone(),
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                has_finance_write: current.has_permission("finance.write"),
+                                has_finance_read: current.has_permission("finance.read"),
+                            };
+                            let mode = match crate::work_probe::package_mode(
+                                "ERPX_COMMERCE_PACKAGE_ENFORCEMENT",
+                            )? {
+                                PackageEnforcementMode::Disabled => {
+                                    InventoryEnforcementMode::Disabled
+                                }
+                                PackageEnforcementMode::Shadow => {
+                                    InventoryEnforcementMode::Shadow
+                                }
+                                PackageEnforcementMode::Enforced => {
+                                    InventoryEnforcementMode::Enforced
+                                }
+                            };
+                            read_landed_costs_for_order_pg(
+                                connection,
+                                &actor,
+                                &order_id,
+                                mode,
+                                clock.now(),
+                                &facts,
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(landed_options_business)
         })
     }
 }

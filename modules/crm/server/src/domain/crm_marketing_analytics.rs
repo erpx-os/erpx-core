@@ -146,13 +146,13 @@ fn attribution_campaign(candidate: &MarketingCandidateRow) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-fn touch_campaign<'a>(touch: Option<&'a MarketingTouchRow>) -> Option<&'a str> {
+fn touch_campaign(touch: Option<&MarketingTouchRow>) -> Option<&str> {
     touch
         .and_then(|touch| touch.campaign_id.as_deref())
         .filter(|campaign| !campaign.is_empty())
 }
 
-fn lead_id_of<'a>(candidate: &'a MarketingCandidateRow) -> &'a str {
+fn lead_id_of(candidate: &MarketingCandidateRow) -> &str {
     candidate.crm_lead_id.as_deref().unwrap_or("")
 }
 

@@ -22,7 +22,7 @@ export async function startDevelopmentHostProcess(input: { root: string; run: st
   const built = await Bun.build({ entrypoints: [join(input.root, 'scripts/testing/development-host-edge.ts')], outdir: output, target: 'node', format: 'esm', naming: 'edge.mjs', env: 'disable' });
   if (!built.success) throw new Error('DEVELOPMENT_HOST_EDGE_BUILD_FAILED');
   const descriptor = join(output, 'input.json');
-  await writeFile(descriptor, JSON.stringify({ root: input.root, run: input.run, sourceFingerprint: input.sourceFingerprint, entryApp: profile.entryApp }), { mode: 0o600, flag: 'wx' });
+  await writeFile(descriptor, JSON.stringify({ root: input.root, run: input.run, sourceFingerprint: input.sourceFingerprint, entryApp: profile.entryApp, ...(profile.holdingOrigin ? { holdingOrigin: profile.holdingOrigin } : {}) }), { mode: 0o600, flag: 'wx' });
   const log = await open(join(output, 'edge.log'), 'a', 0o600);
   const child = spawn(input.node, [join(output, 'edge.mjs'), descriptor], { cwd: input.root, stdio: ['ignore', log.fd, log.fd, 'ipc'] }); await log.close();
   let closing: Promise<void> | undefined;

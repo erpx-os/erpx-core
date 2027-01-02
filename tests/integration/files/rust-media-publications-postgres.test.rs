@@ -23,7 +23,7 @@ use erpx_platform_composition::media_publication_manage::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::FailureKind;
+use erpx_platform_shared_server::public::{FailureKind, HoldingId};
 use std::sync::{Arc, Mutex};
 
 #[path = "../../support/rust-postgres.rs"]
@@ -105,7 +105,7 @@ fn manage(
     DispatcherPublicationManagePort::new(
         pool,
         "holding-1".into(),
-        PublicationActorEnrichment,
+        PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap()),
         StaffAttachmentDispatcherPorts::new(),
         permission_ids().clone(),
         environment,
@@ -234,7 +234,9 @@ async fn enrichment_resolves_seeded_identity_and_refuses_missing() {
         seed_all(&pool).await;
 
         let mut tx = pool.raw().begin().await.unwrap();
-        let actor = PublicationActorEnrichment
+        let enrichment =
+            PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+        let actor = enrichment
             .dispatch_actor(&mut tx, &publisher(), NOW)
             .await
             .unwrap();
@@ -272,7 +274,9 @@ async fn enrichment_resolves_seeded_identity_and_refuses_missing() {
             (publisher(), 9_007_199_254_740_992),
         ] {
             let mut tx = pool.raw().begin().await.unwrap();
-            let err = PublicationActorEnrichment
+            let enrichment =
+                PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+            let err = enrichment
                 .dispatch_actor(&mut tx, &ghost, now)
                 .await
                 .unwrap_err();
@@ -284,6 +288,23 @@ async fn enrichment_resolves_seeded_identity_and_refuses_missing() {
             );
             tx.rollback().await.unwrap();
         }
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        let foreign = PublicationActor {
+            holding_id: "holding-2".into(),
+            ..publisher()
+        };
+        let err = enrichment
+            .dispatch_actor(&mut tx, &foreign, NOW)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PgTransactionError::Business(ref e)
+                if e.code == "MEDIA_PUBLICATION_ACTOR_ENRICHMENT_UNAVAILABLE"
+                    && e.kind == FailureKind::Unavailable),
+            "{err:?}"
+        );
+        tx.rollback().await.unwrap();
     })
     .await;
 }
@@ -311,11 +332,10 @@ async fn manage_probe_allows_all_nine_publish_targets() {
         seed_all(&pool).await;
         let port = manage(pool, live());
         for (target_type, _purpose, target_id) in PUBLISH_MATRIX {
-            assert_eq!(
+            assert!(
                 port.can_manage(&publisher(), target_type, target_id, NOW)
                     .await
                     .unwrap(),
-                true,
                 "{target_type}"
             );
         }
@@ -331,7 +351,9 @@ async fn dispatcher_scopes_carry_exact_owner_versions() {
         migrate(&pool).await;
         seed_all(&pool).await;
         let mut tx = pool.raw().begin().await.unwrap();
-        let actor = PublicationActorEnrichment
+        let enrichment =
+            PublicationActorEnrichment::new(HoldingId::new("holding-1".to_owned()).unwrap());
+        let actor = enrichment
             .dispatch_actor(&mut tx, &publisher(), NOW)
             .await
             .unwrap();
@@ -449,11 +471,11 @@ async fn manage_probe_denials_map_to_false_and_errors_propagate() {
         let port = manage(pool.clone(), live());
 
         // Denied actor (no permissions): brand Forbidden downgrades to false.
-        assert_eq!(
-            port.can_manage(&denied(), "holding_brand", "holding-1", NOW)
+        assert!(
+            !port
+                .can_manage(&denied(), "holding_brand", "holding-1", NOW)
                 .await
-                .unwrap(),
-            false
+                .unwrap()
         );
 
         // Foreign holding short-circuits before any probe, even with a bogus
@@ -463,21 +485,20 @@ async fn manage_probe_denials_map_to_false_and_errors_propagate() {
             assignment_id: "ghost".into(),
             ..publisher()
         };
-        assert_eq!(
-            port.can_manage(&foreign, "holding_brand", "holding-1", NOW)
+        assert!(
+            !port
+                .can_manage(&foreign, "holding_brand", "holding-1", NOW)
                 .await
-                .unwrap(),
-            false
+                .unwrap()
         );
 
         // Read-only posture refuses every probe.
         let read_only_port = manage(pool.clone(), rollback_env());
-        assert_eq!(
-            read_only_port
+        assert!(
+            !read_only_port
                 .can_manage(&publisher(), "holding_brand", "holding-1", NOW)
                 .await
-                .unwrap(),
-            false
+                .unwrap()
         );
 
         // Unregistered target refuses before any database call.
@@ -526,11 +547,10 @@ async fn pos_only_actor_pins_pos_scope_denial() {
         assert_eq!(error.kind, FailureKind::NotFound);
         assert_eq!(error.code, "ATTACHMENT_TARGET_NOT_FOUND");
 
-        assert_eq!(
+        assert!(
             port.can_manage(&publisher(), "product", "product-1", NOW)
                 .await
-                .unwrap(),
-            true
+                .unwrap()
         );
     })
     .await;

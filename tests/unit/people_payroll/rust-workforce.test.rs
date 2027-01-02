@@ -9,10 +9,11 @@ use erpx_people_payroll_server::public::workforce::{
     CompensationMoneyPort, CompensationMoneyRequest, CompensationRow, CompensationTransitionInput,
     EngagementRow, EngagementTransitionInput, NoCompensationMoneyPort, NoStaffPlacementPort,
     PersonAccountLinkPort, PersonAccountLinkRequest, PersonStatusFacts, PersonUpdateInput,
-    StaffPlacementPort, StaffPlacementRequest, StoredWorkforceReceipt, WorkforceCommandActor,
-    WorkforceCommandFuture, WorkforceCommandRepository, WorkforceCompensationSummary,
-    WorkforceLedgerEntry, WorkforcePersonRow, create_compensation, person_detail, save_person,
-    set_person_status, transition_compensation, transition_engagement,
+    SavePersonRequest, SetPersonStatusRequest, StaffPlacementPort, StaffPlacementRequest,
+    StoredWorkforceReceipt, WorkforceCommandActor, WorkforceCommandFuture,
+    WorkforceCommandRepository, WorkforceCompensationSummary, WorkforceLedgerEntry,
+    WorkforcePersonRow, create_compensation, person_detail, save_person, set_person_status,
+    transition_compensation, transition_engagement,
 };
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, CompanyId, HoldingId, TimestampMillis,
@@ -483,28 +484,28 @@ async fn create_person_is_idempotent_and_ledgered_once() {
     let mut repo = FakeRepo::with_person();
     let mut placement = NoPlacement;
     let mut link = NoLink;
-    let first = save_person(
-        &actor(),
-        None,
-        &profile(),
-        &key("person-create-1"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let first = save_person(SavePersonRequest {
+        actor: &actor(),
+        person_id: None,
+        raw: &profile(),
+        key: &key("person-create-1"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap();
-    let second = save_person(
-        &actor(),
-        None,
-        &profile(),
-        &key("person-create-1"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let second = save_person(SavePersonRequest {
+        actor: &actor(),
+        person_id: None,
+        raw: &profile(),
+        key: &key("person-create-1"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(first.id, "person-person-create-1");
@@ -521,30 +522,30 @@ async fn update_requires_the_current_person_and_engagement_versions() {
     let mut raw = profile();
     raw["expectedVersion"] = json!(1);
     raw["expectedEngagementVersion"] = json!(2);
-    let error = save_person(
-        &actor(),
-        Some("person"),
-        &raw,
-        &key("person-update-1"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let error = save_person(SavePersonRequest {
+        actor: &actor(),
+        person_id: Some("person"),
+        raw: &raw,
+        key: &key("person-update-1"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "ENGAGEMENT_CHANGED");
     raw["expectedEngagementVersion"] = json!(1);
-    let result = save_person(
-        &actor(),
-        Some("person"),
-        &raw,
-        &key("person-update-2"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let result = save_person(SavePersonRequest {
+        actor: &actor(),
+        person_id: Some("person"),
+        raw: &raw,
+        key: &key("person-update-2"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.version, 2);
@@ -560,31 +561,31 @@ async fn relinking_to_a_different_member_is_invalid_even_when_the_port_admits() 
     raw["expectedVersion"] = json!(1);
     raw["expectedEngagementVersion"] = json!(1);
     raw["linkedMemberUserId"] = json!("member-b");
-    let error = save_person(
-        &actor(),
-        Some("person"),
-        &raw,
-        &key("person-relink-1"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let error = save_person(SavePersonRequest {
+        actor: &actor(),
+        person_id: Some("person"),
+        raw: &raw,
+        key: &key("person-relink-1"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "MEMBER_LINK_INVALID");
     assert_eq!(repo.update_person_calls, 0);
     raw["linkedMemberUserId"] = json!("someone-else");
-    let result = save_person(
-        &actor(),
-        Some("person"),
-        &raw,
-        &key("person-relink-2"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let result = save_person(SavePersonRequest {
+        actor: &actor(),
+        person_id: Some("person"),
+        raw: &raw,
+        key: &key("person-relink-2"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.version, 2);
@@ -622,29 +623,29 @@ async fn status_keeps_the_retained_lifecycle_gate() {
     let mut link = NoLink;
     let mut non_beta = actor();
     non_beta.beta = false;
-    let error = set_person_status(
-        &non_beta,
-        "person",
-        &json!({"status":"inactive","expectedVersion":1}),
-        &key("person-status-1"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let error = set_person_status(SetPersonStatusRequest {
+        actor: &non_beta,
+        person_id: "person",
+        raw: &json!({"status":"inactive","expectedVersion":1}),
+        key: &key("person-status-1"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "LIFECYCLE_REQUIRED");
-    let result = set_person_status(
-        &actor(),
-        "person",
-        &json!({"status":"inactive","expectedVersion":1}),
-        &key("person-status-2"),
-        &mut repo,
-        &mut placement,
-        &mut link,
-        NOW,
-    )
+    let result = set_person_status(SetPersonStatusRequest {
+        actor: &actor(),
+        person_id: "person",
+        raw: &json!({"status":"inactive","expectedVersion":1}),
+        key: &key("person-status-2"),
+        repository: &mut repo,
+        placement: &mut placement,
+        account_link: &mut link,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.status, "inactive");

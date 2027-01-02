@@ -41,7 +41,7 @@ async fn main() -> ExitCode {
             println!("{}", serde_json::json!({ "dueSoon": due_soon, "overdue": overdue }));
             ExitCode::SUCCESS
         }
-        Err(error) => fail(&error.code, &error.message),
+        Err(error) => fail(error.code, error.message),
     };
     pool.close().await;
     shaped

@@ -11,7 +11,7 @@ import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/id
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import {companyPurchaseReadLocks, checkPurchasedCapability} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {financePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {financePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {attachmentPrivateReadSourceLocks} from '@erpx/files-server/public/private-attachment-reads';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';

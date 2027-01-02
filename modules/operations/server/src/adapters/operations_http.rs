@@ -71,9 +71,7 @@ impl OperationsHttpCommand {
                 input.source.kind == SourceKind::FieldServiceOrder
             }
             OperationsHttpCommand::DraftPolicy(input) => input
-                .source_kinds
-                .iter()
-                .any(|kind| *kind == SourceKind::FieldServiceOrder),
+                .source_kinds.contains(&SourceKind::FieldServiceOrder),
             OperationsHttpCommand::ChangeException(_)
             | OperationsHttpCommand::ReviewPolicy(_) => false,
         }
@@ -113,6 +111,27 @@ pub trait OperationsHttpBackend: Send + Sync {
     ) -> OperationsHttpFuture<'a, OperationsHttpResponse>;
 }
 
+pub type OperationsPlanExecuteFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a>>;
+
+pub struct OperationsPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub values: &'a [serde_json::Value],
+    pub runtime_predicate: Option<&'a str>,
+    pub runtime_prefix: Option<&'a str>,
+    pub runtime_scheduled: Option<&'a str>,
+}
+
+pub trait OperationsPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: OperationsPlanExecuteRequest<'a>,
+    ) -> OperationsPlanExecuteFuture<'a>;
+}
+
 pub struct OperationsHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -124,6 +143,41 @@ pub struct OperationsHttpTarget {
 
 struct OperationsHttpState {
     targets: BTreeMap<(String, String), OperationsHttpTarget>,
+    plan_executors: BTreeMap<(String, String), Arc<dyn OperationsPlanExecutePort>>,
+}
+
+fn with_executed(
+    mut data: serde_json::Value,
+    executed: serde_json::Value,
+) -> Result<serde_json::Value, BusinessError> {
+    let serde_json::Value::Object(values) = executed else {
+        return Err(crate::adapters::operations_plan_execute::unavailable());
+    };
+    if values.is_empty()
+        || !values
+            .keys()
+            .all(|key| key == "rows" || key == "affected")
+    {
+        return Err(crate::adapters::operations_plan_execute::unavailable());
+    }
+    if let Some(rows) = values.get("rows") {
+        let valid = rows.as_array().is_some_and(|items| {
+            items.len() <= crate::adapters::operations_plan_execute::MAX_ROWS
+                && items.iter().all(serde_json::Value::is_object)
+        });
+        if !valid {
+            return Err(crate::adapters::operations_plan_execute::unavailable());
+        }
+    }
+    if let Some(affected) = values.get("affected") {
+        if !affected.is_number() {
+            return Err(crate::adapters::operations_plan_execute::unavailable());
+        }
+    }
+    if let serde_json::Value::Object(object) = &mut data {
+        object.extend(values);
+    }
+    Ok(data)
 }
 
 fn missing() -> BusinessError {
@@ -156,7 +210,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -207,7 +261,7 @@ fn query_id(request: &Request) -> Result<Option<String>, BusinessError> {
     let Some(query) = request.uri().query() else {
         return Ok(None);
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut id = None;
@@ -253,6 +307,13 @@ fn hex(value: u8) -> Option<u8> {
 }
 
 pub fn operations_router(targets: Vec<OperationsHttpTarget>) -> Result<Router, BusinessError> {
+    operations_router_with_plan_executor(targets, Vec::new())
+}
+
+pub fn operations_router_with_plan_executor(
+    targets: Vec<OperationsHttpTarget>,
+    plan_executors: Vec<((String, String), Arc<dyn OperationsPlanExecutePort>)>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -261,6 +322,19 @@ pub fn operations_router(targets: Vec<OperationsHttpTarget>) -> Result<Router, B
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), target)
                 .is_some()
+        {
+            return Err(BusinessError::invalid(
+                "OPERATIONS_CONFIGURATION_INVALID",
+                "Use exact distinct registered Holding targets.",
+            ));
+        }
+    }
+    let mut executors = BTreeMap::new();
+    for ((host, holding_slug), executor) in plan_executors {
+        if host.is_empty()
+            || holding_slug.is_empty()
+            || !configured.contains_key(&(host.clone(), holding_slug.clone()))
+            || executors.insert((host, holding_slug), executor).is_some()
         {
             return Err(BusinessError::invalid(
                 "OPERATIONS_CONFIGURATION_INVALID",
@@ -279,6 +353,7 @@ pub fn operations_router(targets: Vec<OperationsHttpTarget>) -> Result<Router, B
         )
         .with_state(Arc::new(OperationsHttpState {
             targets: configured,
+            plan_executors: executors,
         })))
 }
 
@@ -436,20 +511,13 @@ async fn command_operations(
     }
 }
 
-/// Plan an owner-owned caller-unit read. No SQL is accepted from the wire: the
-/// allow-listed read `kind` resolves to the exact statement in the native read
-/// registry, which the TypeScript caller prepares and executes on its own open
-/// unit. Reads carry no write ledger and never execute here. Resolution is
-/// shared with the executing successor in
-/// [`crate::adapters::native_operations_read_exec`], so planned and executed
-/// statements cannot drift.
 async fn plan_read(
     State(state): State<Arc<OperationsHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = target(&state, request.headers(), &slug)?;
+        let t = target(&state, request.headers(), &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -496,9 +564,37 @@ async fn plan_read(
             runtime_scheduled,
         )
         .ok_or_else(malformed)?;
-        Ok(serde_json::json!({
+        let executor = state
+            .plan_executors
+            .get(&(t.host.clone(), t.holding_slug.clone()));
+        let executed = match executor {
+            Some(executor)
+                if crate::adapters::native_operations_read_exec::is_executable(&sql) =>
+            {
+                Some(
+                    executor
+                        .execute_plan(OperationsPlanExecuteRequest {
+                            host: &t.host,
+                            holding_slug: &t.holding_slug,
+                            headers: &headers,
+                            kind,
+                            values: &values,
+                            runtime_predicate,
+                            runtime_prefix,
+                            runtime_scheduled,
+                        })
+                        .await?,
+                )
+            }
+            _ => None,
+        };
+        let mut data = serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
-        }))
+        });
+        if let Some(executed) = executed {
+            data = with_executed(data, executed)?;
+        }
+        Ok(data)
     }
     .await;
     match result {
@@ -538,3 +634,391 @@ async fn read_operations(
         Err(error) => error_response(error),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    struct ProbeBackend;
+
+    impl OperationsHttpBackend for ProbeBackend {
+        fn read<'a>(
+            &'a self,
+            _request: OperationsHttpReadRequest<'a>,
+        ) -> OperationsHttpFuture<'a, OperationsHttpResponse> {
+            Box::pin(async move {
+                Ok(OperationsHttpResponse {
+                    data: json!({}),
+                    context: json!({}),
+                })
+            })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _request: OperationsHttpCommandRequest<'a>,
+        ) -> OperationsHttpFuture<'a, OperationsHttpResponse> {
+            Box::pin(async move {
+                Ok(OperationsHttpResponse {
+                    data: json!({}),
+                    context: json!({}),
+                })
+            })
+        }
+    }
+
+    struct ProbeExecutor {
+        seen: Arc<Mutex<Vec<String>>>,
+        result: serde_json::Value,
+        deny: bool,
+    }
+
+    impl OperationsPlanExecutePort for ProbeExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: OperationsPlanExecuteRequest<'a>,
+        ) -> OperationsPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}|{}|{}",
+                    request.host,
+                    request.holding_slug,
+                    request.kind,
+                    serde_json::to_string(request.values).unwrap_or_default(),
+                    request.runtime_predicate.unwrap_or("-"),
+                    request.runtime_prefix.unwrap_or("-"),
+                    request.runtime_scheduled.unwrap_or("-"),
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(self.result.clone())
+            })
+        }
+    }
+
+    fn plan_state(
+        plan_executor: Option<Arc<dyn OperationsPlanExecutePort>>,
+    ) -> Arc<OperationsHttpState> {
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            (
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+            ),
+            OperationsHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend: Arc::new(ProbeBackend),
+            },
+        );
+        let mut plan_executors = BTreeMap::new();
+        if let Some(executor) = plan_executor {
+            plan_executors.insert(
+                ("acme.example.test".to_owned(), "acme".to_owned()),
+                executor,
+            );
+        }
+        Arc::new(OperationsHttpState {
+            targets,
+            plan_executors,
+        })
+    }
+
+    fn make_executor(
+        result: serde_json::Value,
+        deny: bool,
+    ) -> (
+        Arc<dyn OperationsPlanExecutePort>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        (
+            Arc::new(ProbeExecutor {
+                seen: seen.clone(),
+                result,
+                deny,
+            }),
+            seen,
+        )
+    }
+
+    fn post_plan(uri: &str, host: &str, body: &str) -> Request {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, host)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    async fn planned_with(
+        state: Arc<OperationsHttpState>,
+        slug: &str,
+        request: Request,
+    ) -> (u16, serde_json::Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), request).await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn plan_uri() -> &'static str {
+        "/api/v1/holdings/acme/operations/command-plan"
+    }
+
+    #[tokio::test]
+    async fn executed_read_returns_rows_with_full_payload() {
+        let (executor, seen) = make_executor(json!({"rows": [{"state": "open"}]}), false);
+        let state = plan_state(Some(executor));
+        let body = json!({
+            "kind": "operations_rd_app_upload_task_state",
+            "values": ["task-1", "company-1"],
+        })
+        .to_string();
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"][0]["state"], "open");
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "SELECT state FROM staff_tasks WHERE id=? AND company_id=?"
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            json!(["task-1", "company-1"])
+        );
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["acme.example.test|acme|operations_rd_app_upload_task_state|[\"task-1\",\"company-1\"]|-|-|-"]
+        );
+    }
+
+    #[tokio::test]
+    async fn executed_fragment_read_carries_runtime_predicate() {
+        let (executor, seen) = make_executor(json!({"rows": []}), false);
+        let state = plan_state(Some(executor));
+        let mut values = (0..10)
+            .map(|index| json!(format!("value-{index}")))
+            .collect::<Vec<_>>();
+        values.push(json!("company-1"));
+        let body = json!({
+            "kind": "operations_rd_staff_task_read_row_frag",
+            "values": values,
+            "runtimePredicate": "t.company_id=?",
+        })
+        .to_string();
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert_eq!(payload["data"]["rows"], json!([]));
+        assert!(payload["data"]["statements"][0]["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("t.company_id=?")));
+        let recorded = seen.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].contains("|t.company_id=?|-|-"), "{}", recorded[0]);
+    }
+
+    #[tokio::test]
+    async fn correlated_fragments_unknown_kinds_and_wrong_arity_never_execute() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let state = plan_state(Some(executor));
+        let correlated = json!({
+            "kind": "operations_rd_beta_management_task_file_owner",
+            "values": [],
+        })
+        .to_string();
+        let (status, payload) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &correlated),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+        assert!(payload["data"].get("rows").is_none());
+        for body in [
+            json!({"kind": "operations_rd_unknown", "values": []}).to_string(),
+            json!({"kind": "operations_rd_app_upload_task_state", "values": ["only"]}).to_string(),
+            json!({"kind": "SELECT * FROM staff_tasks", "values": ["x"]}).to_string(),
+        ] {
+            let (status, _) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan(plan_uri(), "acme.example.test", &body),
+            )
+            .await;
+            assert_eq!(status, 422, "{body}");
+        }
+        let (status, _) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan(
+                "/api/v1/holdings/acme/operations/command-plan?x=1",
+                "acme.example.test",
+                &correlated,
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn authorization_gates_precede_execution() {
+        let (executor, seen) = make_executor(json!({"rows": [{"id": "x"}]}), false);
+        let state = plan_state(Some(executor));
+        let body = json!({
+            "kind": "operations_rd_app_upload_task_state",
+            "values": ["task-1", "company-1"],
+        })
+        .to_string();
+        let (status, _) = planned_with(
+            state.clone(),
+            "acme",
+            post_plan(plan_uri(), "attacker.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 404);
+        let (status, _) = planned_with(
+            state.clone(),
+            "unknown",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn executor_denial_and_invalid_rows_fail_closed() {
+        let body = json!({
+            "kind": "operations_rd_app_upload_task_state",
+            "values": ["task-1", "company-1"],
+        })
+        .to_string();
+        let (executor, seen) = make_executor(json!({"rows": [{"state": "open"}]}), true);
+        let state = plan_state(Some(executor));
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        let (executor, _) = make_executor(json!({"rows": [1, 2]}), false);
+        let state = plan_state(Some(executor));
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "OPERATIONS_PLAN_EXECUTE_UNAVAILABLE");
+        let oversized = serde_json::Value::Array(
+            vec![json!({"id": 1}); crate::adapters::operations_plan_execute::MAX_ROWS + 1],
+        );
+        let (executor, _) = make_executor(json!({"rows": oversized}), false);
+        let state = plan_state(Some(executor));
+        let (status, _) = planned_with(
+            state,
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 503);
+        for forged in [
+            json!({"statements": [{"sql": "SELECT 1", "values": []}]}),
+            json!({}),
+            json!({"rows": [{"id": 1}], "statements": []}),
+            json!({"affected": "1"}),
+        ] {
+            let (executor, _) = make_executor(forged, false);
+            let state = plan_state(Some(executor));
+            let (status, payload) = planned_with(
+                state,
+                "acme",
+                post_plan(plan_uri(), "acme.example.test", &body),
+            )
+            .await;
+            assert_eq!(status, 503, "{payload}");
+            assert_eq!(payload["error"]["code"], "OPERATIONS_PLAN_EXECUTE_UNAVAILABLE");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_executor_plan_payload_stays_planned() {
+        let state = plan_state(None);
+        let body = json!({
+            "kind": "operations_rd_app_upload_task_state",
+            "values": ["task-1", "company-1"],
+        })
+        .to_string();
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan(plan_uri(), "acme.example.test", &body),
+        )
+        .await;
+        assert_eq!(status, 200, "{payload}");
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+        assert!(payload["data"].get("rows").is_none());
+    }
+
+    #[test]
+    fn plan_executor_keys_must_match_registered_targets() {
+        fn target() -> OperationsHttpTarget {
+            OperationsHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend: Arc::new(ProbeBackend),
+            }
+        }
+        let key = || ("acme.example.test".to_owned(), "acme".to_owned());
+        let (executor, _) = make_executor(json!({"rows": []}), false);
+        assert!(
+            operations_router_with_plan_executor(vec![target()], vec![(key(), executor.clone())])
+                .is_ok()
+        );
+        assert!(
+            operations_router_with_plan_executor(
+                vec![target()],
+                vec![(
+                    ("other.example.test".to_owned(), "acme".to_owned()),
+                    executor.clone(),
+                )],
+            )
+            .is_err()
+        );
+        assert!(
+            operations_router_with_plan_executor(
+                vec![target()],
+                vec![(key(), executor.clone()), (key(), executor)],
+            )
+            .is_err()
+        );
+    }
+}
+

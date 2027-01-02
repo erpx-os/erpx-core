@@ -198,7 +198,7 @@ fn platform_configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -214,22 +214,22 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|b| matches!(b, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|b| b.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
     })
 }
 fn valid_key(key: &str) -> bool {
-    (8..=KEY_LIMIT).contains(&key.len())
+    (8..=KEY_LIMIT).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
 }
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -316,6 +316,26 @@ fn require_origin(target: &IamConsoleHttpTarget, headers: &HeaderMap) -> Result<
     }
     Ok(())
 }
+fn require_exact_origin(
+    target: &IamConsoleHttpTarget,
+    headers: &HeaderMap,
+) -> Result<(), BusinessError> {
+    if unique_header(headers, header::ORIGIN)? != Some(target.origin.as_str()) {
+        return Err(origin_forbidden());
+    }
+    Ok(())
+}
+fn is_write(command: &IamConsoleHttpCommand) -> bool {
+    matches!(
+        command,
+        IamConsoleHttpCommand::Grant { .. }
+            | IamConsoleHttpCommand::Mapping { .. }
+            | IamConsoleHttpCommand::Migration { .. }
+            | IamConsoleHttpCommand::Emergency { .. }
+            | IamConsoleHttpCommand::ReviewEvidence { .. }
+            | IamConsoleHttpCommand::MigrationEvidence { .. }
+    )
+}
 fn platform_target<'a>(
     state: &'a IamPlatformConsoleHttpState,
     headers: &HeaderMap,
@@ -398,7 +418,11 @@ async fn run(
     command: IamConsoleHttpCommand,
 ) -> Result<IamConsoleHttpResponse, BusinessError> {
     let found = target(state, headers, slug)?;
-    require_origin(found, headers)?;
+    if is_write(&command) {
+        require_exact_origin(found, headers)?;
+    } else {
+        require_origin(found, headers)?;
+    }
     let host = host_of(headers)?.to_owned();
     found
         .backend
@@ -540,24 +564,24 @@ async fn matrix_export(
     respond(result)
 }
 
-async fn command_body(request: Request) -> Result<(HeaderMap, String, Value), Response> {
+async fn command_body(request: Request) -> Result<(HeaderMap, String, Value), Box<Response>> {
     let headers = request.headers().clone();
     let body = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(body) => body,
-        Err(_) => return Err(error_response(malformed())),
+        Err(_) => return Err(Box::new(error_response(malformed()))),
     };
     let key = match unique_header(&headers, HeaderName::from_static("idempotency-key")) {
         Ok(Some(key)) if valid_key(key) => key.to_owned(),
-        Ok(_) => return Err(error_response(key_required())),
-        Err(error) => return Err(error_response(error)),
+        Ok(_) => return Err(Box::new(error_response(key_required()))),
+        Err(error) => return Err(Box::new(error_response(error))),
     };
     match unique_header(&headers, header::CONTENT_TYPE) {
         Ok(Some(value)) if value.starts_with("application/json") => {}
-        _ => return Err(error_response(malformed())),
+        _ => return Err(Box::new(error_response(malformed()))),
     }
     let value: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(value) if value.is_object() => value,
-        _ => return Err(error_response(malformed())),
+        _ => return Err(Box::new(error_response(malformed()))),
     };
     Ok((headers, key, value))
 }
@@ -571,7 +595,7 @@ macro_rules! post_command {
         ) -> Response {
             let (headers, key, value) = match command_body(request).await {
                 Ok(parts) => parts,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             let build: fn(Value, String) -> IamConsoleHttpCommand = $build;
             match run(&state, &slug, &headers, build(value, key)).await {
@@ -606,7 +630,7 @@ async fn review_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         run(
@@ -630,7 +654,7 @@ async fn migration_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         run(
@@ -759,7 +783,7 @@ macro_rules! platform_post_command {
         ) -> Response {
             let (headers, key, value) = match command_body(request).await {
                 Ok(parts) => parts,
-                Err(response) => return response,
+                Err(response) => return *response,
             };
             let build: fn(Value, String) -> IamConsoleHttpCommand = $build;
             match platform_run(&state, &headers, build(value, key)).await {
@@ -800,7 +824,7 @@ async fn platform_review_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         platform_run(
@@ -823,7 +847,7 @@ async fn platform_migration_evidence(
 ) -> Response {
     let (headers, key, value) = match command_body(request).await {
         Ok(parts) => parts,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     respond(
         platform_run(
@@ -1706,5 +1730,41 @@ mod tests {
         let (status, _, body) = raw(addr, duplicate_origin).await;
         assert_eq!(status, 422);
         assert_eq!(body, EXACT_MALFORMED);
+    }
+
+    #[tokio::test]
+    async fn holding_permission_changes_require_exact_origin() {
+        let addr = serve_probe().await;
+        let path = "/api/v1/holdings/acme/iam/assignments";
+
+        let no_origin = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: console-key-1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _, body) = raw(addr, no_origin).await;
+        assert_eq!(status, 403);
+        assert_eq!(body, EXACT_ORIGIN_FORBIDDEN);
+
+        let wrong_origin = format!(
+            "POST {path} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://other.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: console-key-1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (status, _, body) = raw(addr, wrong_origin).await;
+        assert_eq!(status, 403);
+        assert_eq!(body, EXACT_ORIGIN_FORBIDDEN);
+
+        let (status, _, body) = raw(
+            addr,
+            post("acme.example.test", path, Some("console-key-1"), "{}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body, EXACT_SUCCESS);
+
+        let (status, _, body) = raw(
+            addr,
+            get("acme.example.test", "/api/v1/holdings/acme/iam/overview"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body, EXACT_SUCCESS);
     }
 }

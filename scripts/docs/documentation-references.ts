@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
-export type HistoricalSourceSnapshot = { document: string; commit: string; repositoryRoot?: string };
+export type HistoricalSourceSnapshot = { document: string; commit: string; repositoryRoot?: string; paths?: readonly string[] };
 export type PrivateArtifactReference = {
   id: string;
   document: string;
@@ -106,5 +106,5 @@ export function resolveDocumentationReference(options: {
     if (!inside(realpathSync(root), realpathSync(path))) throw new Error("DOCUMENT_REFERENCE_SYMLINK_ESCAPE");
     return { kind: "current", path };
   }
-  return snapshot && name.startsWith("src/") ? historical(root, snapshot, name) : { kind: "missing", path: name };
+  return snapshot && (name.startsWith("src/") || snapshot.paths?.includes(name)) ? historical(root, snapshot, name) : { kind: "missing", path: name };
 }

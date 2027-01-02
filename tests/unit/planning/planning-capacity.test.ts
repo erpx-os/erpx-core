@@ -35,9 +35,9 @@ it("rejects stale resource eligibility and unavailable capacity; an unconfigured
 describe("planning metric native registry cutover", () => {
   const source = (path: string) => resolve(process.cwd(), path);
   it("dispatches the census kinds with the exact enforced-mode gate and no TS SQL", async () => {
-    const { readExecutiveMetricProjection } = await import("@erpx/planning-server/adapters/executive-metric-projections");
-    expect(typeof readExecutiveMetricProjection).toBe("function");
-    const text = readFileSync(source("modules/planning/server/src/adapters/executive-metric-projections.ts"), "utf8");
+    const text = readFileSync(source("platform/runtime/server/src/adapters/executive/metrics.ts"), "utf8");
+    expect(text).toContain("readPlanningExecutiveMetricProjection");
+    expect(text).not.toContain("@erpx/planning-server/public/executive-metric-projections");
     expect(text.match(/\.prepare\(/g) ?? []).toHaveLength(0);
     expect(text).not.toContain("planningBranchDisplayLabelSql");
     expect(text).not.toContain("metricLabelCountProjection");
@@ -47,7 +47,9 @@ describe("planning metric native registry cutover", () => {
     expect(text.match(/await requireManufacturingPurchasedRead/g) ?? []).toHaveLength(2);
     expect(text).not.toContain("manufacturingMetricSource");
     expect(text.match(/SELECT/g) ?? []).toHaveLength(0);
-    expect(text).toContain("nativePlanningPlan(kind, values)");
+    expect(text).toContain("/planning/lane-36/executive-metric");
+    expect(text).toContain("ERPX_NATIVE_PLANNING_LANE36_CONFIG");
+    expect(text).not.toContain("nativePlanningPlan(kind, values)");
     for (const kind of [
       "executive-metrics.planning-shortage-scenarios.open.month", "executive-metrics.planning-shortage-scenarios.open.status", "executive-metrics.planning-shortage-scenarios.open.branch",
       "executive-metrics.proposed-planning-recommendations.open.month", "executive-metrics.proposed-planning-recommendations.open.status", "executive-metrics.proposed-planning-recommendations.open.branch",

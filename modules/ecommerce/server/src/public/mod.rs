@@ -1,23 +1,23 @@
 //! The Ecommerce owner's supported Rust interface.
-pub mod cart;
-pub mod catalog;
-pub mod channel;
-pub mod checkout_derivation;
-pub mod ecommerce_command_plan_http;
-pub mod ecommerce_http;
-pub mod ecommerce_read_tail_r16;
-pub mod ecommerce_read_tail_r3;
-pub mod ecommerce_read_tail_r32;
-pub mod ecommerce_read_tail_r33;
-pub mod ecommerce_route_command_http;
-pub mod ecommerce_route_http;
-pub mod listing;
-pub mod native_checkout_detail;
-pub mod native_detail_links;
-pub mod native_exec_metric;
-pub mod native_lane_39;
-pub mod native_listing_detail;
-pub mod native_review_record;
-pub mod review;
-pub mod wave2;
-pub mod wave2_http;
+pub mod cart { pub use crate::cart::public::cart::*; }
+pub mod catalog { pub use crate::catalog::public::catalog::*; }
+pub mod channel { pub use crate::channel::public::channel::*; }
+pub mod checkout_derivation { pub use crate::checkout::public::checkout_derivation::*; }
+pub mod ecommerce_command_plan_http { pub use crate::plan::public::ecommerce_command_plan_http::*; }
+pub mod ecommerce_http { pub use crate::http::public::ecommerce_http::*; }
+pub mod ecommerce_read_tail_r16 { pub use crate::read_tail::public::ecommerce_read_tail_r16::*; }
+pub mod ecommerce_read_tail_r3 { pub use crate::read_tail::public::ecommerce_read_tail_r3::*; }
+pub mod ecommerce_read_tail_r32 { pub use crate::read_tail::public::ecommerce_read_tail_r32::*; }
+pub mod ecommerce_read_tail_r33 { pub use crate::read_tail::public::ecommerce_read_tail_r33::*; }
+pub mod ecommerce_route_command_http { pub use crate::route::public::ecommerce_route_command_http::*; }
+pub mod ecommerce_route_http { pub use crate::route::public::ecommerce_route_http::*; }
+pub mod listing { pub use crate::listing::public::listing::*; }
+pub mod native_checkout_detail { pub use crate::checkout::public::native_checkout_detail::*; }
+pub mod native_detail_links { pub use crate::checkout::public::native_detail_links::*; }
+pub mod native_exec_metric { pub use crate::exec_metric::public::native_exec_metric::*; }
+pub mod native_lane_39 { pub use crate::workspace::public::native_lane_39::*; }
+pub mod native_listing_detail { pub use crate::listing::public::native_listing_detail::*; }
+pub mod native_review_record { pub use crate::review::public::native_review_record::*; }
+pub mod review { pub use crate::review::public::review::*; }
+pub mod wave2 { pub use crate::checkout::public::wave2::*; }
+pub mod wave2_http { pub use crate::checkout::public::wave2_http::*; }

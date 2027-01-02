@@ -18,8 +18,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_zero_usage_bill_command::{
-    FinanceZeroUsageBillCommandActor, FinanceZeroUsageBillCommandFacts, decide_zero_usage_bill,
-    lock_finance_zero_usage_bill_command_sources,
+    DecideZeroUsageBill, FinanceZeroUsageBillCommandActor, FinanceZeroUsageBillCommandFacts,
+    decide_zero_usage_bill, lock_finance_zero_usage_bill_command_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -225,16 +225,18 @@ impl erpx_finance_server::public::finance_zero_usage_bill_command_http::FinanceZ
                                 (facts, Some(witness))
                             };
                             lock_finance_zero_usage_bill_command_sources(c).await?;
-                            let actor = zero_usage_bill_actor(&current);
+                            let actor = zero_usage_bill_actor(current);
                             let result = decide_zero_usage_bill(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &bill_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                DecideZeroUsageBill {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    bill_id: &bill_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {

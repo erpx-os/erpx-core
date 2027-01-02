@@ -8,8 +8,5 @@ export function createCustomerPortalSessionApplication(ports: { error(status: nu
       if (!user.emailVerified) throw ports.error(403, "CUSTOMER_EMAIL_UNVERIFIED", "Verify your account email before opening customer documents.");
       return { userId: user.id, email: user.email.toLowerCase() };
     },
-    actor(user: { userId: string; email: string }, holding: { id: HoldingId; slug: string; displayName: string }): Required<CustomerPortalSessionActor> {
-      return { ...user, holdingId: holding.id, holdingSlug: holding.slug, holdingName: holding.displayName };
-    },
   };
 }

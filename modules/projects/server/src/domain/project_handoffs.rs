@@ -192,6 +192,14 @@ pub fn project_handoff_view(
     graph.insert("canReadCosts".into(), Value::Bool(viewer.can_read_costs));
     graph.insert("isProjectOwner".into(), Value::Bool(viewer.is_owner));
     graph.insert(
+        "isRecipient".into(),
+        Value::Bool((viewer.same_person)(&row.recipient_id)),
+    );
+    graph.insert(
+        "isPreparer".into(),
+        Value::Bool((viewer.same_person)(&row.prepared_by)),
+    );
+    graph.insert(
         "totals".into(),
         serde_json::json!({
             "approvedMinutes": total_minutes,
@@ -343,6 +351,8 @@ mod tests {
         assert_eq!(totals.get("costByCurrency").unwrap().get("USD").unwrap(), "1000");
         assert_eq!(snapshot.get("canReadCosts").unwrap(), true);
         assert_eq!(snapshot.get("isProjectOwner").unwrap(), true);
+        assert_eq!(snapshot.get("isRecipient").unwrap(), true);
+        assert_eq!(snapshot.get("isPreparer").unwrap(), false);
     }
 
     #[test]
@@ -357,6 +367,8 @@ mod tests {
         assert_eq!(package.get("costByCurrency").unwrap().as_object().unwrap().len(), 0);
         assert_eq!(snapshot.get("canReadCosts").unwrap(), false);
         assert_eq!(snapshot.get("isProjectOwner").unwrap(), false);
+        assert_eq!(snapshot.get("isRecipient").unwrap(), true);
+        assert_eq!(snapshot.get("isPreparer").unwrap(), false);
     }
 
     #[test]

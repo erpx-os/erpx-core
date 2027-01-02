@@ -1,9 +1,5 @@
-//! Owner registry for fixed caller-unit Work read and lock plans.
 //!
 //! The existing `/work/owner-write` transport already reaches the Work owner
-//! crate. Plan kinds are resolved here and returned as `{sql, values}` instead
-//! of being executed on the server, so the caller runs the unchanged statement
-//! on its own open transaction. No caller-supplied SQL is admitted, except the
 //! four list-page fragment kinds: a validated server-composed inner fragment
 //! (never wire-client SQL) is spliced at the registered marker by
 //! `assembled_list_page_plan` after the empty/semicolon/comment guards and
@@ -233,9 +229,8 @@ pub fn plan(kind: &str, values: &[Value]) -> Option<Plan> {
     })
 }
 
-/// Byte bound for a list-page inner fragment. Mirrored in the TS bridge and
 /// list-page dispatch guard; larger fragments keep the retained TS fallback.
-const LIST_PAGE_FRAGMENT_MAX_BYTES: usize = 16_000;
+const LIST_PAGE_FRAGMENT_MAX_SCALARS: usize = 16_000;
 
 /// Write-capable bare word tokens that must never appear in a list-page
 /// fragment: a data-modifying CTE (`WITH x AS (DELETE ...)`) would
@@ -382,7 +377,7 @@ fn list_page_template(kind: &str) -> Option<&'static str> {
 fn assembled_list_page_plan(kind: &str, values: &[Value]) -> Option<Plan> {
     let fragment = values.first()?.as_str()?;
     if fragment.trim().is_empty()
-        || fragment.len() > LIST_PAGE_FRAGMENT_MAX_BYTES
+        || fragment.chars().count() > LIST_PAGE_FRAGMENT_MAX_SCALARS
         || fragment.contains(';')
         || fragment.contains("--")
         || fragment.contains("/*")
@@ -634,8 +629,30 @@ mod tests {
         // non-string fragment carrier
         assert!(plan(kind, &[json!(7), json!(31)]).is_none());
         // oversize fragment
-        let big = "x".repeat(LIST_PAGE_FRAGMENT_MAX_BYTES + 1);
+        let big = "x".repeat(LIST_PAGE_FRAGMENT_MAX_SCALARS + 1);
         assert!(plan(WP_RD_LIST_PAGE_NO_CURSOR_ASC, &[json!(big), json!(31)]).is_none());
+        let prefix = "SELECT '";
+        let suffix = "' AS page_key,id FROM t";
+        let pad = LIST_PAGE_FRAGMENT_MAX_SCALARS - prefix.chars().count() - suffix.chars().count();
+        let at_limit = format!("{prefix}{}{suffix}", "é".repeat(pad));
+        assert_eq!(at_limit.chars().count(), LIST_PAGE_FRAGMENT_MAX_SCALARS);
+        assert!(at_limit.len() > LIST_PAGE_FRAGMENT_MAX_SCALARS);
+        assert!(
+            plan(
+                WP_RD_LIST_PAGE_NO_CURSOR_ASC,
+                &[json!(at_limit), json!(31)]
+            )
+            .is_some()
+        );
+        let over_limit = format!("{prefix}{}{suffix}", "😀".repeat(pad + 1));
+        assert!(over_limit.len() > LIST_PAGE_FRAGMENT_MAX_SCALARS);
+        assert!(
+            plan(
+                WP_RD_LIST_PAGE_NO_CURSOR_ASC,
+                &[json!(over_limit), json!(31)]
+            )
+            .is_none()
+        );
         assert_eq!(validate(kind, 1), Some(false));
         assert_eq!(validate(kind, 65), Some(false));
         assert_eq!(validate(kind, 4), Some(true));

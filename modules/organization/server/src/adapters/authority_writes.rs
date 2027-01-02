@@ -562,7 +562,7 @@ pub trait AuthorityWriteStore: Send + Sync {
 }
 
 fn valid_key(key: &str) -> Result<(), BusinessError> {
-    let ok = (8..=180).contains(&key.len())
+    let ok = (8..=180).contains(&key.chars().count())
         && key
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'));
@@ -752,13 +752,41 @@ fn aggregate(operation: &str) -> String {
     operation.split('.').take(2).collect::<Vec<_>>().join("_")
 }
 
+fn receipt_bound(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority_json: Option<&str>,
+    user_id: &str,
+    company_id: &str,
+    want_operation: &str,
+    want_record_id: &str,
+) -> bool {
+    let company_ok = authority_json
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(Value::as_str)
+                .map(|company| company == company_id)
+        })
+        .unwrap_or(false);
+    operation == want_operation
+        && actor_id == user_id
+        && record_id == want_record_id
+        && company_ok
+}
+
 async fn receipt_row(
     connection: &mut sqlx::PgConnection,
+    actor: &AuthorityWriteActor,
     key: &str,
+    operation: &str,
+    record_id: &str,
     hash: &str,
 ) -> Result<Option<Value>, BusinessError> {
     let row = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(key)
     .fetch_optional(&mut *connection)
@@ -766,7 +794,23 @@ async fn receipt_row(
     .map_err(|_| unavailable())?;
     let Some(row) = row else { return Ok(None) };
     let saved: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-    if saved != hash {
+    let saved_operation: String = row.try_get("operation").map_err(|_| unavailable())?;
+    let saved_actor: String = row.try_get("actor_id").map_err(|_| unavailable())?;
+    let saved_record: String = row.try_get("record_id").map_err(|_| unavailable())?;
+    let saved_authority: Option<String> =
+        row.try_get("authority_json").map_err(|_| unavailable())?;
+    if saved != hash
+        || !receipt_bound(
+            &saved_operation,
+            &saved_actor,
+            &saved_record,
+            saved_authority.as_deref(),
+            actor.command.user_id.as_str(),
+            actor.command.company_id.as_str(),
+            operation,
+            record_id,
+        )
+    {
         return Err(conflict("This command key belongs to a different request."));
     }
     let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
@@ -944,12 +988,18 @@ impl AuthorityWriteStore for PgAuthorityWrites {
         let hash = fingerprint(&actor, &operation, &record_id, &input);
         let unit = PgUnitOfWork::new(self.pool.clone());
         Box::pin(async move {
+            let actor = actor.clone();
+            let operation = operation.clone();
+            let record_id = record_id.clone();
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
             let key = key.clone();
+            let operation = operation.clone();
+            let record_id = record_id.clone();
             let hash = hash.clone();
             Box::pin(async move {
                 let hash = hash?;
-                receipt_row(connection, &key, &hash).await.map_err(PgTransactionError::Business)
+                receipt_row(connection, &actor, &key, &operation, &record_id, &hash).await.map_err(PgTransactionError::Business)
             })
             })
             .await
@@ -1232,7 +1282,9 @@ impl AuthorityWriteStore for PgAuthorityWrites {
                 let operation = "authority.appointment.change";
                 let record_id = format!("{}:{}", input.kind, scope);
                 let hash = fingerprint(&actor, operation, &record_id, &input.json())?;
-                if let Some(prior) = receipt_row(connection, &key, &hash).await? {
+                if let Some(prior) =
+                    receipt_row(connection, &actor, &key, operation, &record_id, &hash).await?
+                {
                     return Ok(prior);
                 }
                 let power_ok = if plan.power == "owner" {
@@ -1397,7 +1449,9 @@ impl AuthorityWriteStore for PgAuthorityWrites {
                 let operation = "department.flow.publish";
                 let record_id = input.department_id.clone();
                 let hash = fingerprint(&actor, operation, &record_id, &input.json())?;
-                if let Some(prior) = receipt_row(connection, &key, &hash).await? {
+                if let Some(prior) =
+                    receipt_row(connection, &actor, &key, operation, &record_id, &hash).await?
+                {
                     return Ok(prior);
                 }
                 let publisher_scope = if plan.authority == "head" {
@@ -1938,6 +1992,59 @@ mod tests {
             "COMMAND_KEY_REQUIRED"
         );
         assert_eq!(store.calls.lock().unwrap().len(), before);
+    }
+
+    #[test]
+    fn receipt_binding_rejects_cross_user_company_operation() {
+        let authority = r#"{"role":"holding_owner","assignmentId":"assignment-1","companyId":"acme-co"}"#;
+        let bound = |operation: &str, actor: &str, record: &str, saved: Option<&str>| {
+            receipt_bound(
+                operation,
+                actor,
+                record,
+                saved,
+                "user-1",
+                "acme-co",
+                "authority.appointment.change",
+                "head:dept-1",
+            )
+        };
+        assert!(bound(
+            "authority.appointment.change",
+            "user-1",
+            "head:dept-1",
+            Some(authority)
+        ));
+        assert!(!bound(
+            "authority.appointment.change",
+            "user-2",
+            "head:dept-1",
+            Some(authority)
+        ));
+        assert!(!bound(
+            "department.flow.publish",
+            "user-1",
+            "head:dept-1",
+            Some(authority)
+        ));
+        assert!(!bound(
+            "authority.appointment.change",
+            "user-1",
+            "head:dept-2",
+            Some(authority)
+        ));
+        assert!(!bound(
+            "authority.appointment.change",
+            "user-1",
+            "head:dept-1",
+            Some(r#"{"companyId":"other-co"}"#)
+        ));
+        assert!(!bound(
+            "authority.appointment.change",
+            "user-1",
+            "head:dept-1",
+            None
+        ));
     }
 
     #[test]

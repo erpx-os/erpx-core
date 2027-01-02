@@ -14,9 +14,10 @@ export function nativeSocialTextStatements(db: SqlDatabase, actor: WorkContext) 
       }, `mention-${ownerId}-${targetId}`, now);
     },
     async prepareMentionNotice(value: string, targetId: string, now: number, postId: string, targetId2: string, now2: number, now3: number): Promise<SqlStatement> {
+      void sourceAccessSql;
       return nativeNotificationStatement(db, actor, {
         companyId: actor.companyId, userId: targetId, recordType: 'post', recordId: postId,
-        recordVersion: 1, message: '', kind: 'social_mention_notice', target_id: targetId, source_access_sql: await sourceAccessSql(),
+        recordVersion: 1, message: '', kind: 'social_mention_notice', target_id: targetId,
       }, value, now);
     },
     prepareAssistantReply(value: string, postId: string, ownerType: 'post' | 'comment', ownerId: string, companyId: string, userId: string, value2: string, name: string, now: number, now2: number): Promise<SqlStatement> {

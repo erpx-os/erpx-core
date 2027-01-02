@@ -17,7 +17,8 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || exit 2
     free_kib=$(df -Pk "$root" | awk 'NR==2 {print $4}')
     case "$free_kib" in ''|*[!0-9]*) echo 'HOST_DISK_SPACE_UNAVAILABLE' >&2; exit 1;; esac
-    [ "$free_kib" -ge 65011712 ] || { echo 'HOST_DISK_SPACE_BELOW_BUILD_HEADROOM' >&2; exit 1; }
+    [ "$free_kib" -ge 83886080 ] || { echo 'HOST_DISK_SPACE_BELOW_BUILD_HEADROOM' >&2; exit 1; }
+    [ "$free_kib" -ge 157286400 ] || echo "HOST_DISK_WARNING_FREE_GIB:$((free_kib / 1048576))" >&2
     # No checkout, ignored credentials or runtime artifacts enter this context.
     docker build -f "$root/ops/containers/verification.Dockerfile" -t erpx-local-verification:local "$root/ops/containers"
     ;;
@@ -25,7 +26,8 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || exit 2
     free_kib=$(df -Pk "$root" | awk 'NR==2 {print $4}')
     case "$free_kib" in ''|*[!0-9]*) echo 'HOST_DISK_SPACE_UNAVAILABLE' >&2; exit 1;; esac
-    [ "$free_kib" -ge 62914560 ] || { echo 'HOST_DISK_SPACE_BELOW_FLOOR' >&2; exit 1; }
+    [ "$free_kib" -ge 83886080 ] || { echo 'HOST_DISK_SPACE_BELOW_FLOOR' >&2; exit 1; }
+    [ "$free_kib" -ge 157286400 ] || echo "HOST_DISK_WARNING_FREE_GIB:$((free_kib / 1048576))" >&2
     docker volume create "erpx-verify-$ERPX_VERIFY_KEY-secrets" >/dev/null
     docker run --rm --network=none -v "erpx-verify-$ERPX_VERIFY_KEY-secrets:/secrets" erpx-local-verification:local sh -ec '
       umask 077
@@ -51,11 +53,14 @@ SQL
     ;;
   exec)
     shift; [ "$#" -gt 0 ] || exit 2
-    compose exec -T workspace "$@"
+    case "${ERPX_VERIFICATION_LEASE:-}" in ''|*[!A-Za-z0-9._-]*) echo 'ERPX_VERIFICATION_LEASE_REQUIRED' >&2; exit 2 ;; esac
+    [ -n "${ERPX_BUILD_PURPOSE:-}" ] || { echo 'ERPX_BUILD_PURPOSE_REQUIRED' >&2; exit 2; }
+    [ -n "${ERPX_BUILD_ACCEPTANCE:-}" ] || { echo 'ERPX_BUILD_ACCEPTANCE_REQUIRED' >&2; exit 2; }
+    compose exec -T -e "ERPX_VERIFICATION_LEASE=$ERPX_VERIFICATION_LEASE" -e "ERPX_BUILD_PURPOSE=$ERPX_BUILD_PURPOSE" -e "ERPX_BUILD_ACCEPTANCE=$ERPX_BUILD_ACCEPTANCE" workspace "$@"
     ;;
   down)
     [ "$#" -eq 1 ] || exit 2
     compose down
     ;;
-  *) echo 'Usage: ERPX_VERIFY_KEY=<candidate-architecture> scripts/local/local-verification-engine build|up|exec <command>...|down' >&2; exit 2 ;;
+  *) echo 'Usage: ERPX_VERIFY_KEY=<candidate-architecture> scripts/local/local-verification-engine build|up|down; ERPX_VERIFICATION_LEASE=<id> ERPX_BUILD_PURPOSE=<purpose> ERPX_BUILD_ACCEPTANCE=<acceptance> scripts/local/local-verification-engine exec <command>...' >&2; exit 2 ;;
 esac

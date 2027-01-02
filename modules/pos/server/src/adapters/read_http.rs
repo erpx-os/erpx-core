@@ -190,7 +190,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -199,7 +199,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -243,7 +243,6 @@ fn decode(value: &str) -> Result<String, BusinessError> {
     String::from_utf8(decoded).map_err(|_| request_invalid())
 }
 
-/// Exact retained query shape: `sale`, `q`, `tab`, `limit`, `cursor` and
 /// `finance`, each at most once, with the retained bounds. `finance` is
 /// the retained `1`/`0` source-mode flag (as on the backoffice parser);
 /// an empty `cursor` is no cursor, as in the retained paginator. Cursor
@@ -254,10 +253,10 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
     let Some(query) = query.filter(|value| !value.is_empty()) else {
         return Ok(parsed);
     };
-    if query.len() > MAX_QUERY_BYTES {
+    if query.chars().count() > MAX_QUERY_BYTES {
         return Err(request_invalid());
     }
-    let mut seen = [false; 6];
+    let mut seen = [false; 7];
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
@@ -272,6 +271,7 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
             "limit" => 3,
             "cursor" => 4,
             "finance" => 5,
+            "shift" => 6,
             _ => return Err(request_invalid()),
         };
         if seen[slot] {
@@ -280,6 +280,7 @@ fn parse_query(query: Option<&str>) -> Result<PosWorkspaceQuery, BusinessError> 
         seen[slot] = true;
         match name.as_str() {
             "sale" if !value.is_empty() => parsed.sale_id = Some(value),
+            "shift" if !value.is_empty() => parsed.shift_id = Some(value),
             "q" => parsed.search = value,
             "tab" if !value.is_empty() => {
                 parsed.tab = Some(PosWorkspaceTab::parse(&value).ok_or_else(request_invalid)?);
@@ -598,7 +599,7 @@ impl PosWorkspaceHttpState {
             return Err(origin_forbidden());
         }
         let query = query
-            .filter(|q| q.len() <= MAX_QUERY_BYTES)
+            .filter(|q| q.chars().count() <= MAX_QUERY_BYTES)
             .ok_or_else(request_invalid)?;
         let mut branch = None;
         let mut date = None;
@@ -895,7 +896,7 @@ async fn read_catalogue_settings(
 
 fn valid_report_date(value: &str) -> bool {
     let b = value.as_bytes();
-    if b.len() != 10
+    if value.chars().count() != 10
         || b[4] != b'-'
         || b[7] != b'-'
         || !b
@@ -908,7 +909,7 @@ fn valid_report_date(value: &str) -> bool {
     let y: u32 = value[..4].parse().unwrap_or(0);
     let m: usize = value[5..7].parse().unwrap_or(0);
     let d: u32 = value[8..].parse().unwrap_or(0);
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
     let days = [
         0,
         31,
@@ -958,7 +959,7 @@ fn parse_backoffice_query(
     raw: Option<&str>,
 ) -> Result<(PosWorkspaceQuery, bool, Option<String>), BusinessError> {
     let raw = raw
-        .filter(|q| q.len() <= MAX_QUERY_BYTES)
+        .filter(|q| q.chars().count() <= MAX_QUERY_BYTES)
         .ok_or_else(request_invalid)?;
     let mut finance = None;
     let mut cursor_seen = false;
@@ -983,7 +984,7 @@ fn parse_backoffice_query(
                 }
                 cursor_seen = true;
                 let value = decode(value)?;
-                if value.len() > MAX_QUERY_BYTES || value.chars().any(char::is_control) {
+                if value.chars().count() > MAX_QUERY_BYTES || value.chars().any(char::is_control) {
                     return Err(request_invalid());
                 }
             }

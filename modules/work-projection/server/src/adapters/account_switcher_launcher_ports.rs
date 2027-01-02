@@ -44,7 +44,7 @@ use super::account_switcher_launcher::{
     SwitcherStartupEntriesPort, plan_args, positional_sql,
 };
 use crate::domain::account_switcher::{
-    AdminWorkspaceKind, AdminWorkspaceTarget, admin_target_allowed,
+    AdminWorkspaceKind, AdminWorkspaceTarget, admin_target_allowed, form_encode,
 };
 use erpx_identity_access_server::public::control_read_plan::plan as identity_plan;
 use erpx_identity_access_server::public::effective_authority::effective_authority_permissions;
@@ -934,6 +934,7 @@ const MODULE_REGISTRY_IDS: &[&str] = &[
     "collaboration",
     "pms",
     "manage_erpx",
+    "catalogue",
 ];
 
 fn is_release_module(module_id: &str) -> bool {
@@ -1011,7 +1012,7 @@ async fn engineering_verified(
     let Some(run) = env("ERPX_ENGINEERING_VERIFICATION_RUN") else {
         return Ok(false);
     };
-    let profile = run.len() == 12
+    let profile = run.chars().count() == 12
         && run.bytes().all(|byte| byte.is_ascii_hexdigit())
         && env("ERPX_ENVIRONMENT").as_deref() == Some("local")
         && env("ERPX_BROWSER_SIMULATION_PORT").as_deref() == Some("3104")
@@ -1250,6 +1251,25 @@ fn finance_entry_values(
     values
 }
 
+fn assets_entry_values(
+    company_id: &str,
+    assignment: &LauncherAssignmentRef,
+    scope: &LauncherStartupScope,
+) -> Vec<Value> {
+    vec![
+        json!(company_id),
+        json!(assignment.id),
+        json!(scope.user_id),
+        json!(assignment.role),
+        json!(assignment.version),
+        json!(assignment.id),
+        json!(scope.user_id),
+        json!(assignment.role),
+        Value::Null,
+        Value::Null,
+    ]
+}
+
 fn expense_presentation_allowed(modules: &[String], permissions: &[String]) -> bool {
     modules.iter().any(|module| module == "finance")
         && permissions
@@ -1432,12 +1452,7 @@ async fn startup_fact(
                 && finance_row_exists(
                     connection,
                     "finance_rd_assets_financial_product_entry",
-                    &finance_entry_values(
-                        company_id,
-                        assignment,
-                        scope,
-                        &[Value::Null, Value::Null],
-                    ),
+                    &assets_entry_values(company_id, assignment, scope),
                 )
                 .await?
                 && permissions
@@ -2927,7 +2942,7 @@ fn worker_startup_entry(path: &str, landing: &str) -> bool {
     // escape that would decode into a forbidden character is refused
     // here by refusing escapes outright (conservative, fail-closed).
     !rest.is_empty()
-        && rest.len() <= 180
+        && rest.chars().count() <= 180
         && !rest.contains(['\\', '/', '?', '#', '%'])
         && !rest.chars().any(|ch| ch.is_control())
         && ![".", "..", "new"].contains(&rest)
@@ -2948,7 +2963,7 @@ fn stock_count_entry(path: &str, landing: &str) -> bool {
         return false;
     };
     !id.is_empty()
-        && id.len() <= 190
+        && id.chars().count() <= 190
         && id
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || "._:-".contains(ch))
@@ -2963,7 +2978,7 @@ fn support_ticket_portal_entry(path: &str) -> bool {
         return false;
     };
     !rest.is_empty()
-        && rest.len() <= 200
+        && rest.chars().count() <= 200
         && !rest.contains(['\\', '/', '?', '#', '%'])
         && !rest.chars().any(|ch| ch.is_control())
         && ![".", "..", "new"].contains(&rest)
@@ -3578,6 +3593,626 @@ fn holding_front_url(value: &str, app: &str) -> Option<String> {
     Some(result)
 }
 
+pub fn company_address_routing(holding_slug: &str) -> bool {
+    matches!(env("ERPX_COMPANY_ADDRESS_ROUTING").as_deref(), Some("enabled"))
+        || env("ERPX_COMPANY_ADDRESS_ROUTING").as_deref() == Some(holding_slug)
+}
+
+pub fn holding_slug_for_host(host: &str) -> Option<&'static str> {
+    match host {
+        "acme.jesadakorn.com" => Some("acme"),
+        "northstar.jesadakorn.com" => Some("northstar"),
+        "admin.jesadakorn.com" => Some("erpx"),
+        "ezze-dev.jesadakorn.com" => Some("ezze"),
+        "acme.erpxbrowser.test:3102" => Some("acme"),
+        "northstar.erpxbrowser.test:3102" => Some("northstar"),
+        "admin.erpxbrowser.test:3102" => Some("erpx"),
+        _ => None,
+    }
+}
+
+const APP_KEYS: &[&str] = &[
+    "apps", "pos", "pms", "finance", "people", "sales", "supply", "assets", "projects", "recruit",
+    "learn", "support", "service", "legal", "manufacturing", "admin", "booking", "portal",
+    "legal-portal", "forms",
+];
+
+fn app_key(value: &str) -> bool {
+    APP_KEYS.contains(&value)
+}
+
+fn owner_root(app: &str) -> &'static str {
+    match app {
+        "finance" => "finance",
+        "people" => "people-organization",
+        "sales" => "customers-sales",
+        "assets" => "services/assets",
+        "projects" => "projects-routines",
+        "recruit" => "people-organization/talent",
+        "learn" => "knowledge/learning",
+        "support" => "customers-sales/customers/service",
+        "service" => "services/field-service",
+        "legal" => "services/legal",
+        "manufacturing" => "production",
+        "admin" => "administration",
+        "pos" => "pos",
+        "pms" => "pms",
+        _ => "",
+    }
+}
+
+fn product_landing(app: &str) -> Option<&'static str> {
+    PRODUCT_DEFINITIONS
+        .iter()
+        .find(|(id, _, _, _, _, _)| *id == app)
+        .map(|(_, _, _, landing, _, _)| *landing)
+}
+
+fn owner_destination(app: &str, tail: &[&str]) -> String {
+    if tail.is_empty() {
+        return product_landing(app)
+            .unwrap_or(if app == "admin" {
+                "administration/technology/organization"
+            } else {
+                ""
+            })
+            .to_owned();
+    }
+    if app == "admin" && tail[0] == "erpx-management" {
+        return tail.join("/");
+    }
+    let root = owner_root(app);
+    let mut parts: Vec<&str> = Vec::new();
+    if !root.is_empty() {
+        parts.push(root);
+    }
+    parts.extend(tail.iter().copied());
+    parts.join("/")
+}
+
+fn valid_segment_name(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    matches!(bytes.next(), Some(byte) if byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+fn reserved_workspace_slug(slug: &str) -> bool {
+    app_key(slug)
+        || matches!(
+            slug,
+            "book"
+                | "customer-portal"
+                | "legal-portal"
+                | "forms"
+                | "departments"
+                | "sso"
+                | "api"
+                | "_next"
+                | "__erpx"
+                | "login"
+                | "logout"
+                | "launch"
+                | "choose-work-role"
+                | "applications"
+                | "account"
+                | "provider"
+                | "platform"
+                | "robots.txt"
+                | "manifest.webmanifest"
+                | "brand"
+                | "fonts"
+                | "vendor"
+        )
+}
+
+fn internal_workspace_base_holding(
+    holding_slug: &str,
+    branch_slug: Option<&str>,
+    department_slug: Option<&str>,
+) -> String {
+    let mut base = format!("/holdings/{holding_slug}");
+    if let Some(branch) = branch_slug {
+        base.push_str(&format!("/branches/{branch}"));
+    }
+    if let Some(department) = department_slug {
+        base.push_str(&format!("/departments/{department}"));
+    }
+    base
+}
+
+fn slug_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))
+}
+
+struct CompanyAddressParts {
+    branch: Option<String>,
+    department: Option<String>,
+    destination: String,
+    tail: Vec<String>,
+}
+
+fn parse_company_address(segments: &[&str]) -> Option<CompanyAddressParts> {
+    let company = segments.first()?;
+    let is_workspace = |value: &str| slug_name(value) && !reserved_workspace_slug(value);
+    if !is_workspace(company) {
+        return None;
+    }
+    let product_index = segments.iter().skip(1).position(|value| app_key(value)).map(|index| index + 1);
+    let index = product_index.unwrap_or(segments.len() - 1);
+    let destination = segments[index];
+    if index < 1 || index > 3 || destination.is_empty() {
+        return None;
+    }
+    if product_index.is_none() && !is_workspace(destination) {
+        return None;
+    }
+    let scope = &segments[1..index];
+    if !scope.iter().all(|value| is_workspace(value)) {
+        return None;
+    }
+    let (branch, department) = match scope.len() {
+        2 => (Some(scope[0].to_owned()), Some(scope[1].to_owned())),
+        _ => (None, None),
+    };
+    Some(CompanyAddressParts {
+        branch,
+        department,
+        destination: destination.to_owned(),
+        tail: segments[index + 1..].iter().map(|part| part.to_string()).collect(),
+    })
+}
+
+fn company_address_path(
+    company: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+    destination: &str,
+    tail: &str,
+) -> String {
+    let mut parts: Vec<&str> = vec![company];
+    if let Some(branch) = branch {
+        parts.push(branch);
+    }
+    if let Some(department) = department {
+        parts.push(department);
+    }
+    parts.push(destination);
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    format!("/{}", parts.join("/"))
+}
+
+fn holding_path_matches(holding_slug: &str, pathname: &str) -> bool {
+    if pathname == "/customer-portal/tickets" || pathname == "/customer-portal/tickets/" {
+        return true;
+    }
+    let parts: Vec<&str> = pathname.split('/').filter(|part| !part.is_empty()).collect();
+    let group = if parts.first() == Some(&"holdings") {
+        parts.get(1).copied()
+    } else if parts.len() >= 3 && parts[0] == "api" && matches!(parts[1], "v1" | "public") && parts[2] == "holdings" {
+        parts.get(3).copied()
+    } else if parts.first() == Some(&"front") {
+        parts.get(1).copied()
+    } else if parts.len() >= 3 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "front" {
+        parts.get(3).copied()
+    } else if matches!(parts.first(), Some(&"book") | Some(&"customer-portal") | Some(&"legal-portal") | Some(&"forms")) {
+        parts.get(1).copied()
+    } else if parts.len() >= 4 && parts[0] == "api" && parts[1] == "public" && matches!(parts[2], "booking" | "marketing") {
+        parts.get(3).copied()
+    } else if parts.len() >= 3 && parts[0] == "api" && matches!(parts[1], "customer-portal" | "legal-portal") {
+        parts.get(2).copied()
+    } else {
+        None
+    };
+    group.is_none_or(|slug| slug == holding_slug)
+}
+
+pub fn parse_holding_route_internal(
+    holding_slug: &str,
+    pathname: &str,
+    company_in_path: bool,
+) -> Option<String> {
+    if holding_origin(holding_slug).is_none()
+        || pathname.bytes().any(|byte| byte == b'\\' || (byte < 0x20) || byte == 0x7f)
+    {
+        return None;
+    }
+    let lowered = pathname.to_ascii_lowercase();
+    if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%00") {
+        return None;
+    }
+    let parts: Vec<&str> = pathname.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.iter().any(|part| matches!(*part, "." | "..")) {
+        return None;
+    }
+    if parts.first() == Some(&"__erpx") {
+        if parts.len() == 3 && app_key(parts[1]) && parts[2] == "erpx-push-sw.js" {
+            return Some("/erpx-push-sw.js".into());
+        }
+        if parts.len() == 6
+            && matches!(parts[1], "pos" | "pms")
+            && parts[2] == "front"
+            && parts[3] == holding_slug
+            && valid_segment_name(parts[4])
+            && parts[5] == "logo"
+        {
+            return Some(format!("/front/{holding_slug}/{}/{}/logo", parts[4], parts[1]));
+        }
+        if !app_key(parts.get(1).copied().unwrap_or_default())
+            || !matches!(parts.get(2), Some(&"api") | Some(&"_next"))
+        {
+            return None;
+        }
+        let internal = format!("/{}", parts[2..].join("/"));
+        return holding_path_matches(holding_slug, &internal).then_some(internal);
+    }
+    if parts.is_empty() {
+        return Some("/product-entry".into());
+    }
+    let system_file = parts[0].starts_with("favicon.")
+        || parts[0].starts_with("icon.")
+        || parts[0].starts_with("icon-")
+        || parts[0].starts_with("apple-icon.")
+        || parts[0].starts_with("manifest.")
+        || parts[0].starts_with("robots.");
+    if matches!(parts[0], "api" | "_next" | "brand" | "fonts" | "vendor" | "erpx-push-sw.js")
+        || system_file
+    {
+        return holding_path_matches(holding_slug, pathname).then(|| pathname.to_owned());
+    }
+    if matches!(parts[0], "sso" | "login" | "account" | "launch" | "choose-work-role" | "applications") {
+        return Some(pathname.to_owned());
+    }
+    if parts[0] == "provider" {
+        return (holding_slug == "erpx").then(|| pathname.to_owned());
+    }
+    if parts[0] == "admin" && matches!(parts.get(1), Some(&"launch") | Some(&"choose-work-role")) {
+        return Some(pathname.to_owned());
+    }
+    if pathname == "/public/launch" {
+        return Some(pathname.to_owned());
+    }
+    let ticket_core = pathname.strip_suffix('/').unwrap_or(pathname);
+    let ticket_parts: Vec<&str> = ticket_core.split('/').filter(|part| !part.is_empty()).collect();
+    let scoped_tickets = ticket_parts.len() == 3
+        && ticket_parts[0] == "customer-portal"
+        && ticket_parts[2] == "tickets";
+    let public_tickets = ticket_parts.len() == 2
+        && ticket_parts[0] == "customer-portal"
+        && ticket_parts[1] == "tickets";
+    if scoped_tickets || public_tickets {
+        if scoped_tickets && ticket_parts[1] != holding_slug {
+            return None;
+        }
+        return Some(format!("/customer-portal/{holding_slug}/tickets"));
+    }
+    if matches!(parts[0], "book" | "customer-portal" | "legal-portal" | "forms") {
+        let rest = if parts.len() > 1 {
+            format!("/{}", parts[1..].join("/"))
+        } else {
+            String::new()
+        };
+        return Some(format!("/{}/{holding_slug}{rest}", parts[0]));
+    }
+    if parts[0] == "holdings" {
+        if !holding_path_matches(holding_slug, pathname) {
+            return None;
+        }
+        let mut dest: &[&str] = if parts.len() > 2 { &parts[2..] } else { &[] };
+        if dest.first() == Some(&"branches") {
+            dest = if dest.len() > 2 { &dest[2..] } else { &[] };
+        }
+        if dest.first() == Some(&"departments") {
+            dest = if dest.len() > 2 { &dest[2..] } else { &[] };
+        }
+        let app = if matches!(dest.first(), Some(&"administration") | Some(&"erpx-management")) {
+            Some("admin")
+        } else {
+            destination_product(&dest.join("/"))
+        };
+        return app.map(|_| pathname.to_owned());
+    }
+    let company = parse_company_address(&parts);
+    if company_in_path {
+        if let Some(address) = &company {
+            if app_key(&address.destination) {
+                if matches!(address.destination.as_str(), "booking" | "portal" | "forms" | "legal-portal") {
+                    return None;
+                }
+                if address.destination == "sales"
+                    && address.tail.first().map(String::as_str) == Some("sales")
+                {
+                    return None;
+                }
+                let mut owner_tail: Vec<&str> = vec![];
+                if address.destination == "sales"
+                    && !address.tail.is_empty()
+                    && !matches!(address.tail[0].as_str(), "customers" | "marketing" | "ecommerce")
+                {
+                    owner_tail.push("sales");
+                }
+                owner_tail.extend(address.tail.iter().map(String::as_str));
+                return Some(format!(
+                    "{}/{}",
+                    internal_workspace_base_holding(holding_slug, address.branch.as_deref(), address.department.as_deref()),
+                    owner_destination(&address.destination, &owner_tail)
+                ));
+            }
+            let destination = address.destination.as_str();
+            let plugin_ok = !destination.is_empty()
+                && destination.len() <= 60
+                && destination.as_bytes()[0].is_ascii_lowercase()
+                && destination.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+            if plugin_ok {
+                return Some(format!(
+                    "{}/home",
+                    internal_workspace_base_holding(holding_slug, address.branch.as_deref(), address.department.as_deref())
+                ));
+            }
+        }
+    }
+    let (mut branch_slug, mut department_slug, mut offset) = (None, None, 0usize);
+    if parts[0] == "departments" {
+        department_slug = parts.get(1).copied();
+        offset = 2;
+    } else if !app_key(parts[0]) {
+        branch_slug = Some(parts[0]);
+        offset = 1;
+        if !app_key(parts.get(offset).copied().unwrap_or_default()) {
+            department_slug = parts.get(offset).copied();
+            offset += 1;
+        }
+    }
+    if branch_slug.is_some_and(|value| !valid_segment_name(value) || reserved_workspace_slug(value))
+        || department_slug
+            .is_some_and(|value| !valid_segment_name(value) || reserved_workspace_slug(value))
+    {
+        return None;
+    }
+    let app = parts.get(offset).copied()?;
+    if !app_key(app) || matches!(app, "booking" | "portal" | "forms" | "legal-portal") {
+        return None;
+    }
+    if branch_slug.is_none() && department_slug.is_none() && parts.len() == 1 {
+        return Some("/product-entry".into());
+    }
+    let tail: Vec<&str> = if parts.len() > offset + 1 { parts[offset + 1..].to_vec() } else { Vec::new() };
+    Some(format!(
+        "{}/{}",
+        internal_workspace_base_holding(holding_slug, branch_slug, department_slug),
+        owner_destination(app, &tail)
+    ))
+}
+
+fn split_value_url(value: &str) -> (String, String, String) {
+    let hash_at = value.find('#');
+    let (before_hash, hash) = match hash_at {
+        Some(index) => (&value[..index], &value[index..]),
+        None => (value, ""),
+    };
+    let (path_and_search, search) = match before_hash.find('?') {
+        Some(index) => (&before_hash[..index], &before_hash[index..]),
+        None => (before_hash, ""),
+    };
+    let pathname = match path_and_search.split_once("://") {
+        Some((_, rest)) => match rest.find('/') {
+            Some(index) => &rest[index..],
+            None => "/",
+        },
+        None => path_and_search,
+    };
+    (pathname.to_owned(), search.to_owned(), hash.to_owned())
+}
+
+fn search_pairs(search: &str) -> Vec<String> {
+    let query = search.strip_prefix('?').unwrap_or(search);
+    if query.is_empty() {
+        Vec::new()
+    } else {
+        query.split('&').filter(|pair| !pair.is_empty()).map(str::to_owned).collect()
+    }
+}
+
+fn search_render(pairs: &[String]) -> String {
+    if pairs.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", pairs.join("&"))
+    }
+}
+
+fn search_set(search: &str, name: &str, value: &str) -> String {
+    let mut pairs: Vec<String> = search_pairs(search)
+        .into_iter()
+        .filter(|pair| pair.split('=').next() != Some(name))
+        .collect();
+    pairs.push(format!("{name}={}", form_encode(value)));
+    search_render(&pairs)
+}
+
+fn search_delete(search: &str, names: &[&str]) -> String {
+    let pairs: Vec<String> = search_pairs(search)
+        .into_iter()
+        .filter(|pair| !names.contains(&pair.split('=').next().unwrap_or_default()))
+        .collect();
+    search_render(&pairs)
+}
+
+pub fn holding_ui_url(value: &str, company: Option<&str>, company_in_path: bool) -> Option<String> {
+    let (pathname, search, hash) = split_value_url(value);
+    let segments: Vec<&str> = pathname.split('/').collect();
+    if segments.get(1) != Some(&"holdings") {
+        return None;
+    }
+    let holding = segments.get(2).copied()?;
+    let origin = holding_origin(holding)?;
+    let mut index = 3;
+    let branch = if segments.get(index) == Some(&"branches")
+        && segments.get(index + 1).is_some_and(|part| !part.is_empty())
+    {
+        let value = segments.get(index + 1).copied();
+        index += 2;
+        value
+    } else {
+        None
+    };
+    let department = if segments.get(index) == Some(&"departments")
+        && segments.get(index + 1).is_some_and(|part| !part.is_empty())
+    {
+        let value = segments.get(index + 1).copied();
+        index += 2;
+        value
+    } else {
+        None
+    };
+    let destination = if segments.len() > index {
+        segments[index..].join("/")
+    } else {
+        "home".to_owned()
+    };
+    let destination = destination.trim_matches('/');
+    let app: &str = if destination == "administration"
+        || destination.starts_with("administration/")
+        || destination == "erpx-management"
+        || destination.starts_with("erpx-management/")
+    {
+        "admin"
+    } else {
+        destination_product(destination)?
+    };
+    let root = owner_root(app);
+    let landing = product_landing(app);
+    if company_in_path && company.is_some() {
+        let company = company.unwrap();
+        let tail: String = if Some(destination) == landing {
+            String::new()
+        } else if !root.is_empty() && (destination == root || destination.starts_with(&format!("{root}/"))) {
+            destination[root.len()..].trim_start_matches('/').to_owned()
+        } else {
+            destination.to_owned()
+        };
+        let tail = if app == "sales" {
+            tail.strip_prefix("sales/")
+                .or_else(|| (tail == "sales").then_some(""))
+                .unwrap_or(&tail)
+                .to_owned()
+        } else {
+            tail
+        };
+        let cleaned = search_delete(&search, &["company", "companyId"]);
+        return Some(format!(
+            "{origin}{}{cleaned}{hash}",
+            company_address_path(company, branch, department, app, &tail)
+        ));
+    }
+    if app == "admin" {
+        let rendered = if branch.is_none() && department.is_none() && company.is_some() {
+            search_set(&search, "company", company.unwrap())
+        } else {
+            search
+        };
+        return Some(format!("{origin}{pathname}{rendered}{hash}"));
+    }
+    let feed = app == "apps" && destination == "home" && branch.is_none() && department.is_none();
+    let tail: String = if landing == Some(destination) && !feed {
+        String::new()
+    } else if !root.is_empty() && (destination == root || destination.starts_with(&format!("{root}/"))) {
+        destination[root.len()..].trim_start_matches('/').to_owned()
+    } else {
+        destination.to_owned()
+    };
+    let mut presentation: Vec<&str> = Vec::new();
+    if let Some(branch) = branch {
+        presentation.push(branch);
+    } else if department.is_some() {
+        presentation.push("departments");
+    }
+    if let Some(department) = department {
+        presentation.push(department);
+    }
+    presentation.push(app);
+    if !tail.is_empty() {
+        presentation.push(&tail);
+    }
+    let rendered = if branch.is_none() && department.is_none() && company.is_some() {
+        search_set(&search, "company", company.unwrap())
+    } else {
+        search
+    };
+    Some(format!("{origin}/{}{rendered}{hash}", presentation.join("/")))
+}
+
+pub fn holding_front_ui_url(value: &str, app: &str, company_in_path: bool) -> Option<String> {
+    let (pathname, search, hash) = split_value_url(value);
+    let mut segments: Vec<&str> = pathname.split('/').filter(|part| !part.is_empty()).collect();
+    if segments.first() == Some(&"front") {
+        segments.remove(0);
+    }
+    if segments.len() < 3 {
+        return None;
+    }
+    let holding = segments[0];
+    let company = segments[1];
+    let origin = holding_origin(holding)?;
+    let mut rest = &segments[2..];
+    if matches!(rest.first(), Some(&"pos") | Some(&"pms")) {
+        rest = &rest[1..];
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let (branch, department, direct_department, tail_start) = match rest[0] {
+        "holding" => (None, None, false, 1),
+        "branches" => {
+            let branch = *rest.get(1)?;
+            if rest.get(2) == Some(&"departments") {
+                let department = *rest.get(3)?;
+                (Some(branch), Some(department), false, 4)
+            } else {
+                (Some(branch), None, false, 2)
+            }
+        }
+        "departments" => {
+            let department = *rest.get(1)?;
+            (None, Some(department), true, 2)
+        }
+        _ => return None,
+    };
+    let tail = rest[tail_start.min(rest.len())..].join("/");
+    if company_in_path {
+        let cleaned = search_delete(&search, &["company", "companyId"]);
+        return Some(format!(
+            "{origin}{}{cleaned}{hash}",
+            company_address_path(company, branch, department, app, &tail)
+        ));
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(branch) = branch {
+        parts.push(branch);
+    } else if direct_department {
+        parts.push("departments");
+    }
+    if let Some(department) = department {
+        parts.push(department);
+    }
+    parts.push(app);
+    if !tail.is_empty() {
+        parts.push(&tail);
+    }
+    let rendered = if rest[0] == "holding" {
+        search_set(&search, "company", company)
+    } else {
+        search
+    };
+    Some(format!("{origin}/{}{rendered}{hash}", parts.join("/")))
+}
+
 /// Real product catalogue: platform definitions, office landings,
 /// startup landings, entry capabilities, deferral, front URLs.
 pub struct CatalogueSwitcherLauncherProductsPort;
@@ -3965,6 +4600,64 @@ mod tests {
     }
 
     #[test]
+    fn finance_entry_values_match_registered_bind_counts() {
+        let assignment = LauncherAssignmentRef {
+            id: "a1".into(),
+            role: "auditor".into(),
+            version: 2,
+            modules: vec!["finance".into()],
+            scope_kind: "holding".into(),
+        };
+        let scope = LauncherStartupScope {
+            scope_kind: "holding".into(),
+            branch_id: None,
+            department_id: None,
+            user_id: "u1".into(),
+            session_id: Some("s1".into()),
+        };
+        let cases = [
+            (
+                "finance_rd_expense_posting_prerequisites_product_entry",
+                finance_entry_values("c1", &assignment, &scope, &[]),
+            ),
+            (
+                "finance_rd_payroll_posting_prerequisites_product_entry",
+                finance_entry_values("c1", &assignment, &scope, &[]),
+            ),
+            (
+                "finance_rd_assets_financial_product_entry",
+                assets_entry_values("c1", &assignment, &scope),
+            ),
+        ];
+        for (kind, values) in cases {
+            assert_eq!(
+                values.len(),
+                erpx_finance_server::public::native_finance_read::read_statement(kind)
+                    .expect(kind)
+                    .bind_count,
+                "{kind}"
+            );
+        }
+        let assets = assets_entry_values("c1", &assignment, &scope);
+        assert!(assets[8].is_null() && assets[9].is_null());
+    }
+
+    #[test]
+    fn registry_ids_match_the_catalogue_json() {
+        let value: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../platform/catalogue/src/module-registry.json"
+        ))
+        .unwrap();
+        let ids: Vec<&str> = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|module| module["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.as_slice(), MODULE_REGISTRY_IDS);
+    }
+
+    #[test]
     fn purchase_purposes_follow_ts_rules() {
         let now = 1_000;
         let active = vec![grant("finance", "active", 100, None)];
@@ -4087,6 +4780,119 @@ mod tests {
     }
 
     #[test]
+    fn holding_route_and_ui_ports_follow_ts_public_profile() {
+        assert_eq!(holding_slug_for_host("acme.jesadakorn.com"), Some("acme"));
+        assert_eq!(holding_slug_for_host("admin.jesadakorn.com"), Some("erpx"));
+        assert_eq!(holding_slug_for_host("unknown.test"), None);
+        assert_eq!(
+            holding_slug_for_host("acme.erpxbrowser.test:3102"),
+            Some("acme")
+        );
+        assert_eq!(
+            holding_slug_for_host("northstar.erpxbrowser.test:3102"),
+            Some("northstar")
+        );
+        assert_eq!(holding_slug_for_host("admin.erpxbrowser.test:3102"), Some("erpx"));
+        assert_eq!(holding_slug_for_host("acme.erpxbrowser.test"), None);
+        assert_eq!(holding_slug_for_host("acme.erpxbrowser.test:3103"), None);
+        assert_eq!(holding_slug_for_host("account.erpxbrowser.test:3102"), None);
+        assert_eq!(holding_slug_for_host("ezze-dev.erpxbrowser.test:3102"), None);
+
+        assert_eq!(
+            parse_holding_route_internal("acme", "/production/manufacturing", false).as_deref(),
+            Some("/holdings/acme/branches/production/production/manufacturing")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/manufacturing/orders", false).as_deref(),
+            Some("/holdings/acme/production/orders")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/bangkok/finance", false).as_deref(),
+            Some("/holdings/acme/branches/bangkok/finance/documents")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/sales/orders", false).as_deref(),
+            Some("/holdings/acme/customers-sales/orders")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/holdings/acme/production/orders", false).as_deref(),
+            Some("/holdings/acme/production/orders")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/holdings/northstar/production/orders", false),
+            None
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/", false).as_deref(),
+            Some("/product-entry")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/account/continue", false).as_deref(),
+            Some("/account/continue")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/unknownslug/manufacturing/orders", false).as_deref(),
+            Some("/holdings/acme/branches/unknownslug/production/orders")
+        );
+        assert_eq!(
+            parse_holding_route_internal("acme", "/comp-a/manufacturing/orders", true).as_deref(),
+            Some("/holdings/acme/production/orders")
+        );
+        assert_eq!(parse_holding_route_internal("unknown", "/sales", false), None);
+
+        assert_eq!(
+            holding_ui_url("/holdings/acme/production/orders/123", None, false).as_deref(),
+            Some("https://acme.jesadakorn.com/manufacturing/orders/123")
+        );
+        assert_eq!(
+            holding_ui_url("/holdings/acme/production/manufacturing", None, false).as_deref(),
+            Some("https://acme.jesadakorn.com/manufacturing")
+        );
+        assert_eq!(
+            holding_ui_url("/holdings/acme/administration/users", Some("c1"), false).as_deref(),
+            Some("https://acme.jesadakorn.com/holdings/acme/administration/users?company=c1")
+        );
+        assert_eq!(
+            holding_ui_url("/holdings/acme/home", None, false).as_deref(),
+            Some("https://acme.jesadakorn.com/apps/home")
+        );
+        assert_eq!(holding_ui_url("/other", None, false), None);
+        assert_eq!(holding_ui_url("/holdings/unknown/production/orders", None, false), None);
+        assert_eq!(
+            holding_ui_url("/holdings/acme/production/orders?companyId=c1&x=1", Some("comp-a"), true)
+                .as_deref(),
+            Some("https://acme.jesadakorn.com/comp-a/manufacturing/orders?x=1")
+        );
+        assert_eq!(
+            holding_ui_url("/holdings/acme/finance/documents", Some("acme-co"), false).as_deref(),
+            Some("https://acme.jesadakorn.com/finance?company=acme-co")
+        );
+        assert_eq!(
+            holding_ui_url(
+                "/holdings/acme/branches/bangkok/departments/accounting/finance/reports/company?tag=a&tag=b#totals",
+                None,
+                false
+            )
+            .as_deref(),
+            Some("https://acme.jesadakorn.com/bangkok/accounting/finance/reports/company?tag=a&tag=b#totals")
+        );
+
+        assert_eq!(
+            holding_front_ui_url("/acme/comp-a/holding/", "pos", false).as_deref(),
+            Some("https://acme.jesadakorn.com/pos?company=comp-a")
+        );
+        assert_eq!(
+            holding_front_ui_url("https://acme.jesadakorn.com/acme/comp-a/holding/", "pos", false)
+                .as_deref(),
+            Some("https://acme.jesadakorn.com/pos?company=comp-a")
+        );
+        assert_eq!(
+            holding_front_ui_url("/acme/comp-a/holding/sale?companyId=x", "pos", true).as_deref(),
+            Some("https://acme.jesadakorn.com/comp-a/pos/sale")
+        );
+    }
+
+    #[test]
     fn office_landings_follow_ts_rules() {
         let rows = destinations();
         assert!(rows.len() > 150, "registry rows: {}", rows.len());
@@ -4190,6 +4996,41 @@ mod tests {
             admin_owner_module("settings", "usage", false),
             "identity_access"
         );
+    }
+
+    #[test]
+    fn entry_path_bounds_count_unicode_scalars() {
+        let landing = "projects-routines/projects/settings/workers";
+        assert!(worker_startup_entry(
+            &format!("{landing}/{}", "é".repeat(180)),
+            landing
+        ));
+        assert!(!worker_startup_entry(
+            &format!("{landing}/{}", "é".repeat(181)),
+            landing
+        ));
+        assert!(worker_startup_entry(
+            &format!("{landing}/{}", "😀".repeat(180)),
+            landing
+        ));
+        let portal = "customers-sales/customers/service/portal";
+        assert!(support_ticket_portal_entry(&format!(
+            "{portal}/{}",
+            "ก".repeat(200)
+        )));
+        assert!(!support_ticket_portal_entry(&format!(
+            "{portal}/{}",
+            "ก".repeat(201)
+        )));
+        let stock = "production/manufacturing/settings/initial-stock";
+        assert!(stock_count_entry(
+            &format!("{stock}/count-{}", "a".repeat(190)),
+            stock
+        ));
+        assert!(!stock_count_entry(
+            &format!("{stock}/count-{}", "a".repeat(191)),
+            stock
+        ));
     }
 
     #[test]

@@ -23,7 +23,7 @@
 //! sub-readers in this file. `UnavailableSetupFacts` (wave-2) stays the
 //! fail-closed default until composition binds a composite.
 use crate::application::hospitality_setup::{HospitalitySetupFacts, SetupFuture};
-use crate::domain::hospitality_setup::{Row, configuration_unavailable};
+use crate::domain::hospitality_setup::{Row, configuration_unavailable, setup_facts_unavailable};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -209,19 +209,41 @@ impl HospitalityOrganizationFacts for PgHospitalityOrganizationFacts {
     }
 }
 
+enum CommerceSource {
+    Legacy(DatabasePool),
+    Owner(Arc<dyn HospitalityCommerceFacts>),
+}
+
 pub struct PgHospitalityCommerceFacts {
-    pool: DatabasePool,
+    source: CommerceSource,
 }
 
 impl PgHospitalityCommerceFacts {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            source: CommerceSource::Legacy(pool),
+        }
+    }
+
+    pub fn split(owner: Arc<dyn HospitalityCommerceFacts>) -> Self {
+        Self {
+            source: CommerceSource::Owner(owner),
+        }
     }
 }
 
 impl HospitalityCommerceFacts for PgHospitalityCommerceFacts {
     fn commerce<'a>(&'a self, company: &'a str) -> SetupFuture<'a, Option<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let CommerceSource::Owner(owner) = &self.source {
+            return owner.commerce(company);
+        }
+        let pool = match &self.source {
+            CommerceSource::Legacy(pool) => pool.clone(),
+            CommerceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         Box::pin(async move {
             finish(
@@ -242,7 +264,16 @@ impl HospitalityCommerceFacts for PgHospitalityCommerceFacts {
     }
 
     fn warehouses<'a>(&'a self, company: &'a str, branch: &'a str) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let CommerceSource::Owner(owner) = &self.source {
+            return owner.warehouses(company, branch);
+        }
+        let pool = match &self.source {
+            CommerceSource::Legacy(pool) => pool.clone(),
+            CommerceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         let branch = branch.to_owned();
         Box::pin(async move {
@@ -266,7 +297,16 @@ impl HospitalityCommerceFacts for PgHospitalityCommerceFacts {
     }
 
     fn products<'a>(&'a self, company: &'a str) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let CommerceSource::Owner(owner) = &self.source {
+            return owner.products(company);
+        }
+        let pool = match &self.source {
+            CommerceSource::Legacy(pool) => pool.clone(),
+            CommerceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         Box::pin(async move {
             finish(
@@ -287,7 +327,16 @@ impl HospitalityCommerceFacts for PgHospitalityCommerceFacts {
     }
 
     fn stock<'a>(&'a self, company: &'a str, branch: &'a str) -> SetupFuture<'a, Option<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let CommerceSource::Owner(owner) = &self.source {
+            return owner.stock(company, branch);
+        }
+        let pool = match &self.source {
+            CommerceSource::Legacy(pool) => pool.clone(),
+            CommerceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         let branch = branch.to_owned();
         Box::pin(async move {
@@ -311,19 +360,41 @@ impl HospitalityCommerceFacts for PgHospitalityCommerceFacts {
     }
 }
 
+enum PosSource {
+    Legacy(DatabasePool),
+    Owner(Arc<dyn HospitalityPosFacts>),
+}
+
 pub struct PgHospitalityPosFacts {
-    pool: DatabasePool,
+    source: PosSource,
 }
 
 impl PgHospitalityPosFacts {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            source: PosSource::Legacy(pool),
+        }
+    }
+
+    pub fn split(owner: Arc<dyn HospitalityPosFacts>) -> Self {
+        Self {
+            source: PosSource::Owner(owner),
+        }
     }
 }
 
 impl HospitalityPosFacts for PgHospitalityPosFacts {
     fn settings<'a>(&'a self, company: &'a str) -> SetupFuture<'a, Option<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let PosSource::Owner(owner) = &self.source {
+            return owner.settings(company);
+        }
+        let pool = match &self.source {
+            PosSource::Legacy(pool) => pool.clone(),
+            PosSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         Box::pin(async move {
             finish(
@@ -344,7 +415,16 @@ impl HospitalityPosFacts for PgHospitalityPosFacts {
     }
 
     fn registers<'a>(&'a self, company: &'a str, branch: &'a str) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let PosSource::Owner(owner) = &self.source {
+            return owner.registers(company, branch);
+        }
+        let pool = match &self.source {
+            PosSource::Legacy(pool) => pool.clone(),
+            PosSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         let branch = branch.to_owned();
         Box::pin(async move {
@@ -368,7 +448,16 @@ impl HospitalityPosFacts for PgHospitalityPosFacts {
     }
 
     fn tables<'a>(&'a self, company: &'a str, branch: &'a str) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let PosSource::Owner(owner) = &self.source {
+            return owner.tables(company, branch);
+        }
+        let pool = match &self.source {
+            PosSource::Legacy(pool) => pool.clone(),
+            PosSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         let branch = branch.to_owned();
         Box::pin(async move {
@@ -437,13 +526,26 @@ impl HospitalityIdentityFacts for PgHospitalityIdentityFacts {
     }
 }
 
+enum FinanceSource {
+    Legacy(DatabasePool),
+    Owner(Arc<dyn HospitalityFinanceFacts>),
+}
+
 pub struct PgHospitalityFinanceFacts {
-    pool: DatabasePool,
+    source: FinanceSource,
 }
 
 impl PgHospitalityFinanceFacts {
     pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+        Self {
+            source: FinanceSource::Legacy(pool),
+        }
+    }
+
+    pub fn split(owner: Arc<dyn HospitalityFinanceFacts>) -> Self {
+        Self {
+            source: FinanceSource::Owner(owner),
+        }
     }
 }
 
@@ -454,7 +556,16 @@ impl HospitalityFinanceFacts for PgHospitalityFinanceFacts {
         date: &'a str,
         date2: &'a str,
     ) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let FinanceSource::Owner(owner) = &self.source {
+            return owner.periods(company, date, date2);
+        }
+        let pool = match &self.source {
+            FinanceSource::Legacy(pool) => pool.clone(),
+            FinanceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         let date = date.to_owned();
         let date2 = date2.to_owned();
@@ -481,7 +592,16 @@ impl HospitalityFinanceFacts for PgHospitalityFinanceFacts {
     }
 
     fn charts<'a>(&'a self, company: &'a str) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let FinanceSource::Owner(owner) = &self.source {
+            return owner.charts(company);
+        }
+        let pool = match &self.source {
+            FinanceSource::Legacy(pool) => pool.clone(),
+            FinanceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         Box::pin(async move {
             finish(
@@ -502,7 +622,16 @@ impl HospitalityFinanceFacts for PgHospitalityFinanceFacts {
     }
 
     fn accounts<'a>(&'a self, company: &'a str) -> SetupFuture<'a, Vec<Row>> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
+        if let FinanceSource::Owner(owner) = &self.source {
+            return owner.accounts(company);
+        }
+        let pool = match &self.source {
+            FinanceSource::Legacy(pool) => pool.clone(),
+            FinanceSource::Owner(_) => {
+                return Box::pin(async move { Err(setup_facts_unavailable()) });
+            }
+        };
+        let unit = PgUnitOfWork::new(pool);
         let company = company.to_owned();
         Box::pin(async move {
             finish(
@@ -520,6 +649,63 @@ impl HospitalityFinanceFacts for PgHospitalityFinanceFacts {
                 .await,
             )
         })
+    }
+}
+
+pub struct UnavailableHospitalityCommerceFacts;
+
+impl HospitalityCommerceFacts for UnavailableHospitalityCommerceFacts {
+    fn commerce<'a>(&'a self, _company: &'a str) -> SetupFuture<'a, Option<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn warehouses<'a>(&'a self, _company: &'a str, _branch: &'a str) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn products<'a>(&'a self, _company: &'a str) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn stock<'a>(&'a self, _company: &'a str, _branch: &'a str) -> SetupFuture<'a, Option<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+}
+
+pub struct UnavailableHospitalityPosFacts;
+
+impl HospitalityPosFacts for UnavailableHospitalityPosFacts {
+    fn settings<'a>(&'a self, _company: &'a str) -> SetupFuture<'a, Option<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn registers<'a>(&'a self, _company: &'a str, _branch: &'a str) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn tables<'a>(&'a self, _company: &'a str, _branch: &'a str) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+}
+
+pub struct UnavailableHospitalityFinanceFacts;
+
+impl HospitalityFinanceFacts for UnavailableHospitalityFinanceFacts {
+    fn periods<'a>(
+        &'a self,
+        _company: &'a str,
+        _date: &'a str,
+        _date2: &'a str,
+    ) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn charts<'a>(&'a self, _company: &'a str) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
+    }
+
+    fn accounts<'a>(&'a self, _company: &'a str) -> SetupFuture<'a, Vec<Row>> {
+        Box::pin(async move { Err(setup_facts_unavailable()) })
     }
 }
 
@@ -542,6 +728,26 @@ impl PgHospitalitySetupFacts {
             Arc::new(PgHospitalityPosFacts::new(pool.clone())),
             Arc::new(PgHospitalityIdentityFacts::new(pool.clone())),
             Arc::new(PgHospitalityFinanceFacts::new(pool)),
+        )
+    }
+
+    pub fn legacy(pool: DatabasePool) -> Self {
+        Self::new(pool)
+    }
+
+    pub fn split(
+        organization: Arc<dyn HospitalityOrganizationFacts>,
+        commerce: PgHospitalityCommerceFacts,
+        pos: PgHospitalityPosFacts,
+        identity: Arc<dyn HospitalityIdentityFacts>,
+        finance: PgHospitalityFinanceFacts,
+    ) -> Self {
+        Self::from_ports(
+            organization,
+            Arc::new(commerce),
+            Arc::new(pos),
+            identity,
+            Arc::new(finance),
         )
     }
 
@@ -874,6 +1080,142 @@ mod tests {
                 "tables",
                 "stock",
                 "company_name",
+            ]
+        );
+    }
+
+    struct MarkerFinance;
+
+    impl HospitalityFinanceFacts for MarkerFinance {
+        fn periods<'a>(
+            &'a self,
+            _c: &'a str,
+            _d: &'a str,
+            _d2: &'a str,
+        ) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move {
+                let mut row = Row::new();
+                row.insert("id".into(), Value::String("owner-period".into()));
+                Ok(vec![row])
+            })
+        }
+        fn charts<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move {
+                let mut row = Row::new();
+                row.insert("id".into(), Value::String("owner-chart".into()));
+                Ok(vec![row])
+            })
+        }
+        fn accounts<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move {
+                let mut row = Row::new();
+                row.insert("id".into(), Value::String("owner-account".into()));
+                Ok(vec![row])
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn split_finance_delegates_to_owner_port() {
+        let facts = PgHospitalityFinanceFacts::split(Arc::new(MarkerFinance));
+        let periods = facts.periods("c", "2026-11-28", "2026-11-28").await.unwrap();
+        assert_eq!(
+            periods[0].get("id"),
+            Some(&Value::String("owner-period".into()))
+        );
+        let charts = facts.charts("c").await.unwrap();
+        assert_eq!(
+            charts[0].get("id"),
+            Some(&Value::String("owner-chart".into()))
+        );
+        let accounts = facts.accounts("c").await.unwrap();
+        assert_eq!(
+            accounts[0].get("id"),
+            Some(&Value::String("owner-account".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_split_ports_fail_closed() {
+        let finance = UnavailableHospitalityFinanceFacts;
+        assert_eq!(
+            finance
+                .periods("c", "2026-11-28", "2026-11-28")
+                .await
+                .unwrap_err()
+                .code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            finance.charts("c").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            finance.accounts("c").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        let pos = UnavailableHospitalityPosFacts;
+        assert_eq!(
+            pos.settings("c").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            pos.registers("c", "b").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            pos.tables("c", "b").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        let commerce = UnavailableHospitalityCommerceFacts;
+        assert_eq!(
+            commerce.commerce("c").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            commerce.products("c").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            commerce.warehouses("c", "b").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+        assert_eq!(
+            commerce.stock("c", "b").await.unwrap_err().code,
+            "PMS_SETUP_FACTS_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn split_composite_delegates_in_scope_facts_to_owners() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let facts = PgHospitalitySetupFacts::split(
+            Arc::new(StubOrg(log.clone())),
+            PgHospitalityCommerceFacts::split(Arc::new(StubCommerce(log.clone()))),
+            PgHospitalityPosFacts::split(Arc::new(StubPos(log.clone()))),
+            Arc::new(StubIdentity(log.clone())),
+            PgHospitalityFinanceFacts::split(Arc::new(StubFinance(log.clone()))),
+        );
+        facts.charts("c").await.unwrap();
+        facts.accounts("c").await.unwrap();
+        facts
+            .periods("c", "2026-11-28", "2026-11-28")
+            .await
+            .unwrap();
+        facts.registers("c", "b").await.unwrap();
+        facts.tables("c", "b").await.unwrap();
+        facts.commerce("c").await.unwrap();
+        facts.products("c").await.unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "charts",
+                "accounts",
+                "periods",
+                "registers",
+                "tables",
+                "commerce",
+                "products",
             ]
         );
     }

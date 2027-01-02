@@ -43,8 +43,10 @@ pub struct MoneyReadsTarget {
     pub holding_slug: String,
 }
 
+type MoneyReaders = BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>;
+
 struct MoneyState {
-    targets: BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>,
+    targets: MoneyReaders,
 }
 
 fn missing() -> BusinessError {
@@ -120,11 +122,11 @@ fn actor(headers: &HeaderMap) -> Result<MoneyActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (MoneyReadsTarget, Arc<dyn PayrollMoneyRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>, BusinessError> {
+) -> Result<MoneyReaders, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || configured
                 .insert((target.host.clone(), target.holding_slug.clone()), reader)
@@ -139,7 +141,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), Arc<dyn PayrollMoneyRead>>) -> Router {
+fn finish(configured: MoneyReaders) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payroll/payslips",
@@ -199,7 +201,7 @@ fn reader_for<'a>(
     slug: &str,
 ) -> Result<&'a Arc<dyn PayrollMoneyRead>, BusinessError> {
     let host = unique(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -240,7 +242,7 @@ async fn payslips(
         let rows: Vec<PayslipListItem> = reader
             .payslips(&who.company_id, &who.user_id, None, broad)
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(rows).map_err(|_| invalid())?)
+        serde_json::to_value(rows).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -262,7 +264,7 @@ async fn run_payslips(
         let rows: Vec<PayslipListItem> = reader
             .payslips(&who.company_id, &who.user_id, Some(&run_id), broad)
             .await?;
-        Ok::<_, BusinessError>(serde_json::to_value(rows).map_err(|_| invalid())?)
+        serde_json::to_value(rows).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -285,7 +287,7 @@ async fn payslip_detail(
             .payslip(&who.company_id, &who.user_id, &id, broad)
             .await?
             .ok_or_else(payslip_not_found)?;
-        Ok::<_, BusinessError>(serde_json::to_value(detail).map_err(|_| invalid())?)
+        serde_json::to_value(detail).map_err(|_| invalid())
     }
     .await;
     match result {
@@ -368,7 +370,9 @@ async fn advances(
         let options = reader
             .advance_options(&who.company_id, &who.user_id, privileged)
             .await?;
-        Ok::<_, BusinessError>(json!({"items": items, "options": options}))
+        Ok::<_, BusinessError>(
+            json!({"items": items, "options": options, "actor": advance_actor(&who)}),
+        )
     }
     .await;
     match result {
@@ -376,6 +380,27 @@ async fn advances(
         Ok(data) => ok(data, false),
         Err(error) => error_response(error),
     }
+}
+
+fn advance_actor(who: &MoneyActor) -> Value {
+    let permissions: Vec<&str> = ["payroll.approve", "payroll.prepare", "self.requests"]
+        .into_iter()
+        .filter(|&permission| who.has(permission))
+        .collect();
+    json!({"userId": who.user_id, "permissions": permissions})
+}
+
+fn recovery_actor(who: &MoneyActor) -> Value {
+    let permissions: Vec<&str> = [
+        "payroll.prepare",
+        "payroll.approve",
+        "self.requests",
+        "finance.approve",
+    ]
+    .into_iter()
+    .filter(|&permission| who.has(permission))
+    .collect();
+    json!({"userId": who.user_id, "permissions": permissions})
 }
 
 fn recovery_policy() -> Result<Value, BusinessError> {
@@ -408,6 +433,7 @@ async fn recoveries(
             "items": items,
             "events": events,
             "policy": recovery_policy()?,
+            "actor": recovery_actor(&who),
         }))
     }
     .await;
@@ -428,12 +454,9 @@ async fn recovery_agreement(
         let reader = reader_for(&state, &headers, &slug)?;
         let who = actor(&headers)?;
         let broad = recovery_broad(&who)?;
-        let items = reader
-            .recovery_items(&who.company_id, &who.user_id, broad)
-            .await?;
-        let row = items
-            .iter()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        let row = reader
+            .recovery_item(&who.company_id, &who.user_id, &id, broad)
+            .await?
             .ok_or_else(recovery_not_found)?;
         let html = row
             .get("consent_html")
@@ -583,6 +606,25 @@ mod tests {
                     "consent_html": "<html>agreement</html>",
                     "consent_sha256": "cafe",
                 })])
+            })
+        }
+
+        fn recovery_item<'a>(
+            &'a self,
+            _company: &'a str,
+            _user: &'a str,
+            id: &'a str,
+            _broad: bool,
+        ) -> MoneyReadFuture<'a, Option<Value>> {
+            let found = id == "rec-1";
+            Box::pin(async move {
+                Ok(found.then(|| {
+                    json!({
+                        "id": "rec-1",
+                        "consent_html": "<html>agreement</html>",
+                        "consent_sha256": "cafe",
+                    })
+                }))
             })
         }
 
@@ -763,6 +805,17 @@ mod tests {
         assert_eq!(agreement.2, "<html>agreement</html>");
         assert!(agreement.1.contains("x-content-sha256: cafe"));
 
+        let missing_agreement = http(
+            addr,
+            get(
+                &format!("{base}/payroll/recoveries/rec-missing/agreement"),
+                "payroll.read",
+            ),
+        )
+        .await;
+        assert_eq!(missing_agreement.0, 404, "{}", missing_agreement.2);
+        assert!(missing_agreement.2.contains("PAYROLL_RECOVERY_NOT_FOUND"));
+
         let run_slips = http(
             addr,
             get(
@@ -772,6 +825,110 @@ mod tests {
         )
         .await;
         assert_eq!(run_slips.0, 200, "{}", run_slips.2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn advances_actor_context_carries_only_applicable_permissions() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let base = "/api/v1/holdings/acme/people/payroll/advances";
+
+        let reader = http(addr, get(base, "payroll.read")).await;
+        assert_eq!(reader.0, 200, "{}", reader.2);
+        let reader_json: Value = serde_json::from_str(&reader.2).unwrap();
+        assert_eq!(reader_json["data"]["actor"]["userId"], "user-1");
+        assert_eq!(reader_json["data"]["actor"]["permissions"], json!([]));
+
+        let actor = http(
+            addr,
+            get(
+                base,
+                "people.view,self.requests,payroll.read,payroll.prepare,payroll.approve",
+            ),
+        )
+        .await;
+        assert_eq!(actor.0, 200, "{}", actor.2);
+        let actor_json: Value = serde_json::from_str(&actor.2).unwrap();
+        assert_eq!(
+            actor_json["data"]["actor"],
+            json!({"userId": "user-1", "permissions": ["payroll.approve", "payroll.prepare", "self.requests"]})
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recoveries_actor_context_carries_only_applicable_permissions() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let base = "/api/v1/holdings/acme/people/payroll/recoveries";
+
+        let reader = http(addr, get(base, "payroll.read")).await;
+        assert_eq!(reader.0, 200, "{}", reader.2);
+        let reader_json: Value = serde_json::from_str(&reader.2).unwrap();
+        assert_eq!(reader_json["data"]["actor"]["userId"], "user-1");
+        assert_eq!(reader_json["data"]["actor"]["permissions"], json!([]));
+
+        let actor = http(
+            addr,
+            get(
+                base,
+                "people.view,finance.approve,self.requests,payroll.read,payroll.prepare,payroll.approve",
+            ),
+        )
+        .await;
+        assert_eq!(actor.0, 200, "{}", actor.2);
+        let actor_json: Value = serde_json::from_str(&actor.2).unwrap();
+        assert_eq!(
+            actor_json["data"]["actor"],
+            json!({"userId": "user-1", "permissions": ["payroll.prepare", "payroll.approve", "self.requests", "finance.approve"]})
+        );
+
+        let denied = http(addr, get(base, "people.view")).await;
+        assert_eq!(denied.0, 403, "{}", denied.2);
+        assert!(denied.2.contains("PERMISSION_REQUIRED"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recoveries_disclose_finance_approve_only_actor() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let finance = http(
+            addr,
+            get(
+                "/api/v1/holdings/acme/people/payroll/recoveries",
+                "finance.approve",
+            ),
+        )
+        .await;
+        assert_eq!(finance.0, 200, "{}", finance.2);
+        let body: Value = serde_json::from_str(&finance.2).unwrap();
+        assert_eq!(
+            body["data"]["actor"],
+            json!({"userId": "user-1", "permissions": ["finance.approve"]})
+        );
+        assert_eq!(body["data"]["items"][0]["id"], "rec-1");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recoveries_branch_scoped_finance_actor_is_denied_without_disclosure() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let scoped = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/payroll/recoveries HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\
+             x-erpx-context-company: acme-co\r\nx-erpx-context-user: user-1\r\n\
+             x-erpx-context-assignment: assign-1\r\nx-erpx-context-permissions: finance.approve\r\n\
+             x-erpx-workspace-branch: br-1\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(scoped.0, 403, "{}", scoped.2);
+        assert!(scoped.2.contains("PERMISSION_REQUIRED"));
+        assert!(!scoped.2.contains("\"actor\""));
+        assert!(!scoped.2.contains("rec-1"));
         server.abort();
     }
 

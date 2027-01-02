@@ -236,9 +236,9 @@ pub(crate) fn validate_admission(
         return Err(PdfVerificationFailure::AdmissionLimit);
     }
     if snapshot.authorization_revision.is_empty()
-        || snapshot.authorization_revision.len() > 200
+        || snapshot.authorization_revision.chars().count() > 200
         || snapshot.trust_revision.is_empty()
-        || snapshot.trust_revision.len() > 200
+        || snapshot.trust_revision.chars().count() > 200
         || !is_sha256(&snapshot.document_checksum_sha256)
     {
         return Err(PdfVerificationFailure::InvalidSnapshot);
@@ -276,5 +276,5 @@ pub(crate) fn validate_admission(
 }
 
 fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

@@ -16,7 +16,7 @@ impl ProfileTag {
 }
 pub(crate) fn valid_key_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 80
+        && id.chars().count() <= 80
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

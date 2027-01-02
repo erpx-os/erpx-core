@@ -233,11 +233,24 @@ fn export_response(
     exported: FinanceRetainedExport,
     headers: ExportHeaders,
 ) -> Result<Response, BusinessError> {
+    if exported.filename.is_empty()
+        || exported
+            .filename
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '"' | '\\'))
+    {
+        return Err(unavailable());
+    }
     let disposition =
         HeaderValue::from_str(&format!("attachment; filename=\"{}\"", exported.filename))
             .map_err(|_| unavailable())?;
+    let content_length = exported.content.len();
     let mut response = (StatusCode::OK, exported.content).into_response();
     let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&content_length.to_string()).map_err(|_| unavailable())?,
+    );
     response_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(headers.content_type),
@@ -275,7 +288,7 @@ impl FinanceExportWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -816,6 +829,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn statement_export_headers_represent_retained_bytes_without_private_ids() {
+        let backend = FakeBackend {
+            exported: FinanceRetainedExport {
+                content: "abc".to_owned(),
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                    .to_owned(),
+                filename: "financial-statements-edition-4.html".to_owned(),
+            },
+            error: None,
+        };
+        let state = fake_state(backend);
+        let (status, headers, body) = body_text(
+            state
+                .statement_package_export(&headers(), "acme", "package-1", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "abc");
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
+        assert_eq!(
+            headers["x-content-sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            headers["content-disposition"],
+            "attachment; filename=\"financial-statements-edition-4.html\""
+        );
+        for value in headers.values() {
+            assert!(!value.to_str().unwrap_or_default().contains("package-1"));
+        }
+    }
+
+    #[tokio::test]
     async fn unknown_host_query_and_backend_errors_map_to_ts_statuses() {
         let state = fake_state(FakeBackend::ok());
         let mut foreign = HeaderMap::new();
@@ -855,6 +903,45 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn scope_and_stale_stamp_errors_map_without_export_bytes() {
+        let denied = fake_state(FakeBackend {
+            exported: FakeBackend::ok().exported,
+            error: Some((
+                FailureKind::Forbidden,
+                "COMPANY_FINANCE_REQUIRED",
+                "Use a current Company Finance assignment.",
+            )),
+        });
+        let (status, _, body) = body_text(
+            denied
+                .report_snapshot_export(&headers(), "acme", "snapshot-1", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("COMPANY_FINANCE_REQUIRED"));
+        assert!(!body.contains("abc"));
+
+        let stale = fake_state(FakeBackend {
+            exported: FakeBackend::ok().exported,
+            error: Some((
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            )),
+        });
+        let (status, _, body) = body_text(
+            stale
+                .statement_package_export(&headers(), "acme", "package-1", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("WORK_CONTEXT_CHANGED"));
+        assert!(!body.contains("abc"));
     }
 
     #[test]

@@ -2538,12 +2538,12 @@ async fn final_root_projection_sources_match_native_oracle_under_postgres_fence(
     })
     .await;
 }
-#[path = "../../support/rust-postgres.rs"]
-mod generic_bind_pg;
 
 #[tokio::test]
 async fn generic_bind_workflow_steps_once_and_recovers_its_receipt() {
-    use erpx_platform_composition::generic_attachment_bind::{GenericBindOwner, bind_in_unit};
+    use erpx_platform_composition::generic_attachment_bind::{
+        BindInUnit, GenericBindOwner, bind_in_unit,
+    };
     use erpx_platform_runtime_server::public::postgres::{
         MigrationTrack, load_migrations, migrate_database,
     };
@@ -2703,7 +2703,7 @@ async fn generic_bind_workflow_steps_once_and_recovers_its_receipt() {
         }
     }
 
-    generic_bind_pg::with_database(2, |pool| async move {
+    facts::account::database::with_database(2, |pool| async move {
         let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../migrations/postgres");
         let track = MigrationTrack::HoldingWrite;
@@ -2738,10 +2738,10 @@ async fn generic_bind_workflow_steps_once_and_recovers_its_receipt() {
             .execute(&mut *first)
             .await
             .unwrap();
-        let expected = bind_in_unit(
-            &mut first, &mut Authority { deny_replay: false }, &TestClock,
-            &mut Ids, &mut Owner { deny_replay: false }, &company, "actor", "set-1", "generic-files-bind", 1,
-        )
+        let expected = bind_in_unit(BindInUnit {
+            connection: &mut first, authority: &mut Authority { deny_replay: false }, clock: &TestClock,
+            identifiers: &mut Ids, owner: &mut Owner { deny_replay: false }, company: &company, actor_id: "actor", set_id: "set-1", key: "generic-files-bind", expected: 1,
+        })
         .await
         .unwrap();
         assert_eq!(expected.version, 2);
@@ -2752,26 +2752,26 @@ async fn generic_bind_workflow_steps_once_and_recovers_its_receipt() {
             .execute(&mut *retry)
             .await
             .unwrap();
-        let replay = bind_in_unit(
-            &mut retry, &mut Authority { deny_replay: false }, &TestClock,
-            &mut Ids, &mut Owner { deny_replay: false }, &company, "actor", "set-1", "generic-files-bind", 1,
-        )
+        let replay = bind_in_unit(BindInUnit {
+            connection: &mut retry, authority: &mut Authority { deny_replay: false }, clock: &TestClock,
+            identifiers: &mut Ids, owner: &mut Owner { deny_replay: false }, company: &company, actor_id: "actor", set_id: "set-1", key: "generic-files-bind", expected: 1,
+        })
         .await
         .unwrap();
         assert_eq!(replay, expected);
-        let denied = bind_in_unit(
-            &mut retry, &mut Authority { deny_replay: true }, &TestClock,
-            &mut Ids, &mut Owner { deny_replay: false }, &company, "actor", "set-1", "generic-files-bind", 1,
-        )
+        let denied = bind_in_unit(BindInUnit {
+            connection: &mut retry, authority: &mut Authority { deny_replay: true }, clock: &TestClock,
+            identifiers: &mut Ids, owner: &mut Owner { deny_replay: false }, company: &company, actor_id: "actor", set_id: "set-1", key: "generic-files-bind", expected: 1,
+        })
         .await;
         assert!(matches!(
             denied,
             Err(PgTransactionError::Business(error)) if error.code == "FILES_TEST_READ_DENIED"
         ));
-        let owner_denied = bind_in_unit(
-            &mut retry, &mut Authority { deny_replay: false }, &TestClock,
-            &mut Ids, &mut Owner { deny_replay: true }, &company, "actor", "set-1", "generic-files-bind", 1,
-        )
+        let owner_denied = bind_in_unit(BindInUnit {
+            connection: &mut retry, authority: &mut Authority { deny_replay: false }, clock: &TestClock,
+            identifiers: &mut Ids, owner: &mut Owner { deny_replay: true }, company: &company, actor_id: "actor", set_id: "set-1", key: "generic-files-bind", expected: 1,
+        })
         .await;
         assert!(matches!(
             owner_denied,

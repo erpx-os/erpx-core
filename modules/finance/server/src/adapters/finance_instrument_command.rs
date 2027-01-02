@@ -375,7 +375,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -422,7 +422,7 @@ fn positive_money(value: &str) -> bool {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || value.contains('.') && (fraction.is_empty() || fraction.len() > 2)
+        || value.contains('.') && (fraction.is_empty() || fraction.chars().count() > 2)
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return false;
@@ -469,16 +469,14 @@ pub fn validate_edition_input(
     {
         return Err(validation_failed());
     }
-    if let Some(first_due) = &input.first_due_date {
-        if !valid_date(first_due) || first_due.as_str() <= input.start_date.as_str() {
+    if let Some(first_due) = &input.first_due_date
+        && (!valid_date(first_due) || first_due.as_str() <= input.start_date.as_str()) {
             return Err(validation_failed());
         }
-    }
-    if let Some(principal) = &input.principal {
-        if !positive_money(principal) {
+    if let Some(principal) = &input.principal
+        && !positive_money(principal) {
             return Err(validation_failed());
         }
-    }
     if kind == InstrumentKind::Loan && input.principal.is_none() {
         return Err(validation_failed());
     }
@@ -625,7 +623,7 @@ fn dimensions_json(dimensions: &BTreeMap<String, String>) -> String {
 fn edition_input_json(prepared: &PreparedEdition) -> String {
     let d = &prepared.domain;
     let mut out = String::from("{");
-    let mut push = |out: &mut String, first: &mut bool, key: &str, raw: String| {
+    let push = |out: &mut String, first: &mut bool, key: &str, raw: String| {
         if !*first {
             out.push(',');
         }
@@ -923,6 +921,16 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct Receipt<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 /// Commit the workflow receipt envelope on the caller's unit
 /// through the admitted `finance_command_receipt` kind, with the
 /// retained TS `nativeFinanceCommit` values. The business writes
@@ -931,17 +939,20 @@ async fn replay_decide(
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinanceInstrumentCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    receipt: Receipt<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Receipt {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = receipt;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1066,14 +1077,11 @@ struct EditionRow {
 }
 
 struct RunRow {
-    id: String,
     instrument_id: String,
-    kind: String,
     ordinal: i64,
     version: i64,
     status: String,
     input_json: String,
-    result_json: String,
     source_hash: String,
     bank_transaction_id: String,
     journal_id: Option<String>,
@@ -1117,7 +1125,6 @@ struct HistoryRow {
 }
 
 struct PeriodRow {
-    id: String,
     state: String,
     start_date: String,
     end_date: String,
@@ -1189,14 +1196,11 @@ async fn read_run(
         .await?;
     row.map(|row| {
         Ok(RunRow {
-            id: row.try_get("id")?,
             instrument_id: row.try_get("instrument_id")?,
-            kind: row.try_get("kind")?,
             ordinal: row.try_get("ordinal")?,
             version: row.try_get("version")?,
             status: row.try_get("status")?,
             input_json: row.try_get("input_json")?,
-            result_json: row.try_get("result_json")?,
             source_hash: row.try_get("source_hash")?,
             bank_transaction_id: row.try_get("bank_transaction_id")?,
             journal_id: row.try_get("journal_id")?,
@@ -1354,7 +1358,6 @@ async fn read_period(
         .await?;
     row.map(|row| {
         Ok(PeriodRow {
-            id: row.try_get("id")?,
             state: row.try_get("state")?,
             start_date: row.try_get("start_date")?,
             end_date: row.try_get("end_date")?,
@@ -1890,14 +1893,13 @@ async fn run_evidence(
             "Post a scheduled instalment on or after its due date.",
         ));
     }
-    if let Some(last) = rows.last() {
-        if run.entry_date < last.entry_date {
+    if let Some(last) = rows.last()
+        && run.entry_date < last.entry_date {
             return Err(invalid(
                 "INSTRUMENT_SEQUENCE",
                 "Payments must follow their retained accounting dates.",
             ));
         }
-    }
     let signed = -units_of(&result.payment)?;
     let bank = bank_evidence(
         c,
@@ -1975,6 +1977,15 @@ async fn run_evidence(
     })
 }
 
+struct Journal<'a> {
+    chart_id: &'a str,
+    period_id: &'a str,
+    entry_date: &'a str,
+    currency: &'a str,
+    lines: &'a [JournalLineDraft],
+    key: &'a CommandKey,
+}
+
 /// TS journal preparation retained checks (chart, period, money
 /// scale, line balance and precision, active posting accounts),
 /// specialised to the instrument identity FX: configuration has
@@ -1984,13 +1995,16 @@ async fn run_evidence(
 async fn validate_journal(
     c: &mut PgConnection,
     actor: &FinanceInstrumentCommandActor,
-    chart_id: &str,
-    period_id: &str,
-    entry_date: &str,
-    currency: &str,
-    lines: &[JournalLineDraft],
-    key: &CommandKey,
+    check: Journal<'_>,
 ) -> Result<(String, String), Error> {
+    let Journal {
+        chart_id,
+        period_id,
+        entry_date,
+        currency,
+        lines,
+        key,
+    } = check;
     let chart_sql = plan_sql(RD_ACTIVE_CHART_BASE_CURRENCY, 2).await?;
     let chart = sqlx::query(sqlx::AssertSqlSafe(chart_sql))
         .bind(chart_id)
@@ -2120,7 +2134,16 @@ async fn insert_journal(
     now: i64,
 ) -> Result<String, Error> {
     let (journal_id, number) = validate_journal(
-        c, actor, chart_id, period_id, entry_date, currency, lines, key,
+        c,
+        actor,
+        Journal {
+            chart_id,
+            period_id,
+            entry_date,
+            currency,
+            lines,
+            key,
+        },
     )
     .await?;
     let result = sqlx::query(
@@ -2371,12 +2394,14 @@ pub async fn prepare_instrument(
         validate_journal(
             c,
             actor,
-            &prepared.domain.chart_id,
-            &prepared.period_id,
-            &prepared.domain.start_date,
-            &prepared.domain.currency,
-            &lines,
-            command,
+            Journal {
+                chart_id: &prepared.domain.chart_id,
+                period_id: &prepared.period_id,
+                entry_date: &prepared.domain.start_date,
+                currency: &prepared.domain.currency,
+                lines: &lines,
+                key: command,
+            },
         )
         .await?;
     }
@@ -2388,19 +2413,43 @@ pub async fn prepare_instrument(
         principal: evidence.calculation.principal.clone(),
     };
     let hash = fingerprint(actor, PREPARE_OPERATION, &id, &input_json);
-    commit_receipt(c, actor, PREPARE_OPERATION, &id, 1, &hash, command, now, &result).await
+    commit_receipt(
+        c,
+        actor,
+        Receipt {
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
+}
+
+pub struct Decision<'a> {
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub action: &'a str,
+    pub input: &'a InstrumentDecisionInput,
+    pub now: i64,
 }
 
 pub async fn decide_instrument(
     c: &mut PgConnection,
     actor: &FinanceInstrumentCommandActor,
     facts: &FinanceInstrumentCommandFacts,
-    command: &CommandKey,
-    edition_id: &str,
-    action: &str,
-    input: &InstrumentDecisionInput,
-    now: i64,
+    args: Decision<'_>,
 ) -> Result<DecidedInstrumentResult, Error> {
+    let Decision {
+        command,
+        id: edition_id,
+        action,
+        input,
+        now,
+    } = args;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2442,14 +2491,13 @@ pub async fn decide_instrument(
     } else {
         None
     };
-    if let Some(evidence) = &evidence {
-        if evidence.hash != row.source_hash {
+    if let Some(evidence) = &evidence
+        && evidence.hash != row.source_hash {
             return Err(conflict(
                 "INSTRUMENT_SOURCE_CHANGED",
                 "Financing terms, bank evidence or mappings changed. Reject and prepare again.",
             ));
         }
-    }
     let mut journal_id: Option<String> = None;
     if let Some(evidence) = &evidence {
         if let Some(parent) = &evidence.parent {
@@ -2508,13 +2556,15 @@ pub async fn decide_instrument(
     commit_receipt(
         c,
         actor,
-        operation,
-        edition_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        Receipt {
+            operation,
+            record_id: edition_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }
@@ -2551,12 +2601,14 @@ pub async fn prepare_instrument_run(
     validate_journal(
         c,
         actor,
-        &evidence.content.domain.chart_id,
-        &run.period_id,
-        &run.entry_date,
-        &evidence.content.domain.currency,
-        &evidence.lines,
-        command,
+        Journal {
+            chart_id: &evidence.content.domain.chart_id,
+            period_id: &run.period_id,
+            entry_date: &run.entry_date,
+            currency: &evidence.content.domain.currency,
+            lines: &evidence.lines,
+            key: command,
+        },
     )
     .await?;
     insert_run_row(c, actor, edition_id, &run, &evidence, &run_id, now).await?;
@@ -2567,20 +2619,35 @@ pub async fn prepare_instrument_run(
         result: evidence.result.clone(),
     };
     let hash = fingerprint(actor, RUN_PREPARE_OPERATION, &run_id, &wrapper_json);
-    commit_receipt(c, actor, RUN_PREPARE_OPERATION, &run_id, 1, &hash, command, now, &result)
-        .await
+    commit_receipt(
+        c,
+        actor,
+        Receipt {
+            operation: RUN_PREPARE_OPERATION,
+            record_id: &run_id,
+            version: 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await
 }
 
 pub async fn decide_instrument_run(
     c: &mut PgConnection,
     actor: &FinanceInstrumentCommandActor,
     facts: &FinanceInstrumentCommandFacts,
-    command: &CommandKey,
-    run_id: &str,
-    action: &str,
-    input: &InstrumentDecisionInput,
-    now: i64,
+    args: Decision<'_>,
 ) -> Result<DecidedInstrumentResult, Error> {
+    let Decision {
+        command,
+        id: run_id,
+        action,
+        input,
+        now,
+    } = args;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2627,14 +2694,13 @@ pub async fn decide_instrument_run(
     } else {
         None
     };
-    if let Some(evidence) = &evidence {
-        if evidence.hash != run_row.source_hash {
+    if let Some(evidence) = &evidence
+        && evidence.hash != run_row.source_hash {
             return Err(conflict(
                 "INSTRUMENT_RUN_SOURCE_CHANGED",
                 "Schedule, mappings or bank evidence changed. Reject and prepare a fresh draft.",
             ));
         }
-    }
     let mut journal_id: Option<String> = None;
     if let Some(evidence) = &evidence {
         journal_id = Some(
@@ -2691,13 +2757,15 @@ pub async fn decide_instrument_run(
     commit_receipt(
         c,
         actor,
-        operation,
-        run_id,
-        decision.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        Receipt {
+            operation,
+            record_id: run_id,
+            version: decision.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }
@@ -2887,13 +2955,15 @@ pub async fn reverse_instrument_run(
     commit_receipt(
         c,
         actor,
-        REVERSE_OPERATION,
-        run_id,
-        reversal.expected_version + 1,
-        &hash,
-        command,
-        now,
-        &result,
+        Receipt {
+            operation: REVERSE_OPERATION,
+            record_id: run_id,
+            version: reversal.expected_version + 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

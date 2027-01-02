@@ -1,6 +1,6 @@
 import type {WorkContext} from "@erpx/identity-access-server/public/authorization";
 import {financeBankCalendarPurchase} from "@erpx/finance-server/adapters/calendar-purchases";
-import {financePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {financePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {nativeFinanceReadAll} from './native-finance-read';
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";

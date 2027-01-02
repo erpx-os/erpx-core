@@ -110,6 +110,7 @@ fn review(p: &Prepared, d: &DirectoryFinance) -> FinanceJournalReviewAdministrat
         p.configuration.clone(),
         p.system.scenario.clock.clone(),
     )
+    .with_admission(Some(p.admission()))
 }
 async fn counts(pool: &DatabasePool, key: &str) -> (i64, i64, i64) {
     sqlx::query_as("SELECT(SELECT count(*)FROM command_receipts WHERE command_id=$1),(SELECT count(*)FROM audit_events WHERE command_id=$1),(SELECT count(*)FROM outbox_events WHERE command_id=$1)")

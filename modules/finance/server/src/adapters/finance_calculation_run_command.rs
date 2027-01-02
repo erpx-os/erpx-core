@@ -39,7 +39,7 @@ use super::finance_billing_correction_command::{fresh_id, sha256_hex};
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
 use crate::application::finance_owner_write::{OwnerWriteRepository, execute_command};
 use crate::domain::calculation_methods::{
-    AllocationInput, ConsolidationInput, FinanceCalculation, FinanceCalculationResult,
+    AllocationInput, ConsolidationInput, FinanceCalculation,
     ReconciliationInput, ThaiStatutoryInput, calculate_finance,
 };
 use crate::domain::calculations::{CashFlowInput, ManufacturingInput};
@@ -996,20 +996,33 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
+struct CalcReceipt<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinanceCalculationRunCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    arg: CalcReceipt<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CalcReceipt {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = arg;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1225,16 +1238,26 @@ pub async fn create_calculation_run(
     commit_receipt(
         c,
         actor,
-        PREPARE_OPERATION,
-        &run_id,
-        1,
-        &request_hash,
-        command,
-        now,
-        &prepared,
+        CalcReceipt {
+            operation: PREPARE_OPERATION,
+            record_id: &run_id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &prepared,
+        },
     )
     .await?;
     Ok(prepared)
+}
+
+pub struct CalcDecide<'a> {
+    pub command: &'a CommandKey,
+    pub run_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a CalculationDecisionInput,
+    pub now: i64,
 }
 
 /// TS `decideCalculationRun`, in TS order on this unit: write
@@ -1249,12 +1272,15 @@ pub async fn decide_calculation_run(
     c: &mut PgConnection,
     actor: &FinanceCalculationRunCommandActor,
     facts: &FinanceCalculationRunCommandFacts,
-    command: &CommandKey,
-    run_id: &str,
-    action: &str,
-    input: &CalculationDecisionInput,
-    now: i64,
+    arg: CalcDecide<'_>,
 ) -> Result<DecidedCalculationRunResult, Error> {
+    let CalcDecide {
+        command,
+        run_id,
+        action,
+        input,
+        now,
+    } = arg;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1401,13 +1427,15 @@ pub async fn decide_calculation_run(
     commit_receipt(
         c,
         actor,
-        operation,
-        run_id,
-        new_version,
-        &request_hash,
-        command,
-        now,
-        &decided,
+        CalcReceipt {
+            operation,
+            record_id: run_id,
+            version: new_version,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &decided,
+        },
     )
     .await?;
     Ok(decided)

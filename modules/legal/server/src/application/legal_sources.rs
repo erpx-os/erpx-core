@@ -285,16 +285,29 @@ impl LegalSourcePorts for FailClosedLegalSourcePorts {
 /// clean-link gate, bounded bytes with checksum, replay, upload,
 /// preserve, witness. `read_only`/`readable` are the Files attachment
 /// feature flags composition binds per target.
+pub struct SourceAttach<'a> {
+    pub actor: &'a LegalAuxiliaryActor,
+    pub key: &'a CommandKey,
+    pub request_hash: &'a str,
+    pub raw: &'a Value,
+    pub now: i64,
+    pub read_only: bool,
+    pub readable: bool,
+}
+
 pub async fn execute_source_attach_command<P: LegalSourcePorts>(
     ports: &mut P,
-    actor: &LegalAuxiliaryActor,
-    key: &CommandKey,
-    request_hash: &str,
-    raw: &Value,
-    now: i64,
-    read_only: bool,
-    readable: bool,
+    req: SourceAttach<'_>,
 ) -> Result<Value, OperationsError> {
+    let SourceAttach {
+        actor,
+        key,
+        request_hash,
+        raw,
+        now,
+        read_only,
+        readable,
+    } = req;
     let command = parse_source_attach_command(raw).map_err(OperationsError::from)?;
     if read_only {
         return Err(BusinessError::new(
@@ -620,13 +633,15 @@ mod tests {
         };
         let result = execute_source_attach_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            &raw(),
-            1000,
-            false,
-            true,
+            SourceAttach {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                raw: &raw(),
+                now: 1000,
+                read_only: false,
+                readable: true,
+            },
         )
         .await
         .unwrap();
@@ -658,13 +673,15 @@ mod tests {
         };
         let error = execute_source_attach_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            &raw(),
-            1000,
-            false,
-            true,
+            SourceAttach {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                raw: &raw(),
+                now: 1000,
+                read_only: false,
+                readable: true,
+            },
         )
         .await
         .unwrap_err();
@@ -681,13 +698,15 @@ mod tests {
         };
         let error = execute_source_attach_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            &raw(),
-            1000,
-            false,
-            true,
+            SourceAttach {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                raw: &raw(),
+                now: 1000,
+                read_only: false,
+                readable: true,
+            },
         )
         .await
         .unwrap_err();
@@ -700,13 +719,15 @@ mod tests {
         let mut ports = Fake::default();
         let error = execute_source_attach_command(
             &mut ports,
-            &actor(),
-            &key(),
-            "hash",
-            &raw(),
-            1000,
-            true,
-            true,
+            SourceAttach {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                raw: &raw(),
+                now: 1000,
+                read_only: true,
+                readable: true,
+            },
         )
         .await
         .unwrap_err();
@@ -716,13 +737,15 @@ mod tests {
         let mut closed = FailClosedLegalSourcePorts;
         let error = execute_source_attach_command(
             &mut closed,
-            &actor(),
-            &key(),
-            "hash",
-            &raw(),
-            1000,
-            false,
-            false,
+            SourceAttach {
+                actor: &actor(),
+                key: &key(),
+                request_hash: "hash",
+                raw: &raw(),
+                now: 1000,
+                read_only: false,
+                readable: false,
+            },
         )
         .await
         .unwrap_err();

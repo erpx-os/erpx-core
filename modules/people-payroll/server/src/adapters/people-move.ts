@@ -21,7 +21,7 @@ export async function loadPeopleMove(
       authorize: requirePermission,
       directory: actor => readDirectory(actor, incoming),
       arrangement: actor => organizationAccessNativeFirst(actor, async () =>
-        organizationAccessData((await holdingResources(actor.holdingId)).write, actor)),
+        organizationAccessData((await holdingResources(actor.holdingId)).write, actor), { request: async () => incoming }),
     });
     return await application.loadPeopleMove(actor, kind, id);
   } catch (error) {

@@ -282,6 +282,15 @@ pub(crate) fn customer_preview_eligible(source: &LinkSource) -> bool {
         && source.preview.key.is_some()
 }
 
+pub(crate) fn customer_evidence_original_eligible(source: &LinkSource, user_id: &str) -> bool {
+    !matches!(source.link_state.as_str(), "withdrawn" | "expired")
+        && (source.link_state != "draft" || source.creator == user_id)
+        && source.source_state.as_deref() == Some("available")
+        && source.revoked_at.is_none()
+        && source.destroyed_at.is_none()
+        && source.original.key.is_some()
+}
+
 /// Verified preview-variant bytes for an already-eligible link source. The
 /// wire filename is internal only (the customer preview frame emits a bare
 /// `inline` disposition), so a missing stored original name falls back to
@@ -315,18 +324,32 @@ pub(crate) async fn read_customer_preview_bytes(
     })
 }
 
+pub(crate) struct SupplierBillLinkRead<'a, C> {
+    pub(crate) connection: &'a mut PgConnection,
+    pub(crate) current: &'a AuthorizedWorkContext,
+    pub(crate) company: &'a CompanyId,
+    pub(crate) config: &'a SupplierBillAttachmentContentConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) link_id: &'a str,
+    pub(crate) variant: ContentVariant,
+    pub(crate) expected_attachment: Option<&'a RecordId>,
+}
+
 /// Return selected business denials as values so their audited transaction
 /// commits. Persistence failures and any changed source still roll it back.
-pub(crate) async fn read_supplier_bill_link_content(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: &CompanyId,
-    config: &SupplierBillAttachmentContentConfiguration,
-    clock: &impl Clock,
-    link_id: &str,
-    variant: ContentVariant,
-    expected_attachment: Option<&RecordId>,
+pub(crate) async fn read_supplier_bill_link_content<C: Clock>(
+    read: SupplierBillLinkRead<'_, C>,
 ) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    let SupplierBillLinkRead {
+        connection,
+        current,
+        company,
+        config,
+        clock,
+        link_id,
+        variant,
+        expected_attachment,
+    } = read;
     let id = RecordId::new(link_id)?;
     lock_supplier_bill_attachment_company_grants(connection, company).await?;
     let Some(witness) = read_private_attachment_source(connection, company, &id)

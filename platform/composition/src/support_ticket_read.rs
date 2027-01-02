@@ -20,7 +20,8 @@ use erpx_pos_server::public::record_source::read_record_source as read_pos_sourc
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId, UserId};
 use erpx_support_server::public::support_ticket_read::{
-    SupportReadScope, SupportRecipient, SupportSourceReference, parse_source_link,
+    SupportReadScope, SupportRecipient, SupportSourceReference, SupportTicketWorkspaceRow,
+    parse_source_link,
     read_customer_contact_notes, read_evidence_items, read_evidence_ticket,
     read_incident_candidates, read_incident_detail, read_incident_history, read_incident_links,
     read_incident_workspace, read_incident_workspace_tickets, read_order_recipients,
@@ -122,17 +123,7 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             )
                             .await?
                             {
-                                items.push(json!({
-                                    "id": row.id,
-                                    "title": row.title,
-                                    "status": row.status,
-                                    "due_date": row.due_date,
-                                    "owner_id": row.owner_id,
-                                    "version": row.version,
-                                    "updated_at": row.updated_at,
-                                    "source_kind": row.source_kind,
-                                    "source_record_json": row.source_record_json,
-                                }));
+                                items.push(ticket_workspace_item(&row));
                             }
                         }
                         let can_create = current.has_permission("records.write") && new_work;
@@ -279,10 +270,11 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             Vec::new()
                         };
                         let history_events = read_ticket_history(c, &id).await?;
-                        let notes = if support_manage && order_id.is_some() {
-                            read_customer_contact_notes(c, &company, order_id.unwrap()).await?
-                        } else {
-                            Vec::new()
+                        let notes = match (support_manage, order_id) {
+                            (true, Some(order_id)) => {
+                                read_customer_contact_notes(c, &company, order_id).await?
+                            }
+                            _ => Vec::new(),
                         };
                         let policies = if support_manage
                             && status == "open"
@@ -386,9 +378,7 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                         )
                         .await?;
                         read_order_recipients(c, &scope, &order_id)
-                            .await
-                            .map_err(Into::into)
-                    })
+                            .await})
                 },
             )
             .await
@@ -630,6 +620,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
         let holding = self.holding.clone();
         let company = self.company.clone();
         let expected_company = company.clone();
+        let catalogue = self.catalogue.clone();
+        let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -645,6 +637,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                 move |c, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let catalogue = catalogue.clone();
+                    let clock = clock.clone();
                     let id = id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -653,6 +647,32 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             return Err(scope_required().into());
                         }
                         current.require_permission("support.read")?;
+                        history_selector(&id, "SUPPORT_TICKET_HISTORY_ID_INVALID")?;
+                        let read_scope = support_scope(current);
+                        require_purchase(
+                            c,
+                            current,
+                            &catalogue,
+                            clock.as_ref(),
+                            "support.tickets",
+                            CapabilityPurpose::History,
+                        )
+                        .await?;
+                        let Some(row) = read_ticket_detail(c, &read_scope, &id).await? else {
+                            return Err(not_found().into());
+                        };
+                        if !source_visible(
+                            c,
+                            current,
+                            &company,
+                            &catalogue,
+                            clock.as_ref(),
+                            row["source_record_json"].as_str(),
+                        )
+                        .await?
+                        {
+                            return Err(not_found().into());
+                        }
                         let scope = erpx_support_server::public::support_event_history::SupportEventHistoryScope {
                             company_id: company.as_str().to_owned(),
                             user_id: current.user_id().as_str().to_owned(),
@@ -681,6 +701,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
         let holding = self.holding.clone();
         let company = self.company.clone();
         let expected_company = company.clone();
+        let catalogue = self.catalogue.clone();
+        let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -696,6 +718,8 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                 move |c, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let catalogue = catalogue.clone();
+                    let clock = clock.clone();
                     let id = id.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -704,6 +728,20 @@ impl<C: Clock + Send + Sync + 'static> SupportTicketReadService<C> {
                             return Err(scope_required().into());
                         }
                         current.require_permission("support.read")?;
+                        history_selector(&id, "SUPPORT_INCIDENT_HISTORY_ID_INVALID")?;
+                        let read_scope = support_scope(current);
+                        require_purchase(
+                            c,
+                            current,
+                            &catalogue,
+                            clock.as_ref(),
+                            "support.incidents",
+                            CapabilityPurpose::History,
+                        )
+                        .await?;
+                        if read_incident_detail(c, &read_scope, &id).await?.is_none() {
+                            return Err(incident_not_found().into());
+                        }
                         let scope = erpx_support_server::public::support_event_history::SupportEventHistoryScope {
                             company_id: company.as_str().to_owned(),
                             user_id: current.user_id().as_str().to_owned(),
@@ -1671,4 +1709,198 @@ fn invalid_read() -> BusinessError {
 /// stays closed. Mirrors `attachmentsV2ReadOnly()`.
 fn attachments_read_only() -> bool {
     erpx_files_server::public::attachment_features::attachments_v2_read_only()
+}
+
+pub fn ticket_workspace_item(row: &SupportTicketWorkspaceRow) -> Value {
+    json!({
+        "id": row.id,
+        "title": row.title,
+        "issue": row.issue,
+        "status": row.status,
+        "due_date": row.due_date,
+        "owner_id": row.owner_id,
+        "owner_name": row.owner_name,
+        "customer_name": row.customer_name,
+        "order_number": row.order_number,
+        "resolution": row.resolution,
+        "version": row.version,
+        "updated_at": row.updated_at,
+        "source_kind": row.source_kind,
+        "source_record_json": row.source_record_json,
+    })
+}
+
+pub fn order_selector(
+    order_id: Option<String>,
+    alias: Option<String>,
+) -> Result<Option<String>, BusinessError> {
+    let order_id = order_id.filter(|value| !value.is_empty());
+    let alias = alias.filter(|value| !value.is_empty());
+    let value = match (order_id, alias) {
+        (Some(_), Some(_)) => return Err(selector_invalid()),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    };
+    match value {
+        Some(value) if value.len() > 180 || value.chars().any(char::is_control) => {
+            Err(selector_invalid())
+        }
+        value => Ok(value),
+    }
+}
+
+fn history_selector(id: &str, code: &'static str) -> Result<(), BusinessError> {
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
+        return Err(BusinessError::invalid(
+            code,
+            "Use the current Support event selector.",
+        ));
+    }
+    Ok(())
+}
+
+fn selector_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "SUPPORT_READ_SELECTOR_INVALID",
+        "Use the current Support record selector.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row() -> SupportTicketWorkspaceRow {
+        SupportTicketWorkspaceRow {
+            id: "ticket-1".into(),
+            title: "Printer offline".into(),
+            status: "open".into(),
+            due_date: Some("2026-11-10".into()),
+            owner_id: Some("agent-1".into()),
+            version: 3,
+            updated_at: 42,
+            source_kind: "sales_order".into(),
+            source_record_json: None,
+            issue: Some("Printer is offline".into()),
+            resolution: Some("Replaced the cable".into()),
+            owner_name: Some("Agent One".into()),
+            customer_name: Some("Acme".into()),
+            order_number: Some("SO-1".into()),
+        }
+    }
+
+    #[test]
+    fn ticket_workspace_item_carries_every_server_field() {
+        let item = ticket_workspace_item(&row());
+        for key in [
+            "id",
+            "title",
+            "issue",
+            "status",
+            "due_date",
+            "owner_id",
+            "owner_name",
+            "customer_name",
+            "order_number",
+            "resolution",
+            "version",
+            "updated_at",
+            "source_kind",
+            "source_record_json",
+        ] {
+            assert!(item.get(key).is_some(), "{key}");
+        }
+        assert_eq!(item["id"], "ticket-1");
+        assert_eq!(item["title"], "Printer offline");
+        assert_eq!(item["issue"], "Printer is offline");
+        assert_eq!(item["status"], "open");
+        assert_eq!(item["due_date"], "2026-11-10");
+        assert_eq!(item["owner_id"], "agent-1");
+        assert_eq!(item["owner_name"], "Agent One");
+        assert_eq!(item["customer_name"], "Acme");
+        assert_eq!(item["order_number"], "SO-1");
+        assert_eq!(item["resolution"], "Replaced the cable");
+        assert_eq!(item["version"], 3);
+        assert_eq!(item["updated_at"], 42);
+        assert_eq!(item["source_kind"], "sales_order");
+        assert_eq!(item["source_record_json"], Value::Null);
+    }
+
+    #[test]
+    fn ticket_workspace_item_keeps_absent_fields_null() {
+        let mut row = row();
+        row.issue = None;
+        row.resolution = None;
+        row.owner_name = None;
+        row.customer_name = None;
+        row.order_number = None;
+        let item = ticket_workspace_item(&row);
+        for key in [
+            "issue",
+            "resolution",
+            "owner_name",
+            "customer_name",
+            "order_number",
+        ] {
+            assert_eq!(item[key], Value::Null, "{key}");
+        }
+    }
+
+    #[test]
+    fn order_selector_accepts_either_spelling() {
+        assert_eq!(
+            order_selector(Some("order-9".into()), None).unwrap(),
+            Some("order-9".into())
+        );
+        assert_eq!(
+            order_selector(None, Some("order-9".into())).unwrap(),
+            Some("order-9".into())
+        );
+        assert_eq!(order_selector(None, None).unwrap(), None);
+        assert_eq!(
+            order_selector(Some(String::new()), Some("order-9".into())).unwrap(),
+            Some("order-9".into())
+        );
+        assert_eq!(
+            order_selector(Some("order-9".into()), Some(String::new())).unwrap(),
+            Some("order-9".into())
+        );
+        assert_eq!(order_selector(Some(String::new()), None).unwrap(), None);
+    }
+
+    #[test]
+    fn history_selector_bounds_typed_identifiers() {
+        assert!(history_selector("ticket-1", "SUPPORT_TICKET_HISTORY_ID_INVALID").is_ok());
+        assert!(history_selector(&"ก".repeat(200), "SUPPORT_TICKET_HISTORY_ID_INVALID").is_ok());
+        for value in ["", &"a".repeat(201), "ticket\u{1}"] {
+            let error = history_selector(value, "SUPPORT_TICKET_HISTORY_ID_INVALID").unwrap_err();
+            assert_eq!(error.code, "SUPPORT_TICKET_HISTORY_ID_INVALID");
+            let error =
+                history_selector(value, "SUPPORT_INCIDENT_HISTORY_ID_INVALID").unwrap_err();
+            assert_eq!(error.code, "SUPPORT_INCIDENT_HISTORY_ID_INVALID");
+        }
+    }
+
+    #[test]
+    fn order_selector_rejects_duplicate_spellings() {
+        for (order_id, alias) in [("order-9", "order-9"), ("order-9", "order-10")] {
+            let error =
+                order_selector(Some(order_id.into()), Some(alias.into())).unwrap_err();
+            assert_eq!(error.code, "SUPPORT_READ_SELECTOR_INVALID");
+        }
+    }
+
+    #[test]
+    fn order_selector_rejects_unbounded_values() {
+        let long = "a".repeat(181);
+        for result in [
+            order_selector(Some(long.clone()), None),
+            order_selector(None, Some(long)),
+            order_selector(Some("order\u{1}".into()), None),
+            order_selector(None, Some("order\u{1}".into())),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "SUPPORT_READ_SELECTOR_INVALID");
+        }
+    }
 }

@@ -140,6 +140,33 @@ async fn composed_target(
     .await
 }
 
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate =
+                ProcurementInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
 fn visible(
     pool: DatabasePool,
     user_id: &str,
@@ -261,6 +288,340 @@ async fn readers_without_the_role_are_denied_with_the_access_code() {
                 ),
                 "{source_type}"
             );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn same_targets_hide_after_assignment_revocation() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for (source_type, source_id, href) in [
+            ("supplier_bill", "bill-1", "/supplier-bills/bill-1"),
+            ("procurement_rfq", "rfq-1", "/procurement-rfqs/rfq-1"),
+            (
+                "supplier_promise",
+                "ord-1",
+                "/commerce/orders/ord-1#supplier-promises",
+            ),
+        ] {
+            let target = visible(pool.clone(), "user-1", source_type, source_id)
+                .await
+                .unwrap_or_else(|| panic!("{source_type} must resolve before revocation"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        let revoked = sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "supplier_bill",
+                    "bill-1",
+                    None,
+                    None
+                )
+                .await
+            ),
+            (
+                "SUPPLIER_BILL_ACCESS_CHANGED",
+                "Choose a current authorized supplier-invoice work role."
+            )
+        );
+        for (source_type, source_id) in [
+            ("procurement_rfq", "rfq-1"),
+            ("supplier_promise", "ord-1"),
+        ] {
+            assert_eq!(
+                denied(
+                    &composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-1",
+                        source_type,
+                        source_id,
+                        None,
+                        None
+                    )
+                    .await
+                ),
+                (
+                    "PROCUREMENT_ACCESS_CHANGED",
+                    "Choose a current authorized purchasing work role."
+                ),
+                "{source_type}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version_and_revocation_settles() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','procurement_reader','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id, href) in [
+            ("supplier_bill", "bill-1", "/supplier-bills/bill-1"),
+            ("procurement_rfq", "rfq-1", "/procurement-rfqs/rfq-1"),
+            (
+                "supplier_promise",
+                "ord-1",
+                "/commerce/orders/ord-1#supplier-promises",
+            ),
+        ] {
+            let target = pinned_target(
+                pool.clone(),
+                "user-1",
+                source_type,
+                source_id,
+                Some("grant-1"),
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-1 must resolve before revocation");
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+            assert_eq!(target.source, None, "{source_type}");
+        }
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "supplier_bill",
+            "bill-1",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution must fall back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/supplier-bills/bill-1"));
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1x','user-1','no_procurement','[]','co',0,9007199254740991,3,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id, href) in [
+            ("supplier_bill", "bill-1", "/supplier-bills/bill-1"),
+            ("procurement_rfq", "rfq-1", "/procurement-rfqs/rfq-1"),
+            (
+                "supplier_promise",
+                "ord-1",
+                "/commerce/orders/ord-1#supplier-promises",
+            ),
+        ] {
+            let target = pinned_target(
+                pool.clone(),
+                "user-1",
+                source_type,
+                source_id,
+                Some("grant-1"),
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-1 must override the higher-version assignment");
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        for (source_type, source_id, href) in [
+            ("supplier_bill", "bill-1", "/supplier-bills/bill-1"),
+            ("procurement_rfq", "rfq-1", "/procurement-rfqs/rfq-1"),
+            (
+                "supplier_promise",
+                "ord-1",
+                "/commerce/orders/ord-1#supplier-promises",
+            ),
+        ] {
+            let target = composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("{source_type} unpinned must resolve via grant-1b, skipping grant-1x")
+            });
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "user-1",
+                    "supplier_bill",
+                    "bill-1",
+                    Some("grant-1x"),
+                )
+                .await
+            ),
+            (
+                "SUPPLIER_BILL_ACCESS_CHANGED",
+                "Choose a current authorized supplier-invoice work role."
+            )
+        );
+        for (source_type, source_id) in [
+            ("procurement_rfq", "rfq-1"),
+            ("supplier_promise", "ord-1"),
+        ] {
+            assert_eq!(
+                denied(
+                    &pinned_target(
+                        pool.clone(),
+                        "user-1",
+                        source_type,
+                        source_id,
+                        Some("grant-1x"),
+                    )
+                    .await
+                ),
+                (
+                    "PROCUREMENT_ACCESS_CHANGED",
+                    "Choose a current authorized purchasing work role."
+                ),
+                "{source_type}"
+            );
+        }
+        let revoked = sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        for (source_type, source_id) in [
+            ("supplier_bill", "bill-1"),
+            ("procurement_rfq", "rfq-1"),
+            ("supplier_promise", "ord-1"),
+        ] {
+            let settled = pinned_target(
+                pool.clone(),
+                "user-1",
+                source_type,
+                source_id,
+                Some("grant-1"),
+            )
+            .await
+            .unwrap();
+            assert!(settled.is_none(), "{source_type}");
+        }
+        for (source_type, source_id, expected) in [
+            (
+                "supplier_bill",
+                "bill-1",
+                "SUPPLIER_BILL_ACCESS_CHANGED",
+            ),
+            (
+                "procurement_rfq",
+                "rfq-1",
+                "PROCUREMENT_ACCESS_CHANGED",
+            ),
+            (
+                "supplier_promise",
+                "ord-1",
+                "PROCUREMENT_ACCESS_CHANGED",
+            ),
+        ] {
+            let (owned_type, owned_id) = (source_type.to_owned(), source_id.to_owned());
+            let code = run(pool.clone(), move |connection| {
+                Box::pin(async move {
+                    let mut delegate = ProcurementInboxTargets::new(None, None)
+                        .assignment(Some("grant-1"));
+                    let error = delegate
+                        .target(connection, "co", "user-1", &owned_type, &owned_id, 0)
+                        .await
+                        .expect_err("revoked pinned assignment must be denied by the adapter");
+                    Ok(error.code)
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(code, expected, "{source_type}");
+        }
+        let revoked = sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-1x'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "supplier_bill",
+            "bill-1",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution must fall back to grant-1b after revocations");
+        assert_eq!(target.href.as_deref(), Some("/supplier-bills/bill-1"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn role_change_hides_only_the_dropped_capability() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "user-1", "supplier_bill", "bill-1")
+            .await
+            .expect("bill must resolve before the role change");
+        assert_eq!(target.href.as_deref(), Some("/supplier-bills/bill-1"));
+        let demoted = sqlx::query(
+            "UPDATE assignments SET role='commerce_reader',version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(demoted.rows_affected(), 1);
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "supplier_bill",
+                    "bill-1",
+                    None,
+                    None
+                )
+                .await
+            ),
+            (
+                "SUPPLIER_BILL_ACCESS_CHANGED",
+                "Choose a current authorized supplier-invoice work role."
+            )
+        );
+        for (source_type, source_id, href) in [
+            ("procurement_rfq", "rfq-1", "/procurement-rfqs/rfq-1"),
+            (
+                "supplier_promise",
+                "ord-1",
+                "/commerce/orders/ord-1#supplier-promises",
+            ),
+        ] {
+            let target = visible(pool.clone(), "user-1", source_type, source_id)
+                .await
+                .unwrap_or_else(|| {
+                    panic!("{source_type} must still resolve after the role change")
+                });
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
         }
     })
     .await;

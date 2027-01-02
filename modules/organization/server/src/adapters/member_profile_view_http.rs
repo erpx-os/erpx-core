@@ -71,7 +71,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -279,7 +279,7 @@ fn js_number(raw: &str) -> Option<f64> {
     }
 }
 
-fn radix_digits<'a>(value: &'a str, marker: u8) -> Option<&'a str> {
+fn radix_digits(value: &str, marker: u8) -> Option<&str> {
     let bytes = value.as_bytes();
     if bytes.len() > 2
         && bytes[0] == b'0'

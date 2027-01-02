@@ -174,14 +174,16 @@ async fn provider_snapshot_rate_guard_and_usage_are_caller_unit_writes() {
                     assert!(!ai_snapshot_holds(connection, &snapshot).await?);
                     ai_usage_statement(
                         connection,
-                        "usage-1",
-                        &snapshot,
-                        "guided-intake",
-                        AiUsageStatus::Succeeded,
-                        7,
-                        3,
-                        None,
-                        NOW,
+                        AiUsageStatement {
+                            id: "usage-1",
+                            snapshot: &snapshot,
+                            feature: "guided-intake",
+                            status: AiUsageStatus::Succeeded,
+                            input_tokens: 7,
+                            output_tokens: 3,
+                            branch_id: None,
+                            now: NOW,
+                        },
                     )
                     .await?;
                     let funding: String = sqlx::query_scalar(

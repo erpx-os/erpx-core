@@ -1,7 +1,7 @@
 import 'server-only';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import type {StaffActor} from '@erpx/operations-server/public/staff-policy';
-import {projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {projectPurchaseControls} from '@erpx/projects-server/adapters/purchases';
 import {listProjects} from '@erpx/projects-server/adapters/staff-projects';
 import {betaAccess} from '@erpx/identity-access-server/public/beta-access';
@@ -9,7 +9,7 @@ import {nativeProjectReadFirst} from './native-projects-read';
 
 async function strictReferenceReady(database:SqlDatabase,actor:StaffActor){
  if(await betaAccess(database,actor.companyId,new Headers()))return false;
- const readiness=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_optional_project_reference',[actor.companyId],database);
+ const readiness=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_optional_project_reference',[actor.companyId],database,{companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,role:actor.role});
  return readiness?.allowed===true;
 }
 

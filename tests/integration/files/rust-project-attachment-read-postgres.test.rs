@@ -568,3 +568,309 @@ async fn private_drafts_and_non_members_are_hidden() {
     })
     .await;
 }
+
+async fn snapshot(connection: &mut sqlx::PgConnection) -> [i64; 6] {
+    let sets: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_sets")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_links")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let attachments: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT version FROM staff_projects WHERE id='project-1'")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let foreign_version: i64 =
+        sqlx::query_scalar("SELECT version FROM staff_projects WHERE id='project-other'")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    [
+        sets,
+        links,
+        attachments,
+        events,
+        version,
+        foreign_version,
+    ]
+}
+
+#[tokio::test]
+async fn cross_company_spoofed_ids_are_hidden_and_write_nothing() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) \
+             VALUES('upload-other','project','project-other','project_document','foreign.pdf','application/pdf',5,'staging-other','ready','other-owner',4102444800000,0,0);\
+             INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at,preview_object_key,preview_bytes,preview_checksum_sha256,preview_media_type,revoked_at) \
+             VALUES('attachment-other','upload-other','project','project-other','project_document','original-other',1,'foreign.pdf','application/pdf',5,encode(sha256(convert_to('hello','UTF8')),'hex'),'other-owner',0,'other-company','application/pdf','available',1,1,NULL,NULL,NULL,NULL,NULL);\
+             INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-other-company','other-company',NULL,NULL,'project','project-other','record',NULL,'project_document',3,1,'internal','[]',0,50,'draft','other-owner',10,10);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at,bound_at,binding_type,binding_id) \
+             VALUES('link-other-company','set-other-company','attachment-other','draft','other-owner',10,4102444800000,NULL,NULL,NULL);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let owner = actor(company(), "owner");
+        let foreign = actor(
+            CompanyId::new("other-company").unwrap(),
+            "other-owner",
+        );
+        let store = Store;
+
+        let foreign_sets =
+            project_attachment_sets(&mut tx, &foreign, "project-other", now())
+                .await
+                .unwrap();
+        let foreign_ids = foreign_sets
+            .iter()
+            .map(|set| set.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(foreign_ids.contains(&"set-other-company"));
+        assert!(!foreign_ids.contains(&"set-1"));
+        let foreign_status =
+            project_attachment_link_status_by_link(&mut tx, &foreign, "link-other-company", now())
+                .await
+                .unwrap();
+        assert_eq!(foreign_status.link_id, "link-other-company");
+
+        let before = snapshot(&mut tx).await;
+        assert_eq!(
+            code(project_attachment_sets(&mut tx, &owner, "project-other", now())
+                .await
+                .unwrap_err()),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_links(&mut tx, &owner, "project-other", "set-other-company", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_link_status(&mut tx, &owner, "project-other", "link-other-company", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_content(
+                    &mut tx,
+                    &store,
+                    &owner,
+                    "project-other",
+                    "link-other-company",
+                    ProjectAttachmentContentVariant::Original,
+                    now(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        assert_eq!(
+            code(project_attachment_links_by_set(&mut tx, &owner, "set-other-company", now())
+                .await
+                .unwrap_err()),
+            "ATTACHMENT_SET_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_link_status_by_link(&mut tx, &owner, "link-other-company", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "ATTACHMENT_LINK_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_content_by_link(
+                    &mut tx,
+                    &store,
+                    &owner,
+                    "link-other-company",
+                    ProjectAttachmentContentVariant::Original,
+                    now(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            "ATTACHMENT_LINK_NOT_FOUND"
+        );
+        assert_eq!(
+            code(project_attachment_links_by_set(&mut tx, &foreign, "set-1", now())
+                .await
+                .unwrap_err()),
+            "ATTACHMENT_SET_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_link_status_by_link(&mut tx, &foreign, "link-1", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "ATTACHMENT_LINK_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_content_by_link(
+                    &mut tx,
+                    &store,
+                    &foreign,
+                    "link-1",
+                    ProjectAttachmentContentVariant::Original,
+                    now(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            "ATTACHMENT_LINK_NOT_FOUND"
+        );
+        assert_eq!(
+            code(
+                project_attachment_link_status(&mut tx, &foreign, "project-1", "link-1", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "ATTACHMENT_TARGET_NOT_FOUND"
+        );
+        assert_eq!(snapshot(&mut tx).await, before);
+
+        let allowed = project_attachment_link_status(&mut tx, &owner, "project-1", "link-1", now())
+            .await
+            .unwrap();
+        assert_eq!(allowed.link_id, "link-1");
+        let after = snapshot(&mut tx).await;
+        assert_eq!(after[3], before[3] + 1);
+        assert_eq!(
+            [after[0], after[1], after[2], after[4], after[5]],
+            [before[0], before[1], before[2], before[4], before[5]]
+        );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stale_actor_proof_and_stale_version_proof_are_denied_without_writes() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO attachment_sets(id,company_id,branch_id,department_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-stale','company',NULL,NULL,'project','project-1','record',NULL,'project_document',2,1,'internal','[]',0,50,'draft','owner',70,70);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at,bound_at,binding_type,binding_id) \
+             VALUES('link-stale','set-stale','attachment-1','draft','owner',70,4102444800000,NULL,NULL,NULL);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let owner = actor(company(), "owner");
+        let store = Store;
+        let mut stale = actor(company(), "owner");
+        stale.expires_at = NOW;
+        let mut inactive = actor(company(), "owner");
+        inactive.active_staff = false;
+
+        let before = snapshot(&mut tx).await;
+        assert_eq!(
+            code(project_attachment_sets(&mut tx, &stale, "project-1", now())
+                .await
+                .unwrap_err()),
+            "WORK_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            code(project_attachment_links(&mut tx, &stale, "project-1", "set-1", now())
+                .await
+                .unwrap_err()),
+            "WORK_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            code(
+                project_attachment_link_status(&mut tx, &stale, "project-1", "link-1", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "WORK_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            code(
+                project_attachment_content(
+                    &mut tx,
+                    &store,
+                    &stale,
+                    "project-1",
+                    "link-1",
+                    ProjectAttachmentContentVariant::Original,
+                    now(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            "WORK_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            code(
+                project_attachment_link_status_by_link(&mut tx, &stale, "link-1", now())
+                    .await
+                    .unwrap_err()
+            ),
+            "WORK_CONTEXT_CHANGED"
+        );
+        assert_eq!(
+            code(project_attachment_sets(&mut tx, &inactive, "project-1", now())
+                .await
+                .unwrap_err()),
+            "STAFF_LINK_REQUIRED"
+        );
+        assert_eq!(
+            code(
+                project_attachment_content_by_link(
+                    &mut tx,
+                    &store,
+                    &inactive,
+                    "link-1",
+                    ProjectAttachmentContentVariant::Original,
+                    now(),
+                )
+                .await
+                .unwrap_err()
+            ),
+            "STAFF_LINK_REQUIRED"
+        );
+        assert_eq!(snapshot(&mut tx).await, before);
+
+        let stale_status =
+            project_attachment_link_status(&mut tx, &owner, "project-1", "link-stale", now())
+                .await
+                .unwrap();
+        assert_eq!(stale_status.link_id, "link-stale");
+        assert_eq!(stale_status.link_state, "draft");
+        assert!(!stale_status.bindable);
+        let after = snapshot(&mut tx).await;
+        assert_eq!(after[3], before[3] + 1);
+        assert_eq!(
+            [after[0], after[1], after[2], after[4], after[5]],
+            [before[0], before[1], before[2], before[4], before[5]]
+        );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}

@@ -62,7 +62,7 @@ fn safe_id(value: Option<&Value>, field: &str) -> Result<Option<String>, Busines
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text))
             if !text.is_empty()
-                && text.len() <= MAX_FIELD
+                && text.chars().count() <= MAX_FIELD
                 && !text.contains('\0')
                 && !text.chars().any(char::is_control) =>
         {
@@ -89,8 +89,8 @@ impl PmsCommandLedger {
                 .ok_or_else(|| field_invalid(field))
         };
         let key = str_field("key")?;
-        if key.len() < 8
-            || key.len() > MAX_KEY
+        if key.chars().count() < 8
+            || key.chars().count() > MAX_KEY
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -98,7 +98,7 @@ impl PmsCommandLedger {
             return Err(field_invalid("key"));
         }
         let operation = str_field("operation")?;
-        if operation.len() > MAX_OPERATION
+        if operation.chars().count() > MAX_OPERATION
             || !operation
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
@@ -106,11 +106,13 @@ impl PmsCommandLedger {
             return Err(field_invalid("operation"));
         }
         let record_id = str_field("recordId")?;
-        if record_id.len() > MAX_FIELD || record_id.contains('\0') {
+        if record_id.chars().count() > MAX_FIELD || record_id.contains('\0') {
             return Err(field_invalid("recordId"));
         }
         let request_hash = str_field("requestHash")?;
-        if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if request_hash.chars().count() != 64
+            || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
             return Err(field_invalid("requestHash"));
         }
         let version = raw
@@ -124,13 +126,15 @@ impl PmsCommandLedger {
             .filter(|value| (0..=MAX_SAFE).contains(value))
             .ok_or_else(|| field_invalid("now"))?;
         let result = raw.get("result").ok_or_else(|| field_invalid("result"))?;
-        if !result.is_object() || result.to_string().len() > MAX_RESULT {
+        if !result.is_object() || result.to_string().chars().count() > MAX_RESULT {
             return Err(field_invalid("result"));
         }
         let result_json = serde_json::to_string(result).map_err(|_| field_invalid("result"))?;
         let state = match raw.get("state") {
             None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.len() <= MAX_FIELD && !value.contains('\0') => {
+            Some(Value::String(value))
+                if value.chars().count() <= MAX_FIELD && !value.contains('\0') =>
+            {
                 Some(value.clone())
             }
             _ => return Err(field_invalid("state")),
@@ -143,14 +147,14 @@ impl PmsCommandLedger {
             ("assignmentId", &assignment_id),
             ("companyId", &company_id),
         ] {
-            if value.len() > MAX_FIELD || value.contains('\0') {
+            if value.chars().count() > MAX_FIELD || value.contains('\0') {
                 return Err(field_invalid(name));
             }
         }
         let authority = raw
             .get("authority")
             .ok_or_else(|| field_invalid("authority"))?;
-        if !authority.is_object() || authority.to_string().len() > MAX_AUTHORITY {
+        if !authority.is_object() || authority.to_string().chars().count() > MAX_AUTHORITY {
             return Err(field_invalid("authority"));
         }
         let authority_json =
@@ -159,7 +163,7 @@ impl PmsCommandLedger {
         let scope_company = scope_value
             .get("companyId")
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= MAX_FIELD)
+            .filter(|value| !value.is_empty() && value.chars().count() <= MAX_FIELD)
             .ok_or_else(|| field_invalid("scope"))?;
         let scope = PmsEventScope {
             company_id: scope_company.to_owned(),
@@ -250,6 +254,25 @@ mod tests {
         assert!(PmsCommandLedger::parse(&raw).is_err());
         let mut raw = command();
         raw["scope"]["companyId"] = json!("");
+        assert!(PmsCommandLedger::parse(&raw).is_err());
+    }
+
+    #[test]
+    fn field_bounds_count_unicode_scalars_not_bytes() {
+        let mut raw = command();
+        raw["recordId"] = json!("\u{00e9}".repeat(MAX_FIELD));
+        assert!(PmsCommandLedger::parse(&raw).is_ok());
+        let mut raw = command();
+        raw["recordId"] = json!("\u{1f600}".repeat(MAX_FIELD + 1));
+        assert!(PmsCommandLedger::parse(&raw).is_err());
+        let mut raw = command();
+        raw["userId"] = json!("\u{00e9}".repeat(MAX_FIELD));
+        assert!(PmsCommandLedger::parse(&raw).is_ok());
+        let mut raw = command();
+        raw["scope"]["companyId"] = json!("\u{00e9}".repeat(MAX_FIELD));
+        assert!(PmsCommandLedger::parse(&raw).is_ok());
+        let mut raw = command();
+        raw["scope"]["companyId"] = json!("\u{1f600}".repeat(MAX_FIELD + 1));
         assert!(PmsCommandLedger::parse(&raw).is_err());
     }
 }

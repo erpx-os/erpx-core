@@ -199,10 +199,10 @@ pub fn assert_unambiguous(
     policy: Option<&PolicyFact>,
     second: Option<&PolicyFact>,
 ) -> Result<(), BusinessError> {
-    if let (Some(first), Some(other)) = (policy, second) {
-        if first.assignment_id != other.assignment_id {
-            return Err(super::domain::policy_ambiguous());
-        }
+    if let (Some(first), Some(other)) = (policy, second)
+        && first.assignment_id != other.assignment_id
+    {
+        return Err(super::domain::policy_ambiguous());
     }
     Ok(())
 }

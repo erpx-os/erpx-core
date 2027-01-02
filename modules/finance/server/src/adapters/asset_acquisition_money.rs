@@ -16,7 +16,7 @@ type Unit = ((String, i32, String, String, String), String, Vec<i64>);
 fn valid_date(value: &str) -> bool {
     // z.iso.date() accepts only unsigned YYYY-MM-DD; the time parser alone
     // would also accept signed years such as +2026-01-15.
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().iter().enumerate().all(|(index, byte)| {
             if index == 4 || index == 7 {
                 *byte == b'-'
@@ -35,7 +35,7 @@ fn valid_date(value: &str) -> bool {
 /// catalogue membership refine; the shape alone would admit codes such
 /// as `ZZZ` that `currencyScale` rejects.
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3
+    value.chars().count() == 3
         && value.bytes().all(|byte| byte.is_ascii_uppercase())
         && embedded_currency_rules().is_ok_and(|rules| rules.contains(value))
 }
@@ -340,7 +340,7 @@ pub async fn prepare_asset_acquisition_money(
             )
         })?
         .to_string();
-    if usd.len() > 38 {
+    if usd.chars().count() > 38 {
         return Err(BusinessError::invalid(
             "MONEY_OVERFLOW",
             "Money evidence exceeds its numeric bounds.",

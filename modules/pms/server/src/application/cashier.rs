@@ -90,11 +90,10 @@ where
         }
         PmsCashierInput::ShiftClose(_)
         | PmsCashierInput::ShiftReview(_)
-        | PmsCashierInput::CashMove(_) => {
-            if facts.shift.is_none() {
+        | PmsCashierInput::CashMove(_)
+            if facts.shift.is_none() => {
                 return Err(record_not_found().into());
             }
-        }
         _ => {}
     }
     let plan = plan_cashier(actor, key, &facts, &normalized, now)?;

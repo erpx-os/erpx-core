@@ -7,6 +7,8 @@ use erpx_records_server::public::rfq_request_source::RfqRequestFacts;
 use erpx_workflow_server::public::source_ordered_json::SourceOrderedJson;
 #[path = "../../../platform/composition/src/procurement_rfq_approval.rs"]
 mod rfq_approval;
+#[path = "../../support/procurement/rfq-designated-step.rs"]
+mod designated;
 #[path = "../../../platform/composition/src/procurement_rfq_quantity.rs"]
 mod rfq_quantity;
 
@@ -145,7 +147,7 @@ fn quotation_items_preserve_full_javascript_spread_and_unit_fallback() {
 
 #[test]
 fn designated_request_step_matches_javascript_json_and_scope_projection() {
-    use rfq_approval::{RfqDesignatedStep, rfq_designated_step};
+    use designated::{RfqDesignatedStep, rfq_designated_step};
     let cases = [
         r#"{}"#,
         "null",
@@ -192,8 +194,8 @@ fn designated_step_property_key_handles_deep_nested_arrays_without_recursion() {
         "]".repeat(depth)
     );
     assert_eq!(
-        rfq_approval::rfq_designated_step(&raw, |_| true),
-        rfq_approval::RfqDesignatedStep::RuntimeCoercionUnproven
+        designated::rfq_designated_step(&raw, |_| true),
+        designated::RfqDesignatedStep::RuntimeCoercionUnproven
     );
     // Retired TS oracle: JS raised RangeError on the 20k-deep key and resolved
     // undefined at 200-deep; the Rust guard stays unproven at both depths below.
@@ -203,8 +205,8 @@ fn designated_step_property_key_handles_deep_nested_arrays_without_recursion() {
         "]".repeat(200)
     );
     assert_eq!(
-        rfq_approval::rfq_designated_step(&normal, |_| true),
-        rfq_approval::RfqDesignatedStep::RuntimeCoercionUnproven
+        designated::rfq_designated_step(&normal, |_| true),
+        designated::RfqDesignatedStep::RuntimeCoercionUnproven
     );
 }
 

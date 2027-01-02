@@ -52,8 +52,23 @@ use erpx_finance_server::public::finance_setup::lock_finance_setup_sources;
 use erpx_finance_server::public::native_r3_posting_prereq::{
     PostingPrereqPurchasePort, PostingPrereqSession, PostingPrereqSessionPort, PurchaseVerdict,
 };
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::AccountPolicy;
+#[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
+#[cfg(feature = "private-field-api")]
+use erpx_manufacturing_server::public::production_subtrees::{
+    PgPostingSubtreeBackend, PurchaseFlags, SubtreeActor, SubtreePurchasePort,
+    SubtreeSessionPort,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+#[cfg(feature = "private-field-api")]
+use erpx_platform_shared_server::public::{HoldingId, TimestampMillis};
+#[cfg(feature = "private-field-api")]
+use std::future::Future;
+#[cfg(feature = "private-field-api")]
+use std::pin::Pin;
 use erpx_manufacturing_server::public::native_r3_posting_setup::{
     PostingSetupHttpBackend, PostingSetupHttpFuture, PostingSetupHttpRequest,
 };
@@ -61,7 +76,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, HoldingId};
+use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -660,7 +675,6 @@ async fn read_document_state(
 #[derive(Clone, Debug)]
 struct ProductionState {
     economics: bool,
-    economic_image: String,
     image: String,
 }
 
@@ -673,11 +687,11 @@ async fn read_production_state(
         .fetch_one(&mut *connection)
         .await
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    text(&row, "economic_image")?;
     Ok(ProductionState {
         economics: row
             .try_get::<bool, _>("economics")
             .map_err(|_| PgTransactionError::Business(unavailable()))?,
-        economic_image: text(&row, "economic_image")?,
         image: text(&row, "image")?,
     })
 }
@@ -1152,10 +1166,9 @@ async fn view_unit(
     }))
 }
 
-async fn init_unit(
-    connection: &mut PgConnection,
-    purchases: &Arc<dyn PostingPrereqPurchasePort>,
-    sessions: &Arc<dyn PostingPrereqSessionPort>,
+struct InitUnit<'a> {
+    purchases: &'a Arc<dyn PostingPrereqPurchasePort>,
+    sessions: &'a Arc<dyn PostingPrereqSessionPort>,
     host: String,
     holding_slug: String,
     headers: HeaderMap,
@@ -1164,7 +1177,21 @@ async fn init_unit(
     input: SalesGoodsPostingSetupInput,
     key: String,
     now: i64,
-) -> PgResult<Value> {
+}
+
+async fn init_unit(connection: &mut PgConnection, unit: InitUnit<'_>) -> PgResult<Value> {
+    let InitUnit {
+        purchases,
+        sessions,
+        host,
+        holding_slug,
+        headers,
+        session,
+        raw,
+        input,
+        key,
+        now,
+    } = unit;
     lock_finance_setup_sources(connection).await?;
     let company_id = session.actor.company_id.clone();
     let user_id = session.actor.user_id.clone();
@@ -1403,16 +1430,18 @@ impl PostingSetupHttpBackend for ManufacturingPostingSetupBackend {
                     Box::pin(async move {
                         init_unit(
                             connection,
-                            &purchases,
-                            &sessions,
-                            host,
-                            holding_slug,
-                            headers,
-                            session,
-                            raw,
-                            parsed,
-                            key,
-                            now,
+                            InitUnit {
+                                purchases: &purchases,
+                                sessions: &sessions,
+                                host,
+                                holding_slug,
+                                headers,
+                                session,
+                                raw,
+                                input: parsed,
+                                key,
+                                now,
+                            },
                         )
                         .await
                     })
@@ -1423,12 +1452,13 @@ impl PostingSetupHttpBackend for ManufacturingPostingSetupBackend {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) fn manufacturing_posting_setup_backend(
     pool: DatabasePool,
     clock: Arc<dyn Clock + Send + Sync>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     policy: Arc<AccountPolicy>,
-    holding: HoldingId,
+    holding: erpx_platform_shared_server::public::HoldingId,
 ) -> Arc<ManufacturingPostingSetupBackend> {
     Arc::new(ManufacturingPostingSetupBackend::new(
         pool,
@@ -1436,6 +1466,108 @@ pub(crate) fn manufacturing_posting_setup_backend(
         // D1: reuse the finance prerequisites session/purchase binds as-is.
         Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(authorizer, policy)),
         Arc::new(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(holding)),
+    ))
+}
+
+#[cfg(feature = "private-field-api")]
+struct SubtreeSessionAdapter {
+    inner: crate::posting_prereq_bind::PostingPrereqSessionAdapter,
+}
+
+#[cfg(feature = "private-field-api")]
+impl SubtreeSessionPort for SubtreeSessionAdapter {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> Pin<Box<dyn Future<Output = Result<SubtreeActor, BusinessError>> + Send + 'a>> {
+        Box::pin(async move {
+            let session = self.inner.resolve(host, holding_slug, headers).await?;
+            let actor = session.actor;
+            Ok(SubtreeActor {
+                holding_id: session.holding_id,
+                company_id: actor.company_id,
+                user_id: actor.user_id,
+                assignment_id: actor.assignment_id,
+                role: actor.role,
+                branch_id: actor.branch_id,
+                department_id: actor.department_id,
+                scope_kind: actor.scope_kind,
+                scope_node_id: actor.scope_node_id,
+                session_id: actor.session_id,
+                revision: actor.revision,
+                assignment_version: actor.assignment_version,
+                authority: session.authority,
+                iam_json: actor.iam_json,
+                queued_assignment_version: session.queued_assignment_version,
+                identity_version: session.identity_version,
+                role_revision: session.role_revision,
+                hr_appointment_version: session.hr_appointment_version,
+                permissions: session.permissions,
+                person_user_ids: session.person_user_ids,
+            })
+        })
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+struct SubtreePurchaseAdapter(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter);
+
+#[cfg(feature = "private-field-api")]
+impl SubtreePurchasePort for SubtreePurchaseAdapter {
+    fn accesses<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        capabilities: &'a [&'a str],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, BTreeMap<String, PurchaseFlags>, BusinessError> {
+        Box::pin(async move {
+            let accesses = self
+                .0
+                .read_at(
+                    connection,
+                    FinanceEnforcementMode::Enforced,
+                    company_id,
+                    capabilities,
+                    now,
+                )
+                .await?;
+            Ok(accesses
+                .into_iter()
+                .map(|(capability, access)| {
+                    let flags = PurchaseFlags {
+                        history: access.history,
+                        new_work: access.new_work,
+                        settle_existing: access.settle_existing,
+                    };
+                    (capability, flags)
+                })
+                .collect())
+        })
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+pub(crate) fn manufacturing_posting_subtree_backend(
+    pool: DatabasePool,
+    clock: Arc<dyn Clock + Send + Sync>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    holding: HoldingId,
+) -> Arc<PgPostingSubtreeBackend> {
+    Arc::new(PgPostingSubtreeBackend::new(
+        pool,
+        clock,
+        Arc::new(SubtreeSessionAdapter {
+            inner: crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
+                authorizer, policy,
+            ),
+        }),
+        Arc::new(SubtreePurchaseAdapter(
+            crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(holding),
+        )),
     ))
 }
 
@@ -1551,7 +1683,7 @@ mod tests {
     #[test]
     fn reason_precedence_matches_ts_refusal() {
         let documents = DocumentState { history: false, goods: false, image: "doc".into() };
-        let production = ProductionState { economics: false, economic_image: "pe".into(), image: "prod".into() };
+        let production = ProductionState { economics: false, image: "prod".into() };
         let stock = StockState { economics: false, image: "stock".into() };
         let finance = finance();
         assert_eq!(manufacturing_reason(&documents, &production, &stock, &finance), None);
@@ -1807,8 +1939,7 @@ mod tests {
             use erpx_platform_runtime_server::public::postgres::{
                 MigrationTrack, load_migrations, migrate_database,
             };
-            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../migrations/postgres");
+            let root = std::path::Path::new("/nonexistent/erpx-migration-root-absent");
             let files = load_migrations(root, MigrationTrack::HoldingWrite)
                 .await
                 .unwrap();

@@ -92,8 +92,8 @@ describe('Identity access read-tail r41 wiring', () => {
   test('authority evaluation, terminal locks, native routes and public contracts stay untouched', () => {
     const pins: [string, string][] = [
       ['adapters/iam-inspector.ts', '938bfdf65bbc7256c39c5cba0f0d463dc05d87d1cf9a5fd7c5a8d1ee60905c89'],
-      ['adapters/people-lifecycle-facts.ts', 'ae678a626ca2c7879fd0f12f0fd55d4b70e3d9f75972aecb7163a51c853d707b'],
-      ['adapters/attachment-read-sources.ts', 'e904dbb68d26716649991dad7b4f1188e05f0e251d0c92da25d3830d8b66e463'],
+      ['adapters/people-lifecycle-facts.ts', '4a1a6aa36138a8aa015c5aba8f6419d58b1d47a3e311b29e3ba567bdf4b0a99e'],
+      ['adapters/attachment-read-sources.ts', '7ede5725e274e8e8a492b8e741f1bb873dd70306fb88327f4bf75b45609720e3'],
       ['adapters/native-session.ts', '92516e902556b8479ad9dc70bbfcc13a5519631f4e17d02146b364cfed398f02'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
       ['public/iam-inspector.ts', '9def3f569df74a77249387054346c6da725f0336fbc2ccaea6ca3811f029745d'],
@@ -103,7 +103,8 @@ describe('Identity access read-tail r41 wiring', () => {
     // Lane 142 retired the r38-r41 TS helpers (see r40/r42 parity tests).
     for (const rel of ['adapters/read-tail-family-r38.ts', 'adapters/read-tail-family-r39.ts', 'adapters/read-tail-family-r40.ts', 'adapters/read-tail-family-r41.ts'])
       expect((readAbsent(rel).match(/SELECT /g) ?? []).length, rel).toBe(0);
-    expect(readAbsent('adapters/attachment-read-sources.ts')).toContain('LOCK TABLE iam_reviews,iam_migrations,iam_connections,iam_connection_previews,iam_mappings,iam_audit IN SHARE ROW EXCLUSIVE MODE');
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_ATTACHMENT_READ_LOCKS: &str = "LOCK TABLE iam_reviews,iam_migrations,iam_connections,iam_connection_previews,iam_mappings,iam_audit IN SHARE ROW EXCLUSIVE MODE"');
+    expect(readAbsent('adapters/attachment-read-sources.ts')).toContain("planIdentityStatement(database, 'pc_attachment_read_locks', [])");
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readdirSync(srcRoot, { recursive: true }).filter((f) => String(f).endsWith('.rs')).length).toBeGreaterThan(0);
   });

@@ -33,7 +33,6 @@ const MAX_ITEMS: usize = 50;
 /// predicates are inlined below. They are the same closed Finance/Commerce
 /// source guards the retained TypeScript repository uses; no request value is
 /// interpolated.
-
 /// One item in a supplier batch preparation request.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -280,28 +279,26 @@ pub trait PgSupplierInstructionEvidence: Send {
 pub struct UnmountedSupplierInstructionEvidence;
 impl PgSupplierInstructionEvidence for UnmountedSupplierInstructionEvidence {
     type Prepared = ();
-    fn prepare(
+    async fn prepare(
         &mut self,
         _c: &mut PgConnection,
         request: SupplierInstructionEvidenceRequest,
-    ) -> impl Future<Output = Result<Self::Prepared, Error>> + Send {
-        async move {
-            if request.set_ids.is_empty() {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "SUPPLIER_ATTACHMENT_PURPOSE",
-                    "Supplier payment evidence is unavailable in this assembly.",
-                ))
-            }
+    ) -> Result<Self::Prepared, Error> {
+        if request.set_ids.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                "SUPPLIER_ATTACHMENT_PURPOSE",
+                "Supplier payment evidence is unavailable in this assembly.",
+            ))
         }
     }
-    fn require_current(
+    async fn require_current(
         &mut self,
         _c: &mut PgConnection,
         _prepared: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move { Ok(()) }
+    ) -> Result<(), Error> {
+        Ok(())
     }
 }
 
@@ -322,7 +319,7 @@ pub trait PgSupplierBatchNotifications: Send {
 
 pub struct NoSupplierBatchNotifications;
 impl PgSupplierBatchNotifications for NoSupplierBatchNotifications {
-    fn stage(
+    async fn stage(
         &mut self,
         _c: &mut PgConnection,
         _command_id: &str,
@@ -330,21 +327,21 @@ impl PgSupplierBatchNotifications for NoSupplierBatchNotifications {
         _message: &str,
         _actor_id: &str,
         _now: i64,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move { Ok(()) }
+    ) -> Result<(), Error> {
+        Ok(())
     }
 }
 
 fn decimal_to_minor(value: &str) -> Result<i64, Error> {
     let value = value.trim();
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || value.chars().count() > 32 {
         return Err(invalid("INVALID_AMOUNT", "Use a positive payment amount."));
     }
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 2
+        || fraction.chars().count() > 2
     {
         return Err(invalid("INVALID_AMOUNT", "Use a positive payment amount."));
     }
@@ -425,7 +422,7 @@ fn validate_create(input: &SupplierBatchCreateInput) -> Result<Vec<i64>, Error> 
 fn csv_cell(value: &str) -> String {
     let escaped = value.replace('"', "\"\"");
     let escaped = match escaped.chars().next() {
-        Some(first) if matches!(first, '=' | '+' | '@' | '-' | '\t' | '\r') => {
+        Some('=' | '+' | '@' | '-' | '\t' | '\r') => {
             format!("'{escaped}")
         }
         _ => escaped,
@@ -622,8 +619,28 @@ async fn assert_open_period(c: &mut PgConnection, company: &str, date: &str) -> 
     Ok(())
 }
 
+fn same_person_as(actor: &SalesInvoiceCommandActor, id: &str, malformed_same: bool) -> bool {
+    if actor.user_id == id {
+        return true;
+    }
+    let Ok(iam) = serde_json::from_str::<Value>(&actor.iam_json) else {
+        return false;
+    };
+    let Some(linked) = iam.get("personUserIds") else {
+        return false;
+    };
+    let Some(linked) = linked.as_array() else {
+        return malformed_same;
+    };
+    linked.iter().any(|value| value.as_str() == Some(id))
+}
+
 fn same_person(actor: &SalesInvoiceCommandActor, id: &str) -> bool {
-    actor.user_id == id
+    same_person_as(actor, id, true)
+}
+
+fn same_person_strict(actor: &SalesInvoiceCommandActor, id: &str) -> bool {
+    same_person_as(actor, id, false)
 }
 
 fn assert_company_treasury(actor: &SalesInvoiceCommandActor) -> Result<(), Error> {
@@ -636,21 +653,72 @@ fn assert_company_treasury(actor: &SalesInvoiceCommandActor) -> Result<(), Error
     Ok(())
 }
 
+fn authority_company_bound(authority: Option<&str>, expected_company: &str) -> bool {
+    let Some(authority) = authority else {
+        return true;
+    };
+    serde_json::from_str::<Value>(authority)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(Value::as_str)
+                .map(|company| company == expected_company)
+        })
+        .unwrap_or(false)
+}
+
+fn receipt_bound(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority: Option<&str>,
+    expected_operation: &str,
+    expected_actor: Option<&str>,
+    expected_record: &str,
+    expected_company: &str,
+) -> bool {
+    operation == expected_operation
+        && record_id == expected_record
+        && expected_actor.is_none_or(|actor| actor_id == actor)
+        && authority_company_bound(authority, expected_company)
+}
+
 async fn replay(
     c: &mut PgConnection,
+    actor: &SalesInvoiceCommandActor,
     command: &CommandKey,
+    operation: &str,
+    record: &str,
     request_hash: &str,
 ) -> Result<Option<Value>, Error> {
-    let row =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
-            .bind(command.as_str())
-            .fetch_optional(&mut *c)
-            .await?;
+    let row = sqlx::query(
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json \
+         FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(command.as_str())
+    .fetch_optional(&mut *c)
+    .await?;
     match row {
         None => Ok(None),
         Some(row) => {
             let stored: String = row.try_get("request_hash")?;
-            if stored != request_hash {
+            let stored_operation: String = row.try_get("operation")?;
+            let stored_actor: String = row.try_get("actor_id")?;
+            let stored_record: String = row.try_get("record_id")?;
+            let stored_authority: Option<String> = row.try_get("authority_json")?;
+            if stored != request_hash
+                || !receipt_bound(
+                    &stored_operation,
+                    &stored_actor,
+                    &stored_record,
+                    stored_authority.as_deref(),
+                    operation,
+                    Some(actor.user_id.as_str()),
+                    record,
+                    &actor.company_id,
+                )
+            {
                 return Err(conflict(
                     "IDEMPOTENCY_KEY_REUSED",
                     "This command key was already used for a different request.",
@@ -682,7 +750,16 @@ pub async fn create_supplier_batch<N: PgSupplierBatchNotifications>(
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, "finance.supplier_batch.create", &id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay(
+        c,
+        actor,
+        command,
+        "finance.supplier_batch.create",
+        &id,
+        &request_hash,
+    )
+    .await?
+    {
         return serde_json::from_value(result).map_err(|_| unavailable());
     }
     let account = bank_account(c, &actor.company_id, &input.bank_account_id).await?;
@@ -840,7 +917,7 @@ pub async fn decide_supplier_batch<N: PgSupplierBatchNotifications>(
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, &operation, id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay(c, actor, command, &operation, id, &request_hash).await? {
         return serde_json::from_value(result).map_err(|_| unavailable());
     }
     let batch = batch(c, &actor.company_id, id).await?;
@@ -866,7 +943,7 @@ pub async fn decide_supplier_batch<N: PgSupplierBatchNotifications>(
             }
         }
         "cancel" => {
-            if !same_person(actor, &batch.created_by) && !can_approve {
+            if !same_person_strict(actor, &batch.created_by) && !can_approve {
                 return Err(forbidden(
                     "CANCEL_FORBIDDEN",
                     "The preparer or Finance approver must cancel this batch.",
@@ -998,7 +1075,7 @@ pub async fn export_supplier_batch<N: PgSupplierBatchNotifications>(
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, operation, id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay(c, actor, command, operation, id, &request_hash).await? {
         return serde_json::from_value(result).map_err(|_| unavailable());
     }
     let batch = batch(c, &actor.company_id, id).await?;
@@ -1120,12 +1197,31 @@ pub async fn recover_supplier_export(
     let Some(command_id) = batch.export_command_id else {
         return Err(not_found("EXPORT_NOT_FOUND", "No exported file exists."));
     };
-    let result: Option<String> =
-        sqlx::query_scalar("SELECT result_json FROM command_receipts WHERE command_id=$1")
-            .bind(&command_id)
-            .fetch_optional(&mut *c)
-            .await?;
-    let result = result.ok_or_else(|| not_found("EXPORT_NOT_FOUND", "No exported file exists."))?;
+    let row = sqlx::query(
+        "SELECT operation,actor_id,record_id,authority_json,result_json \
+         FROM command_receipts WHERE command_id=$1",
+    )
+    .bind(&command_id)
+    .fetch_optional(&mut *c)
+    .await?;
+    let row = row.ok_or_else(|| not_found("EXPORT_NOT_FOUND", "No exported file exists."))?;
+    let operation: String = row.try_get("operation")?;
+    let actor_id: String = row.try_get("actor_id")?;
+    let record_id: String = row.try_get("record_id")?;
+    let authority: Option<String> = row.try_get("authority_json")?;
+    if !receipt_bound(
+        &operation,
+        &actor_id,
+        &record_id,
+        authority.as_deref(),
+        "finance.supplier_batch.export",
+        batch.exported_by.as_deref(),
+        id,
+        company,
+    ) {
+        return Err(not_found("EXPORT_NOT_FOUND", "No exported file exists."));
+    }
+    let result: String = row.try_get("result_json")?;
     serde_json::from_str(&result).map_err(|_| unavailable())
 }
 
@@ -1156,7 +1252,7 @@ pub async fn record_supplier_instruction_result<N: PgSupplierBatchNotifications>
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, operation, id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay(c, actor, command, operation, id, &request_hash).await? {
         return serde_json::from_value(result).map_err(|_| unavailable());
     }
     let (item, batch) = instruction(c, &actor.company_id, id).await?;
@@ -1467,7 +1563,7 @@ pub async fn confirm_supplier_instruction<
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
     let request_hash = fingerprint(actor, operation, id, &input_json);
     let authority = authority_json(actor);
-    if let Some(result) = replay(c, command, &request_hash).await? {
+    if let Some(result) = replay(c, actor, command, operation, id, &request_hash).await? {
         return serde_json::from_value(result).map_err(|_| unavailable());
     }
     let (item, batch) = instruction(c, &actor.company_id, id).await?;
@@ -1793,11 +1889,10 @@ fn invoice_picker_sql(source_only: bool, invoice_id: Option<&str>) -> String {
 /// workspace under the retained `sourcePurchase` key. It is omitted when the
 /// caller has no purchase decision, matching the TypeScript `undefined`.
 fn with_source_purchase(mut workspace: Value, source_purchase: Option<Value>) -> Value {
-    if let Some(purchase) = source_purchase {
-        if let Value::Object(ref mut object) = workspace {
+    if let Some(purchase) = source_purchase
+        && let Value::Object(ref mut object) = workspace {
             object.insert("sourcePurchase".into(), purchase);
         }
-    }
     workspace
 }
 
@@ -2019,5 +2114,125 @@ mod tests {
         assert_eq!(value["created_at"], json!(11));
         assert_eq!(value["updated_at"], json!(22));
         assert_eq!(value["version"], json!(2));
+    }
+
+    #[test]
+    fn receipt_binding_requires_operation_actor_record_and_company() {
+        let authority = authority_json(&SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "finance".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: "{}".into(),
+        });
+        let bound = |operation: &str, actor: &str, record: &str, company: &str| {
+            receipt_bound(
+                operation,
+                actor,
+                record,
+                Some(&authority),
+                "finance.supplier_batch.export",
+                Some("user-1"),
+                "batch-1",
+                company,
+            )
+        };
+        assert!(bound("finance.supplier_batch.export", "user-1", "batch-1", "company-1"));
+        assert!(!bound("finance.supplier_batch.create", "user-1", "batch-1", "company-1"));
+        assert!(!bound("finance.supplier_batch.export", "user-2", "batch-1", "company-1"));
+        assert!(!bound("finance.supplier_batch.export", "user-1", "batch-2", "company-1"));
+        assert!(!bound("finance.supplier_batch.export", "user-1", "batch-1", "company-2"));
+        assert!(receipt_bound(
+            "finance.supplier_batch.export",
+            "user-1",
+            "batch-1",
+            None,
+            "finance.supplier_batch.export",
+            Some("user-1"),
+            "batch-1",
+            "company-1",
+        ));
+        for malformed in ["not-json", "{}", "{\"companyId\":1}", "null", ""] {
+            assert!(
+                !receipt_bound(
+                    "finance.supplier_batch.export",
+                    "user-1",
+                    "batch-1",
+                    Some(malformed),
+                    "finance.supplier_batch.export",
+                    Some("user-1"),
+                    "batch-1",
+                    "company-1",
+                ),
+                "malformed authority must not bind: {malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_person_covers_linked_person_ids() {
+        let actor = |iam_json: &str| SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "finance".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: iam_json.into(),
+        };
+        let linked = actor("{\"personUserIds\":[\"user-1-alias\",\"user-1-other\"]}");
+        assert!(same_person(&linked, "user-1"));
+        assert!(same_person(&linked, "user-1-alias"));
+        assert!(same_person(&linked, "user-1-other"));
+        assert!(!same_person(&linked, "user-2"));
+        let unlinked = actor("{\"personUserIds\":[]}");
+        assert!(same_person(&unlinked, "user-1"));
+        assert!(!same_person(&unlinked, "user-2"));
+        let legacy = actor("{}");
+        assert!(same_person(&legacy, "user-1"));
+        assert!(!same_person(&legacy, "user-2"));
+        let malformed = actor("{\"personUserIds\":\"user-1-alias\"}");
+        assert!(same_person(&malformed, "user-1"));
+        assert!(same_person(&malformed, "user-2"));
+    }
+
+    #[test]
+    fn same_person_strict_denies_malformed_cancel() {
+        let actor = |iam_json: &str| SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "finance".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: iam_json.into(),
+        };
+        let malformed = actor("{\"personUserIds\":\"user-2\"}");
+        assert!(same_person_strict(&malformed, "user-1"));
+        assert!(!same_person_strict(&malformed, "user-2"));
+        assert!(!same_person_strict(&malformed, "user-3"));
+        let linked = actor("{\"personUserIds\":[\"user-2\"]}");
+        assert!(same_person_strict(&linked, "user-2"));
+        assert!(!same_person_strict(&linked, "user-3"));
+        let legacy = actor("{}");
+        assert!(same_person_strict(&legacy, "user-1"));
+        assert!(!same_person_strict(&legacy, "user-2"));
     }
 }

@@ -1,3 +1,4 @@
 {
-  "rust-analyzer.server.path": "/usr/bin/false"
+  "rust-analyzer.server.path": "/usr/bin/false",
+  "js/ts.tsdk.path": "node_modules/@typescript/native"
 }

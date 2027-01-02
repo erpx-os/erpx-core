@@ -142,8 +142,8 @@ pub fn parse_notice_input(raw: &Value) -> Result<NoticeInput, BusinessError> {
     }
 
     let mut audience: Option<Audience> = None;
-    if let Some(value) = object.get("audience") {
-        if !value.is_null() {
+    if let Some(value) = object.get("audience")
+        && !value.is_null() {
             let fields = value
                 .as_object()
                 .ok_or_else(|| validation_failed("Provide a broadcast audience."))?;
@@ -159,7 +159,6 @@ pub fn parse_notice_input(raw: &Value) -> Result<NoticeInput, BusinessError> {
                 .ok_or_else(|| validation_failed("Provide a broadcast audience."))?;
             audience = Some(Audience { kind, id });
         }
-    }
 
     // Retained refine: exactly one of audience / named recipients.
     let exactly_one = (audience.is_some() && recipients.is_empty())
@@ -303,16 +302,6 @@ pub fn project_timestamps(
 /// Retained preview text for the notice event row.
 pub fn notice_preview(title: &str, body: &str) -> String {
     format!("{title} \u{2014} {body}")
-}
-
-/// Retained `audience_json` for named sends.
-pub fn named_audience_json(recipients: &[String]) -> String {
-    serde_json::json!({"kind": "named", "ids": recipients}).to_string()
-}
-
-/// Retained `audience_json` for broadcast sends: the zod audience object.
-pub fn audience_json(audience: Audience) -> String {
-    serde_json::json!({"kind": audience.kind.as_str(), "id": audience.id}).to_string()
 }
 
 /// The `{data}` receipt of a successful notice send.

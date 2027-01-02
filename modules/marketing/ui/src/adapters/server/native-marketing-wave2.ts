@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import { headers as incomingHeaders } from 'next/headers';
 
 /**
  * Wave-2 private transport for the native Marketing command routes. The owner
@@ -63,7 +64,7 @@ async function post(a: WorkContext, key: string, path: string, body: Record<stri
     'x-erpx-context-user': a.userId,
     'x-erpx-context-company': a.companyId,
     'x-erpx-context-assignment': a.assignmentId,
-    'x-erpx-context-assignment-version': String(a.assignments.find((x) => x.id === a.assignmentId)?.version ?? 1),
+    'x-erpx-context-assignment-version': String(a.authority?.assignmentVersion ?? a.assignments.find((x) => x.id === a.assignmentId)?.version ?? 1),
     'x-erpx-context-revision': String(a.authority?.revision ?? 0),
     'x-erpx-context-role': a.role,
     'x-erpx-context-permissions': permissions,
@@ -72,10 +73,35 @@ async function post(a: WorkContext, key: string, path: string, body: Record<stri
     'x-erpx-context-branch-id': a.branchId ?? '-',
     'x-erpx-context-department-id': a.departmentId ?? '-',
   });
+  const workspaceSlug = (value: string | undefined): string => {
+    if (value === undefined || !/^[a-z0-9_-]{1,128}$/.test(value))
+      throw new ApiError(503, 'MARKETING_COMMAND_UNAVAILABLE', 'The native Marketing command service is unavailable.');
+    return value;
+  };
+  const scope = a.scope;
+  if (scope) {
+    if (scope.kind === 'branch') headers.set('x-erpx-workspace-branch', workspaceSlug(scope.branchSlug));
+    if (scope.kind === 'department') {
+      if (scope.branchSlug !== undefined) headers.set('x-erpx-workspace-branch', workspaceSlug(scope.branchSlug));
+      headers.set('x-erpx-workspace-department', workspaceSlug(scope.departmentSlug));
+    }
+  }
+  try {
+    const jar = (await incomingHeaders()).get('cookie');
+    const unavailable = () => new ApiError(503, 'MARKETING_COMMAND_UNAVAILABLE', 'The native Marketing command service is unavailable.');
+    if (jar === null || new TextEncoder().encode(jar).length > 8192) throw unavailable();
+    const found = jar.split(';').map((pair) => pair.trim()).filter((pair) => pair.startsWith('__Host-erpx-product='));
+    const product = found.length === 1 ? found[0] : undefined;
+    if (!product || product.length <= '__Host-erpx-product='.length) throw unavailable();
+    headers.set('cookie', product);
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(503, 'MARKETING_COMMAND_UNAVAILABLE', 'The native Marketing command service is unavailable.');
+  }
   let response: Response;
   try {
     response = await fetch(`${config.base}/api/v1/holdings/${encodeURIComponent(config.holdingSlug)}${path}`,
-      { method: 'POST', headers, body: JSON.stringify(body), cache: 'no-store', signal: AbortSignal.timeout(config.timeoutMs) });
+      { method: 'POST', headers, body: JSON.stringify(body), cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(config.timeoutMs) });
   } catch {
     throw new ApiError(503, 'MARKETING_COMMAND_UNAVAILABLE', 'The native Marketing command service is unavailable.');
   }
@@ -86,13 +112,6 @@ async function post(a: WorkContext, key: string, path: string, body: Record<stri
     throw new ApiError(503, 'MARKETING_COMMAND_UNAVAILABLE', 'The native Marketing reply was invalid.');
   return value.data;
 }
-
-export const nativeCreateCampaign = (a: WorkContext, raw: unknown, key: string) =>
-  exposed(async () => {
-    const input = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-    const body = { code: String(input.code ?? ''), name: String(input.name ?? '') };
-    return post(a, key, '/marketing/campaigns', body);
-  });
 
 export const nativeCreateCandidate = (a: WorkContext, raw: unknown, key: string) =>
   exposed(async () => {

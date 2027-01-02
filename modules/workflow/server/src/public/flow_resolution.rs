@@ -6,16 +6,17 @@
 //! adapter owns the live `companyAuthority` read and the exact batch
 //! failure contract.
 pub use crate::adapters::flow_resolution::{
-    COMPANY_MANAGE_PERMISSION, PgCombinedFlowResolver, PgCompanyAuthority, PgEnrichedFlowRouting,
-    PgExpenseFlowResolver, PgFlowRouting, PgInventoryFlowResolver, PgInvoiceFlowResolver,
-    PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
-    PgRequestFlowResolver, PgUnguardedFlowResolver, flow_view_value,
+    COMPANY_MANAGE_PERMISSION, PgCombinedFlowResolver, PgCombinedFlowResolvers, PgCompanyAuthority,
+    PgEnrichedFlowRouting, PgExpenseFlowResolver, PgFlowRouting, PgInventoryFlowResolver,
+    PgInvoiceFlowResolver, PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver,
+    PgPayrollFlowResolver, PgRequestFlowResolver, PgUnguardedFlowResolver, flow_view_value,
 };
 pub use crate::application::flow_resolution::{
     CommerceFlowPurchaseGuard, CommerceOrderFlowFactsPort, CompanyAuthorityReader,
-    EnrichedFlowItemResolver, ExpenseFlowFactsPort, ExpenseFlowGuard, FlowItemResolver,
-    InventoryFlowPurchaseGuard, InvoiceFlowFactsPort, InvoiceFlowGuard, JournalFlowGuard,
-    MarkedCountAuthorityPort, RequestFlowFactsPort, WorkforceFlowPurchaseGuard,
+    EnrichedFlowItemResolver, ExpenseFlowFactsPort, ExpenseFlowGuard, ExpenseRouteInput,
+    FlowItemResolver, InventoryFlowPurchaseGuard, InvoiceFlowFactsPort, InvoiceFlowGuard,
+    JournalFlowGuard, MarkedCountAuthorityPort, RequestFlowFactsPort, RequestSpendingStepInput,
+    WorkforceFlowPurchaseGuard,
 };
 pub use crate::domain::flow_resolution::{
     ApprovalStepFact, DefinitionInputs, Definitions, ExpenseRouteFact, ExpenseRouteStepFact,

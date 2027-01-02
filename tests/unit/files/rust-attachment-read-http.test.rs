@@ -5,9 +5,11 @@ use erpx_files_server::public::attachment_http::{
     AttachmentReadHttpStatusRequest, AttachmentReadHttpTarget, attachment_read_router,
 };
 use erpx_files_server::public::portal_attachment_http::{
-    PortalAttachmentHttpBackend, PortalAttachmentHttpFuture, PortalAttachmentHttpReply,
-    PortalAttachmentHttpTarget, PortalAttachmentHttpWithdrawRequest, PortalAttachmentPreviewRequest,
-    portal_attachment_http_router, portal_attachment_preview_http_router,
+    PortalAttachmentEvidenceDownloadRequest, PortalAttachmentHttpBackend,
+    PortalAttachmentHttpFuture, PortalAttachmentHttpReply, PortalAttachmentHttpTarget,
+    PortalAttachmentHttpWithdrawRequest, PortalAttachmentPreviewRequest,
+    portal_attachment_evidence_download_http_router, portal_attachment_http_router,
+    portal_attachment_preview_http_router,
 };
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -619,6 +621,26 @@ impl PortalAttachmentHttpBackend for PortalProbe {
             })
         })
     }
+
+    fn evidence_download<'a>(
+        &'a self,
+        request: PortalAttachmentEvidenceDownloadRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, AttachmentContentHttpReply> {
+        Box::pin(async move {
+            self.seen.lock().unwrap().push(format!(
+                "evidence|{}|{}|{}",
+                request.host, request.holding_slug, request.link_id
+            ));
+            Ok(AttachmentContentHttpReply {
+                media_type: "text/plain".into(),
+                filename: "proof.txt".into(),
+                inline: false,
+                body: b"preview-bytes".to_vec(),
+                checksum_sha256:
+                    "50a7af5b18102fdfb3f706f256669bafca0770a2c7b9e26880523a5b6e9b4ea6".into(),
+            })
+        })
+    }
 }
 
 fn portal_target(
@@ -843,4 +865,120 @@ async fn portal_preview_router_serves_only_the_sanitized_ticket_preview() {
         *seen.lock().unwrap(),
         vec!["preview|acme.example.test|acme|binding-1|link-1"]
     );
+}
+
+struct DenyEvidenceProbe;
+
+impl PortalAttachmentHttpBackend for DenyEvidenceProbe {
+    fn withdraw<'a>(
+        &'a self,
+        _: PortalAttachmentHttpWithdrawRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, PortalAttachmentHttpReply> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unauthenticated,
+                "CUSTOMER_PORTAL_SESSION_REQUIRED",
+                "Customer portal session required.",
+            ))
+        })
+    }
+
+    fn evidence_download<'a>(
+        &'a self,
+        _: PortalAttachmentEvidenceDownloadRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, AttachmentContentHttpReply> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unauthenticated,
+                "CUSTOMER_PORTAL_SESSION_REQUIRED",
+                "Customer portal session required.",
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn portal_evidence_download_router_serves_only_exact_original() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let router = portal_attachment_evidence_download_http_router(vec![portal_target(
+        "acme.example.test",
+        "acme",
+        seen.clone(),
+    )])
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
+    let content = "/api/customer-portal/acme/attachments/attachment-links/link-1/content";
+    let (status, _, text) = http(
+        addr,
+        get(&format!("{content}?variant=original"), "acme.example.test"),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("preview-bytes"), "{text}");
+    assert!(text.contains("cache-control: private, no-store"), "{text}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["evidence|acme.example.test|acme|link-1"]
+    );
+    for suffix in [
+        "",
+        "?variant=preview",
+        "?variant=original&x=1",
+        "?variant=original&variant=original",
+        "?Variant=original",
+        "?variant=",
+        "?variant=%6friginal",
+    ] {
+        let (status, _, text) = http(
+            addr,
+            get(&format!("{content}{suffix}"), "acme.example.test"),
+        )
+        .await;
+        assert_eq!(status, 422, "{suffix} {text}");
+    }
+    let ranged = format!(
+        "GET {content}?variant=original HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nRange: bytes=0-1\r\nConnection: close\r\n\r\n"
+    );
+    let (status, _, text) = http(addr, ranged).await;
+    assert_eq!(status, 422, "{text}");
+    let (status, _, _) = http(
+        addr,
+        get(&format!("{content}?variant=original"), "other.example.test"),
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["evidence|acme.example.test|acme|link-1"]
+    );
+}
+
+#[tokio::test]
+async fn portal_evidence_download_denies_unauthenticated_backend() {
+    let router = portal_attachment_evidence_download_http_router(vec![PortalAttachmentHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: Arc::new(DenyEvidenceProbe),
+    }])
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = tokio::spawn(async move {
+        let _ = serve(listener, router).await;
+    });
+    let (status, _, text) = http(
+        addr,
+        get(
+            "/api/customer-portal/acme/attachments/attachment-links/link-1/content?variant=original",
+            "acme.example.test",
+        ),
+    )
+    .await;
+    assert_eq!(status, 401, "{text}");
+    assert!(text.contains("CUSTOMER_PORTAL_SESSION_REQUIRED"), "{text}");
 }

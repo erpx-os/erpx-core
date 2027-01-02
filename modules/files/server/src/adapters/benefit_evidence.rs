@@ -131,6 +131,8 @@ pub fn benefits_business_request(
         command_id: request.command_id.clone(),
         binding_type: request.binding_type.clone(),
         binding_id: request.target_id.clone(),
+        linked_transit_id: None,
+        linked_transit_version: None,
     })
 }
 

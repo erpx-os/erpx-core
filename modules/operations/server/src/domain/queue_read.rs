@@ -171,7 +171,7 @@ pub fn validate_source(
         || source.version < 1
         || source.title.chars().count() > 400
         || source.status.chars().count() > 200
-        || source.href.len() > 2_048
+        || source.href.chars().count() > 2_048
         || source.label.chars().count() > 600
     {
         return Err(BusinessError::new(
@@ -242,7 +242,7 @@ fn plain_row(value: &serde_json::Value) -> bool {
     })
 }
 
-fn string_field<'a>(value: &'a serde_json::Value, key: &str) -> bool {
+fn string_field(value: &serde_json::Value, key: &str) -> bool {
     value.get(key).is_some_and(|field| field.is_string())
 }
 
@@ -416,5 +416,71 @@ pub fn merge_field_operations_detail(
     merged.insert("canWrite".to_owned(), record.get("canWrite")?.clone());
     merged.insert("canReview".to_owned(), record.get("canReview")?.clone());
     Some(serde_json::Value::Object(merged))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixtures() -> (Exception, SourceView, OperationsReadActor) {
+        let row = Exception {
+            id: "e1".into(),
+            company_id: "c1".into(),
+            branch_id: None,
+            department_id: None,
+            area: "ops".into(),
+            source_kind: "staff_task".into(),
+            source_id: "s1".into(),
+            source_version: 1,
+            source_reference_json: "{}".into(),
+            policy_id: "p1".into(),
+            policy_snapshot_json: "{}".into(),
+            title: "t".into(),
+            issue: "i".into(),
+            priority: "normal".into(),
+            status: "open".into(),
+            owner_id: "u1".into(),
+            escalation_owner_id: None,
+            resolution: None,
+            resolved_by: None,
+            reviewed_by: None,
+            version: 1,
+            created_by: "u1".into(),
+            created_at: 1,
+            updated_at: 1,
+            due_at: 1,
+        };
+        let source = SourceView {
+            kind: "staff_task".into(),
+            id: "s1".into(),
+            version: 1,
+            title: "t".into(),
+            href: "/tasks/s1".into(),
+            label: "Task".into(),
+            company_id: "c1".into(),
+            branch_id: None,
+            department_id: None,
+            status: "open".into(),
+        };
+        let actor = OperationsReadActor {
+            user_id: "u1".into(),
+            company_id: "c1".into(),
+            branch_id: None,
+            department_id: None,
+            permissions: Vec::new(),
+            modules: Vec::new(),
+            expires_at: 9_000_000_000_000,
+        };
+        (row, source, actor)
+    }
+
+    #[test]
+    fn source_href_bound_counts_unicode_scalars_not_bytes() {
+        let (row, mut source, actor) = fixtures();
+        source.href = "é".repeat(2048);
+        assert!(validate_source(&row, &source, &actor).is_ok());
+        source.href = "é".repeat(2049);
+        assert!(validate_source(&row, &source, &actor).is_err());
+    }
 }
 

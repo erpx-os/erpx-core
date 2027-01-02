@@ -251,7 +251,7 @@ pub async fn reverse_payment(
     if input.expected_version <= 0
         || input.period_id.is_empty()
         || input.entry_date.is_empty()
-        || input.reason.trim().len() < 3
+        || input.reason.trim().chars().count() < 3
     {
         return Err(invalid(
             "PAYMENT_REVERSAL_INVALID",
@@ -285,7 +285,13 @@ pub async fn reverse_payment(
         journal_entry_date: row.try_get("journal_entry_date")?,
         fx_journal_id: row.try_get("fx_journal_id")?,
     };
-    if payment.created_by == actor.user_id.as_str() {
+    let same_person: bool = sqlx::query_scalar("SELECT iam_same_person($1,$2,$3)")
+        .bind(actor.user_id.as_str())
+        .bind(&payment.created_by)
+        .bind(actor.company_id.as_str())
+        .fetch_one(&mut *c)
+        .await?;
+    if same_person {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "INDEPENDENT_CORRECTION_REQUIRED",
@@ -416,7 +422,11 @@ pub async fn reverse_payment(
                 "Reverse this payment from its originating module.",
             ));
         }
-        if allocation.outstanding + allocation.amount > allocation.total {
+        if allocation
+            .outstanding
+            .checked_add(allocation.amount)
+            .is_none_or(|restored| restored > allocation.total)
+        {
             return Err(conflict(
                 "INVOICE_BALANCE_CONFLICT",
                 "The allocated invoice balance no longer permits this reversal.",
@@ -453,7 +463,12 @@ pub async fn reverse_payment(
             "The payment journal is no longer posted.",
         ));
     }
-    sqlx::query(
+    let source_lines: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM finance_journal_lines WHERE journal_id=$1")
+            .bind(&payment.journal_id)
+            .fetch_one(&mut *c)
+            .await?;
+    let lines = sqlx::query(
         "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,\
          credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) \
          SELECT $1||'-'||ordinal,$1,account_id,description,credit_minor,debit_minor,\
@@ -464,6 +479,12 @@ pub async fn reverse_payment(
     .bind(&payment.journal_id)
     .execute(&mut *c)
     .await?;
+    if source_lines == 0 || lines.rows_affected() != source_lines as u64 {
+        return Err(conflict(
+            "PAYMENT_JOURNAL_UNAVAILABLE",
+            "The payment journal has no lines to reverse.",
+        ));
+    }
     let reversed_journal = sqlx::query(
         "UPDATE finance_journals SET status='reversed',version=version+1,reversed_by=$1,\
          reversed_at=$2,updated_at=$2 WHERE id=$3 AND company_id=$4 AND status='posted'",
@@ -481,7 +502,7 @@ pub async fn reverse_payment(
         ));
     }
     if let (Some(fx_journal), Some(fx_reversal)) = (&payment.fx_journal_id, &fx_reversal) {
-        sqlx::query(
+        let fx_inserted = sqlx::query(
             "INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,\
              entry_date,currency,fx_rate_micros,source_type,source_id,memo,status,created_by,\
              posted_by,posted_at,created_at,updated_at) \
@@ -501,7 +522,18 @@ pub async fn reverse_payment(
         .bind(actor.company_id.as_str())
         .execute(&mut *c)
         .await?;
-        sqlx::query(
+        if fx_inserted.rows_affected() != 1 {
+            return Err(conflict(
+                "PAYMENT_JOURNAL_UNAVAILABLE",
+                "The payment FX journal is no longer posted.",
+            ));
+        }
+        let fx_source_lines: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM finance_journal_lines WHERE journal_id=$1")
+                .bind(fx_journal)
+                .fetch_one(&mut *c)
+                .await?;
+        let fx_lines = sqlx::query(
             "INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,\
              credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) \
              SELECT $1||'-'||ordinal,$1,account_id,description,credit_minor,debit_minor,\
@@ -512,7 +544,13 @@ pub async fn reverse_payment(
         .bind(fx_journal)
         .execute(&mut *c)
         .await?;
-        sqlx::query(
+        if fx_source_lines == 0 || fx_lines.rows_affected() != fx_source_lines as u64 {
+            return Err(conflict(
+                "PAYMENT_JOURNAL_UNAVAILABLE",
+                "The payment FX journal has no lines to reverse.",
+            ));
+        }
+        let fx_reversed = sqlx::query(
             "UPDATE finance_journals SET status='reversed',version=version+1,reversed_by=$1,\
              reversed_at=$2,updated_at=$2 WHERE id=$3 AND company_id=$4 AND status='posted'",
         )
@@ -522,21 +560,26 @@ pub async fn reverse_payment(
         .bind(actor.company_id.as_str())
         .execute(&mut *c)
         .await?;
+        if fx_reversed.rows_affected() != 1 {
+            return Err(conflict(
+                "PAYMENT_JOURNAL_UNAVAILABLE",
+                "The payment FX journal changed before the correction committed.",
+            ));
+        }
     }
     for allocation in &allocations {
         let restored = sqlx::query(
             "UPDATE finance_invoices SET outstanding_minor=outstanding_minor+$1,\
              base_outstanding_minor=base_outstanding_minor+$2,\
-             status=CASE WHEN outstanding_minor+$1=total_minor THEN 'posted' ELSE 'partially_paid' END,\
+             status=CASE WHEN outstanding_minor::numeric+$1::numeric=total_minor::numeric THEN 'posted' ELSE 'partially_paid' END,\
              version=version+1,updated_at=$3 \
-             WHERE id=$4 AND company_id=$5 AND outstanding_minor=$6",
+             WHERE id=$4 AND company_id=$5 AND outstanding_minor::numeric+$1::numeric<=total_minor::numeric",
         )
         .bind(allocation.amount)
         .bind(allocation.base_amount)
         .bind(now)
         .bind(&allocation.invoice_id)
         .bind(actor.company_id.as_str())
-        .bind(allocation.outstanding)
         .execute(&mut *c)
         .await?;
         if restored.rows_affected() != 1 {
@@ -549,7 +592,7 @@ pub async fn reverse_payment(
         // close/commerce guard needs the exact row. The current guard does not.
         let _ = &allocation.id;
     }
-    sqlx::query(
+    let unmatched = sqlx::query(
         "UPDATE finance_bank_transactions SET match_status='unmatched',matched_type=NULL,\
          matched_id=NULL,version=version+1 WHERE company_id=$1 AND matched_type='payment' \
          AND matched_id=$2 AND match_status='matched'",
@@ -558,6 +601,12 @@ pub async fn reverse_payment(
     .bind(payment_id)
     .execute(&mut *c)
     .await?;
+    if unmatched.rows_affected() != matched as u64 {
+        return Err(conflict(
+            "PAYMENT_BANK_MATCH_CONFLICT",
+            "The bank match changed before the correction committed.",
+        ));
+    }
     let voided = sqlx::query(
         "UPDATE finance_payments SET status='voided',version=version+1,updated_at=$1 \
          WHERE id=$2 AND company_id=$3 AND version=$4 AND status='settled'",

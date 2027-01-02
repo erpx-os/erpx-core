@@ -208,7 +208,7 @@ pub fn valid_origin(value: &str) -> bool {
 
 /// TS route rule: a present `Origin` header must equal the public origin.
 pub fn origin_ok(provided: Option<&str>, expected: &str) -> bool {
-    provided.map_or(true, |origin| origin == expected)
+    provided.is_none_or(|origin| origin == expected)
 }
 
 /// Native commit key rule (`/^[a-zA-Z0-9:_.-]{8,180}$/`).
@@ -322,40 +322,40 @@ fn int_of(value: &Value, key: &str) -> Option<i64> {
 }
 
 fn exact_keys(value: &Value, keys: &[&str]) -> bool {
-    obj(value).map_or(false, |map| {
+    obj(value).is_some_and(|map| {
         map.len() == keys.len() && keys.iter().all(|k| map.contains_key(*k))
     })
 }
 
 fn is_text(value: &Value) -> bool {
-    value.as_str().map_or(false, |s| {
+    value.as_str().is_some_and(|s| {
         let t = s.trim();
         (3..=4000).contains(&t.len()) && t == s
     })
 }
 
 fn is_id(value: &Value) -> bool {
-    value.as_str().map_or(false, valid_id)
+    value.as_str().is_some_and(valid_id)
 }
 
 fn is_score(value: &Value) -> bool {
-    value.as_i64().map_or(false, |n| (1..=5).contains(&n))
+    value.as_i64().is_some_and(|n| (1..=5).contains(&n))
 }
 
 fn is_ref(value: &Value) -> bool {
     exact_keys(value, &["id", "version"])
         && is_id(&value["id"])
-        && value["version"].as_i64().map_or(false, |v| v > 0)
+        && value["version"].as_i64().is_some_and(|v| v > 0)
 }
 
 fn is_currency(value: &Value) -> bool {
-    value.as_str().map_or(false, |s| {
+    value.as_str().is_some_and(|s| {
         s.len() == 3 && s.bytes().all(|b| b.is_ascii_uppercase())
     })
 }
 
 fn is_date_value(value: &Value) -> bool {
-    value.as_str().map_or(false, valid_date)
+    value.as_str().is_some_and(valid_date)
 }
 
 /// `definitionSchemas[kind].parse(data)` successor.
@@ -370,7 +370,7 @@ pub fn valid_definition(kind: &str, data: &Value) -> bool {
                 )
                 && data["behaviors"]
                     .as_array()
-                    .map_or(false, |items| items.len() == 5 && items.iter().all(is_text))
+                    .is_some_and(|items| items.len() == 5 && items.iter().all(is_text))
                 && data["confirmed"].is_boolean()
         }
         "role" => valid_role(data),
@@ -402,9 +402,9 @@ pub fn valid_definition(kind: &str, data: &Value) -> bool {
                 && is_date_value(&data["observedOn"])
                 && is_date_value(&data["validUntil"])
                 && text_of(data, "basis") == Some("monthly_fte")
-                && int_of(data, "minimumMinor").map_or(false, |n| n >= 0)
-                && int_of(data, "midpointMinor").map_or(false, |n| n > 0)
-                && int_of(data, "maximumMinor").map_or(false, |n| n > 0)
+                && int_of(data, "minimumMinor").is_some_and(|n| n >= 0)
+                && int_of(data, "midpointMinor").is_some_and(|n| n > 0)
+                && int_of(data, "maximumMinor").is_some_and(|n| n > 0)
                 && data["confirmed"].is_boolean()
                 && int_of(data, "minimumMinor") <= int_of(data, "midpointMinor")
                 && int_of(data, "midpointMinor") <= int_of(data, "maximumMinor")
@@ -434,9 +434,9 @@ pub fn valid_definition(kind: &str, data: &Value) -> bool {
                 && is_text(&data["location"])
                 && is_currency(&data["currency"])
                 && text_of(data, "basis") == Some("monthly_fte")
-                && int_of(data, "minimumMinor").map_or(false, |n| n >= 0)
-                && int_of(data, "midpointMinor").map_or(false, |n| n > 0)
-                && int_of(data, "maximumMinor").map_or(false, |n| n > 0)
+                && int_of(data, "minimumMinor").is_some_and(|n| n >= 0)
+                && int_of(data, "midpointMinor").is_some_and(|n| n > 0)
+                && int_of(data, "maximumMinor").is_some_and(|n| n > 0)
                 && is_date_value(&data["effectiveFrom"])
                 && is_date_value(&data["effectiveTo"])
                 && (data["benchmark"].is_null() || is_ref(&data["benchmark"]))
@@ -448,7 +448,7 @@ pub fn valid_definition(kind: &str, data: &Value) -> bool {
         "cycle" => {
             exact_keys(data, &["name", "year", "policy", "status", "confirmed"])
                 && is_text(&data["name"])
-                && int_of(data, "year").map_or(false, |y| (2020..=2200).contains(&y))
+                && int_of(data, "year").is_some_and(|y| (2020..=2200).contains(&y))
                 && is_ref(&data["policy"])
                 && matches!(text_of(data, "status"), Some("draft" | "open" | "closed"))
                 && data["confirmed"].is_boolean()
@@ -488,7 +488,7 @@ fn valid_role(data: &Value) -> bool {
             && is_score(&req["level"])
             && req["weight"]
                 .as_f64()
-                .map_or(false, |w| w > 0.0 && w <= 100.0)
+                .is_some_and(|w| w > 0.0 && w <= 100.0)
             && req["critical"].is_boolean()
             && !seen.contains(&req["skill"]["id"].as_str().unwrap_or_default())
             && {
@@ -536,12 +536,12 @@ fn valid_policy(data: &Value) -> bool {
         && is_text(&data["name"])
         && ["results", "quality", "collaboration"]
             .iter()
-            .all(|k| num_of(weights, k).map_or(false, |n| (0.0..=100.0).contains(&n)))
-        && num_of(data, "fitThreshold").map_or(false, |n| (1.0..=100.0).contains(&n))
-        && num_of(data, "coverageThreshold").map_or(false, |n| (1.0..=100.0).contains(&n))
+            .all(|k| num_of(weights, k).is_some_and(|n| (0.0..=100.0).contains(&n)))
+        && num_of(data, "fitThreshold").is_some_and(|n| (1.0..=100.0).contains(&n))
+        && num_of(data, "coverageThreshold").is_some_and(|n| (1.0..=100.0).contains(&n))
         && is_score(&data["outperformThreshold"])
-        && int_of(data, "marketMaxAgeDays").map_or(false, |n| (1..=1095).contains(&n))
-        && num_of(data, "maxRaisePercent").map_or(false, |n| (0.0..=100.0).contains(&n))
+        && int_of(data, "marketMaxAgeDays").is_some_and(|n| (1..=1095).contains(&n))
+        && num_of(data, "maxRaisePercent").is_some_and(|n| (0.0..=100.0).contains(&n))
         && is_text(&data["compensationRule"])
         && data["aiEnabled"].is_boolean()
         && data["confirmed"].is_boolean()
@@ -551,7 +551,7 @@ fn valid_policy(data: &Value) -> bool {
 fn is_rating(value: &Value) -> bool {
     exact_keys(value, &["score", "evidenceIds", "rationale"])
         && is_score(&value["score"])
-        && value["evidenceIds"].as_array().map_or(false, |items| {
+        && value["evidenceIds"].as_array().is_some_and(|items| {
             (1..=40).contains(&items.len()) && items.iter().all(is_id)
         })
         && is_text(&value["rationale"])
@@ -572,7 +572,7 @@ pub fn valid_assessment_content(data: &Value) -> bool {
     ) {
         return false;
     }
-    let skills_ok = data["skills"].as_array().map_or(false, |skills| {
+    let skills_ok = data["skills"].as_array().is_some_and(|skills| {
         skills.len() <= 100
             && skills.iter().all(|s| {
                 exact_keys(
@@ -585,9 +585,9 @@ pub fn valid_assessment_content(data: &Value) -> bool {
                         "rationale",
                     ],
                 ) && is_id(&s["skillId"])
-                    && s["skillVersion"].as_i64().map_or(false, |v| v > 0)
+                    && s["skillVersion"].as_i64().is_some_and(|v| v > 0)
                     && is_score(&s["level"])
-                    && s["evidenceIds"].as_array().map_or(false, |items| {
+                    && s["evidenceIds"].as_array().is_some_and(|items| {
                         (1..=40).contains(&items.len()) && items.iter().all(is_id)
                     })
                     && is_text(&s["rationale"])
@@ -600,7 +600,7 @@ pub fn valid_assessment_content(data: &Value) -> bool {
     ) && ["results", "quality", "collaboration"]
         .iter()
         .all(|k| performance[k].is_null() || is_rating(&performance[k]))
-        && performance["goals"].as_array().map_or(false, |goals| {
+        && performance["goals"].as_array().is_some_and(|goals| {
             goals.len() <= 30
                 && goals.iter().all(|g| {
                     exact_keys(g, &["goal", "target", "outcome"])
@@ -608,7 +608,7 @@ pub fn valid_assessment_content(data: &Value) -> bool {
                         && is_text(&g["target"])
                         && g["outcome"]
                             .as_str()
-                            .map_or(false, |s| s.trim().len() <= 4000)
+                            .is_some_and(|s| s.trim().len() <= 4000)
                 })
         });
     let actual_work_ok = data["actualWork"].is_null()
@@ -629,11 +629,11 @@ pub fn valid_assessment_content(data: &Value) -> bool {
             && is_score(&data["actualWork"]["responsibility"])
             && data["actualWork"]["evidenceIds"]
                 .as_array()
-                .map_or(false, |items| {
+                .is_some_and(|items| {
                     (1..=40).contains(&items.len()) && items.iter().all(is_id)
                 }));
     let mut seen: Vec<String> = Vec::new();
-    let unique_ok = data["skills"].as_array().map_or(false, |skills| {
+    let unique_ok = data["skills"].as_array().is_some_and(|skills| {
         skills.iter().all(|s| {
             let key = format!(
                 "{}:{}",
@@ -667,9 +667,9 @@ pub fn valid_basis(data: &Value) -> bool {
             "reason",
         ],
     ) && matches!(text_of(data, "type"), Some("monthly" | "daily" | "hourly"))
-        && num_of(data, "fte").map_or(false, |n| n > 0.0 && n <= 1.0)
-        && num_of(data, "fullTimeMonthlyHours").map_or(false, |n| n > 0.0 && n <= 744.0)
-        && num_of(data, "fullTimeMonthlyDays").map_or(false, |n| n > 0.0 && n <= 31.0)
+        && num_of(data, "fte").is_some_and(|n| n > 0.0 && n <= 1.0)
+        && num_of(data, "fullTimeMonthlyHours").is_some_and(|n| n > 0.0 && n <= 744.0)
+        && num_of(data, "fullTimeMonthlyDays").is_some_and(|n| n > 0.0 && n <= 31.0)
         && is_text(&data["reason"])
 }
 
@@ -725,7 +725,7 @@ fn skill_fit(role: Option<&Value>, content: &Value, policy: &Value) -> Value {
     let passed: Vec<&&Value> = assessed
         .iter()
         .filter(|r| {
-            find_skill(r).map_or(false, |s| {
+            find_skill(r).is_some_and(|s| {
                 s["level"].as_i64().unwrap_or(0) >= r["level"].as_i64().unwrap_or(0)
             })
         })
@@ -884,7 +884,7 @@ pub fn compensation_metrics(
     policy: &Value,
 ) -> Value {
     let (value, mut missing) = monthly_fte_pay(pay, basis);
-    let band_ok = band.map_or(false, |band| {
+    let band_ok = band.is_some_and(|band| {
         band["confirmed"].as_bool().unwrap_or(false)
             && date >= band["effectiveFrom"].as_str().unwrap_or("")
             && date <= band["effectiveTo"].as_str().unwrap_or("")
@@ -893,9 +893,7 @@ pub fn compensation_metrics(
         missing = Some("No confirmed pay band on comparison date");
     }
     if missing.is_none()
-        && pay.map_or(false, |p| {
-            band.map_or(false, |b| p["currency"] != b["currency"])
-        })
+        && pay.is_some_and(|p| band.is_some_and(|b| p["currency"] != b["currency"]))
     {
         missing = Some("Currency/basis mismatch");
     }
@@ -957,33 +955,55 @@ pub fn transition_next(action: &str, current: &str) -> Option<&'static str> {
     }
 }
 
-// ------------------------------------------------------------ AI result
+fn ai_text(value: &Value, max_chars: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.chars().count() <= max_chars)
+}
 
-/// `validateEvaluationAiResult` successor (domain/people-evaluation-ai.ts).
-/// `evidence` holds `(evidence id, engagement id)` pairs from the source
-/// snapshot; `row_ids` holds the selected engagement ids.
-pub fn validate_ai_result(
+fn ai_str_list(value: &Value, max_items: usize, max_chars: usize) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.len() <= max_items
+            && items
+                .iter()
+                .all(|item| item.as_str().is_some_and(|text| text.chars().count() <= max_chars))
+    })
+}
+
+fn ai_citation_ok(evidence: &[Value], id: &str, engagement_id: &str) -> bool {
+    evidence.iter().any(|item| {
+        item["id"].as_str() == Some(id) && item["engagementId"].as_str() == Some(engagement_id)
+    })
+}
+
+pub fn validate_evaluation_ai_result(
     raw: &Value,
-    row_ids: &[String],
-    evidence: &[(String, String)],
-    can_compensation: bool,
+    facts: &Value,
 ) -> Result<Value, BusinessError> {
-    let invalid_citation =
-        |message: &'static str| BusinessError::invalid("EVALUATION_AI_INVALID_CITATION", message);
-    let people = raw["people"]
-        .as_array()
-        .filter(|items| (1..=30).contains(&items.len()) && exact_keys(raw, &["people"]));
-    let Some(people) = people else {
-        return Err(invalid_citation("AI returned an invalid proposal shape."));
-    };
-    let mut seen: Vec<&str> = Vec::new();
+    if !exact_keys(raw, &["people"]) {
+        return Err(validation());
+    }
+    let people = raw["people"].as_array().ok_or_else(validation)?;
+    if !(1..=30).contains(&people.len()) {
+        return Err(validation());
+    }
     for person in people {
-        let engagement = person["engagementId"].as_str().unwrap_or_default();
-        if seen.contains(&engagement) || !row_ids.iter().any(|id| id == engagement) {
-            return Err(invalid_citation("AI referenced an unavailable employee."));
-        }
-        seen.push(engagement);
-        let shape_ok = exact_keys(
+        let suggestions_ok = person["suggestions"].as_array().is_some_and(|items| {
+            items.len() <= 20
+                && items.iter().all(|item| {
+                    exact_keys(item, &["kind", "text", "evidenceIds"])
+                        && matches!(
+                            text_of(item, "kind"),
+                            Some("development" | "compensation_review" | "role_review")
+                        )
+                        && ai_text(&item["text"], 2000)
+                        && item["evidenceIds"].as_array().is_some_and(|ids| {
+                            (1..=50).contains(&ids.len())
+                                && ids.iter().all(|id| id.as_str().is_some())
+                        })
+                })
+        });
+        if !exact_keys(
             person,
             &[
                 "engagementId",
@@ -993,108 +1013,88 @@ pub fn validate_ai_result(
                 "unknowns",
                 "suggestions",
             ],
-        ) && person["summary"]
-            .as_str()
-            .map_or(false, |s| (1..=2000).contains(&s.len()))
-            && person["supportingEvidenceIds"]
-                .as_array()
-                .map_or(false, |items| {
-                    items.len() <= 100 && items.iter().all(Value::is_string)
-                })
-            && person["contradictions"].as_array().map_or(false, |items| {
-                items.len() <= 20
-                    && items
-                        .iter()
-                        .all(|i| i.as_str().map_or(false, |s| s.len() <= 1000))
-            })
-            && person["unknowns"].as_array().map_or(false, |items| {
-                items.len() <= 20
-                    && items
-                        .iter()
-                        .all(|i| i.as_str().map_or(false, |s| s.len() <= 1000))
-            })
-            && person["suggestions"].as_array().map_or(false, |items| {
-                items.len() <= 20
-                    && items.iter().all(|s| {
-                        exact_keys(s, &["kind", "text", "evidenceIds"])
-                            && matches!(
-                                s["kind"].as_str(),
-                                Some("development" | "compensation_review" | "role_review")
-                            )
-                            && s["text"].as_str().map_or(false, |t| t.len() <= 2000)
-                            && s["evidenceIds"].as_array().map_or(false, |ids| {
-                                (1..=50).contains(&ids.len()) && ids.iter().all(Value::is_string)
-                            })
-                    })
-            });
-        if !shape_ok {
-            return Err(invalid_citation("AI returned an invalid proposal shape."));
+        ) || person["engagementId"].as_str().is_none()
+            || !person["summary"]
+                .as_str()
+                .is_some_and(|text| (1..=2000).contains(&text.chars().count()))
+            || !ai_str_list(&person["supportingEvidenceIds"], 100, usize::MAX)
+            || !ai_str_list(&person["contradictions"], 20, 1000)
+            || !ai_str_list(&person["unknowns"], 20, 1000)
+            || !suggestions_ok
+        {
+            return Err(validation());
         }
-        let cited: Vec<&str> = person["supportingEvidenceIds"]
+    }
+    let rows = facts["rows"].as_array().cloned().unwrap_or_default();
+    let evidence = facts["evidence"].as_array().cloned().unwrap_or_default();
+    let can_compensation = facts["canCompensation"].as_bool().unwrap_or(false);
+    let row_ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row["employee"]["id"].as_str().unwrap_or_default())
+        .collect();
+    let mut seen: Vec<&str> = Vec::new();
+    for person in people {
+        let engagement_id = person["engagementId"].as_str().unwrap_or_default();
+        if seen.contains(&engagement_id) || !row_ids.contains(&engagement_id) {
+            return Err(invalid(
+                "EVALUATION_AI_INVALID_CITATION",
+                "AI referenced an unavailable employee.",
+            ));
+        }
+        seen.push(engagement_id);
+        for id in person["supportingEvidenceIds"]
             .as_array()
-            .map(|items| items.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let suggested: Vec<&str> = person["suggestions"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .flat_map(|s| {
-                        s["evidenceIds"]
-                            .as_array()
-                            .map(|ids| ids.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-                            .unwrap_or_default()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for id in cited.into_iter().chain(suggested) {
-            if !evidence
-                .iter()
-                .any(|(evidence_id, owner)| evidence_id == id && owner == engagement)
-            {
-                return Err(invalid_citation(
+            .cloned()
+            .unwrap_or_default()
+        {
+            if !ai_citation_ok(&evidence, id.as_str().unwrap_or_default(), engagement_id) {
+                return Err(invalid(
+                    "EVALUATION_AI_INVALID_CITATION",
                     "AI referenced evidence that does not support this employee.",
                 ));
             }
         }
-        let suggestions = person["suggestions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let suggestions = person["suggestions"].as_array().cloned().unwrap_or_default();
+        for suggestion in &suggestions {
+            for id in suggestion["evidenceIds"].as_array().cloned().unwrap_or_default() {
+                if !ai_citation_ok(&evidence, id.as_str().unwrap_or_default(), engagement_id) {
+                    return Err(invalid(
+                        "EVALUATION_AI_INVALID_CITATION",
+                        "AI referenced evidence that does not support this employee.",
+                    ));
+                }
+            }
+        }
         if !can_compensation
             && suggestions
                 .iter()
-                .any(|s| s["kind"] == "compensation_review")
+                .any(|item| item["kind"].as_str() == Some("compensation_review"))
         {
-            return Err(err(
-                FailureKind::Forbidden,
+            return Err(invalid(
                 "EVALUATION_AI_PAY_FORBIDDEN",
                 "This proposal cannot include compensation.",
             ));
         }
-        if suggestions.iter().any(|s| {
-            s["kind"] == "compensation_review"
-                && s["text"]
+        if suggestions.iter().any(|item| {
+            item["kind"].as_str() == Some("compensation_review")
+                && item["text"]
                     .as_str()
-                    .map_or(false, |t| t.bytes().any(|b| b.is_ascii_digit()))
+                    .is_some_and(|text| text.bytes().any(|byte| byte.is_ascii_digit()))
         }) {
-            return Err(err(
-                FailureKind::InvalidInput,
+            return Err(invalid(
                 "EVALUATION_AI_PAY_AMOUNT",
                 "Pay proposals require a separate human-entered policy-approved draft.",
             ));
         }
     }
-    let expected: Vec<String> = {
-        let mut ids = row_ids.to_vec();
-        ids.sort();
-        ids.dedup();
-        ids
-    };
-    if seen.len() != expected.len() {
-        return Err(err(
-            FailureKind::InvalidInput,
+    let mut distinct_rows: Vec<&str> = Vec::new();
+    for id in &row_ids {
+        if !distinct_rows.contains(id) {
+            distinct_rows.push(id);
+        }
+    }
+    if seen.len() != distinct_rows.len() {
+        return Err(invalid(
             "EVALUATION_AI_INCOMPLETE",
             "AI must identify unknowns for every selected employee.",
         ));
@@ -1215,5 +1215,135 @@ mod tests {
         );
         assert_eq!(value, Some(3_000_000.0));
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn evaluation_ai_result_citation_rules_match() {
+        let facts = json!({
+            "rows": [{"employee": {"id": "emp-1"}}, {"employee": {"id": "emp-2"}}],
+            "evidence": [
+                {"id": "ev-1", "engagementId": "emp-1"},
+                {"id": "ev-2", "engagementId": "emp-2"}
+            ],
+            "canCompensation": false
+        });
+        let person = |id: &str, evidence: Vec<&str>, suggestions: Value| {
+            json!({
+                "engagementId": id,
+                "summary": "Ready",
+                "supportingEvidenceIds": evidence,
+                "contradictions": [],
+                "unknowns": ["gap"],
+                "suggestions": suggestions
+            })
+        };
+        let valid = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "development", "text": "Coach", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(validate_evaluation_ai_result(&valid, &facts).unwrap(), valid);
+        let duplicate = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([])),
+            person("emp-1", vec!["ev-1"], json!([]))
+        ]});
+        let err = validate_evaluation_ai_result(&duplicate, &facts).unwrap_err();
+        assert_eq!(err.code, "EVALUATION_AI_INVALID_CITATION");
+        assert_eq!(err.message, "AI referenced an unavailable employee.");
+        let unknown = json!({"people": [
+            person("emp-9", vec![], json!([])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&unknown, &facts).unwrap_err().code,
+            "EVALUATION_AI_INVALID_CITATION"
+        );
+        let wrong_evidence = json!({"people": [
+            person("emp-1", vec!["ev-2"], json!([])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        let err = validate_evaluation_ai_result(&wrong_evidence, &facts).unwrap_err();
+        assert_eq!(err.code, "EVALUATION_AI_INVALID_CITATION");
+        assert_eq!(
+            err.message,
+            "AI referenced evidence that does not support this employee."
+        );
+        let wrong_suggestion_evidence = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "role_review", "text": "Review", "evidenceIds": ["ev-2"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&wrong_suggestion_evidence, &facts)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_INVALID_CITATION"
+        );
+        let pay_forbidden = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "compensation_review", "text": "Review", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&pay_forbidden, &facts)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_PAY_FORBIDDEN"
+        );
+        let facts_pay = json!({
+            "rows": [{"employee": {"id": "emp-1"}}, {"employee": {"id": "emp-2"}}],
+            "evidence": [
+                {"id": "ev-1", "engagementId": "emp-1"},
+                {"id": "ev-2", "engagementId": "emp-2"}
+            ],
+            "canCompensation": true
+        });
+        let pay_amount = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "compensation_review", "text": "Raise 5000", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&pay_amount, &facts_pay)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_PAY_AMOUNT"
+        );
+        let pay_without_amount = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "compensation_review", "text": "Review soon", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert!(validate_evaluation_ai_result(&pay_without_amount, &facts_pay).is_ok());
+        let incomplete = json!({"people": [person("emp-1", vec!["ev-1"], json!([]))]});
+        assert_eq!(
+            validate_evaluation_ai_result(&incomplete, &facts)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_INCOMPLETE"
+        );
+        let mut extra = valid.clone();
+        extra["extra"] = json!(true);
+        assert_eq!(
+            validate_evaluation_ai_result(&extra, &facts).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            validate_evaluation_ai_result(&json!({"people": []}), &facts)
+                .unwrap_err()
+                .code,
+            "VALIDATION_FAILED"
+        );
+        let mut blank_summary = valid.clone();
+        blank_summary["people"][0]["summary"] = json!("");
+        assert_eq!(
+            validate_evaluation_ai_result(&blank_summary, &facts)
+                .unwrap_err()
+                .code,
+            "VALIDATION_FAILED"
+        );
+        let mut empty_evidence = valid.clone();
+        empty_evidence["people"][0]["suggestions"][0]["evidenceIds"] = json!([]);
+        assert_eq!(
+            validate_evaluation_ai_result(&empty_evidence, &facts)
+                .unwrap_err()
+                .code,
+            "VALIDATION_FAILED"
+        );
     }
 }

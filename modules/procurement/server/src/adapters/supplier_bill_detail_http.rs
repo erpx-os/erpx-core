@@ -90,7 +90,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -182,15 +182,14 @@ async fn read_detail(
             return Err(request_invalid());
         }
         let target = target(&state, request.headers(), &slug)?;
-        if let Some(origin) = unique_header(request.headers(), "origin")? {
-            if origin != target.origin {
+        if let Some(origin) = unique_header(request.headers(), "origin")?
+            && origin != target.origin {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "ORIGIN_FORBIDDEN",
                     "Use the application origin.",
                 ));
             }
-        }
         let bill_id = RecordId::new(bill_id).map_err(|_| request_invalid())?;
         target
             .backend

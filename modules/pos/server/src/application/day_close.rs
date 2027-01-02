@@ -141,7 +141,7 @@ fn receipt_id(result_json: &str) -> Result<String, BusinessError> {
     value
         .get("id")
         .and_then(|id| id.as_str())
-        .filter(|id| !id.is_empty() && id.len() <= 200)
+        .filter(|id| !id.is_empty() && id.chars().count() <= 200)
         .map(str::to_owned)
         .ok_or_else(|| {
             business(
@@ -169,6 +169,10 @@ where
 {
     store.lock_company(actor.company_id.as_str()).await?;
     if let Some(stored) = store.replay_receipt(identity).await? {
+        match command {
+            DayCloseCommand::Prepare { .. } => actor.require_approve(now)?,
+            DayCloseCommand::Confirm { .. } => actor.require_finance_approve(now)?,
+        }
         return Ok((receipt_id(&stored)?, stored));
     }
 

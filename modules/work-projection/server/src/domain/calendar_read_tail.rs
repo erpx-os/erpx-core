@@ -115,3 +115,15 @@ pub struct ReminderAuthorization {
     pub source_version: i64,
     pub created_at: i64,
 }
+
+pub const READ_12: &str = "wp_cal_read_12";
+pub const READ_26: &str = "wp_cal_read_26";
+pub const READ_37: &str = "wp_cal_read_37";
+pub const READ_60: &str = "wp_cal_read_60";
+pub const READ_61: &str = "wp_cal_read_61";
+pub const READ_62: &str = "wp_cal_read_62";
+pub const READ_63: &str = "wp_cal_read_63";
+pub const READ_64: &str = "wp_cal_read_64";
+pub const READ_65: &str = "wp_cal_read_65";
+pub const READ_66: &str = "wp_cal_read_66";
+pub const READ_67: &str = "wp_cal_read_67";

@@ -173,7 +173,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -182,14 +182,14 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
 }
 
 fn valid_match_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    !id.is_empty() && id.chars().count() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn target<'a>(
@@ -544,7 +544,7 @@ fn public_policy_input(input: serde_json::Value) -> Result<serde_json::Value, Bu
         .trim_matches(|character: char| {
             character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
         });
-    match reason.encode_utf16().count() {
+    match reason.chars().count() {
         0..=2 => return Err(invalid("Too small: expected string to have >=3 characters")),
         2001.. => {
             return Err(invalid(

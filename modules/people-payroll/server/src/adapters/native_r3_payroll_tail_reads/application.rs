@@ -243,6 +243,7 @@ pub trait ThaiProfileWriteStore: Send {
         company_id: &'a str,
         status: &'a str,
         version: i64,
+        user_id: &'a str,
         fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()>;
 
@@ -254,6 +255,7 @@ pub trait ThaiProfileWriteStore: Send {
         tax_year: i64,
         effective_to: &'a str,
         effective_from: &'a str,
+        profile_id: &'a str,
         fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()>;
 
@@ -264,6 +266,9 @@ pub trait ThaiProfileWriteStore: Send {
         user_id: &'a str,
         now: i64,
         profile_id: &'a str,
+        expected_status: &'a str,
+        expected_version: i64,
+        fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()>;
 
     /// Workflow `decision_evidence` insert (`wf_native_payroll_statutory_decision_effects_17`).
@@ -333,16 +338,26 @@ fn key_guard(key: &str) -> Result<(), BusinessError> {
     }
 }
 
-fn finish_request(
-    actor: &TailActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
+struct FinishArgs<'a> {
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
     hash: String,
-    result: &serde_json::Value,
+    result: &'a serde_json::Value,
     version: i64,
     now: i64,
-) -> FinishRequest {
+}
+
+fn finish_request(actor: &TailActor, args: FinishArgs<'_>) -> FinishRequest {
+    let FinishArgs {
+        key,
+        operation,
+        record_id,
+        hash,
+        result,
+        version,
+        now,
+    } = args;
     FinishRequest {
         key: key.to_owned(),
         operation: operation.to_owned(),
@@ -378,7 +393,8 @@ async fn replay<S: ThaiProfileWriteStore>(
             "This command key belongs to a different request.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -424,6 +440,53 @@ pub async fn create_thai_profile<S: ThaiProfileWriteStore>(
         ));
     }
     key_guard(key)?;
+    if let Some(existing) = store.read_profile(&profile_id, &actor.company_id).await? {
+        let image = &existing.row;
+        let exemption_matches = match (
+            image.get("social_security_exemption_evidence"),
+            &input.social_security_exemption_evidence,
+        ) {
+            (Some(serde_json::Value::Null), None) => true,
+            (Some(serde_json::Value::String(value)), Some(expected)) => value == expected,
+            _ => false,
+        };
+        let matches = existing.engagement_id == input.engagement_id
+            && existing.tax_year == input.tax_year
+            && existing.effective_from == input.effective_from
+            && existing.effective_to == input.effective_to
+            && existing.created_by.as_deref() == Some(actor.user_id.as_str())
+            && image.get("annual_deductions_minor").and_then(serde_json::Value::as_i64)
+                == Some(input.verified_annual_deductions_minor)
+            && image.get("scheduled_pays").and_then(serde_json::Value::as_i64)
+                == Some(input.scheduled_pays_in_year)
+            && image.get("social_security_eligible").and_then(serde_json::Value::as_bool)
+                == Some(input.social_security_eligible)
+            && exemption_matches
+            && image.get("opening_through_date").and_then(serde_json::Value::as_str)
+                == Some(input.opening_through_date.as_str())
+            && image.get("opening_taxable_minor").and_then(serde_json::Value::as_i64)
+                == Some(input.opening_taxable_minor)
+            && image.get("opening_irregular_minor").and_then(serde_json::Value::as_i64)
+                == Some(input.opening_irregular_minor)
+            && image.get("opening_withheld_minor").and_then(serde_json::Value::as_i64)
+                == Some(input.opening_withheld_minor)
+            && image.get("prior_income_complete").and_then(serde_json::Value::as_bool)
+                == Some(input.prior_income_complete)
+            && image.get("evidence_ref").and_then(serde_json::Value::as_str)
+                == Some(input.evidence_ref.as_str());
+        if matches {
+            let existing_result = ThaiProfileResult {
+                id: profile_id.clone(),
+                status: existing.status.clone(),
+                version: existing.version,
+            };
+            return serde_json::to_value(&existing_result).map_err(|_| unavailable());
+        }
+        return Err(conflict(
+            "PAYROLL_PROFILE_ID_CONFLICT",
+            "This statutory payroll profile id belongs to a different employee or declaration.",
+        ));
+    }
     let result = ThaiProfileResult {
         id: profile_id.clone(),
         status: "draft".to_owned(),
@@ -467,13 +530,15 @@ pub async fn create_thai_profile<S: ThaiProfileWriteStore>(
     store
         .finish(&finish_request(
             actor,
-            key,
-            operation,
-            &profile_id,
-            hash,
-            &result_value,
-            1,
-            now,
+            FinishArgs {
+                key,
+                operation,
+                record_id: &profile_id,
+                hash,
+                result: &result_value,
+                version: 1,
+                now,
+            },
         ))
         .await?;
     Ok(result_value)
@@ -482,7 +547,7 @@ pub async fn create_thai_profile<S: ThaiProfileWriteStore>(
 /// `decideThaiPayrollProfile`: authorize `people.compensation.approve`,
 /// company scope, replay, read profile (404), version/status (409),
 /// self-review (409), advisory lock, version guard, overlap guard on
-/// approve, decide update, decision evidence, finish.
+/// approve, decide update, finish, decision evidence.
 #[allow(clippy::too_many_arguments)]
 pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
     store: &mut S,
@@ -509,6 +574,27 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
             "Statutory payroll evidence not found.",
         )
     })?;
+    let decided_status = if input.action == "approve" {
+        "approved"
+    } else {
+        "superseded"
+    };
+    if row.status == decided_status
+        && row.version == input.expected_version + 1
+        && row.created_by.as_deref() != Some(actor.user_id.as_str())
+        && row
+            .row
+            .get("approved_by")
+            .and_then(serde_json::Value::as_str)
+            == Some(actor.user_id.as_str())
+    {
+        let existing_result = ThaiProfileResult {
+            id: profile_id.to_owned(),
+            status: row.status.clone(),
+            version: row.version,
+        };
+        return serde_json::to_value(&existing_result).map_err(|_| unavailable());
+    }
     let wanted = if input.action == "approve" { "draft" } else { "approved" };
     if row.version != input.expected_version || row.status != wanted {
         return Err(conflict(
@@ -543,7 +629,7 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
         ))
         .await?;
     store
-        .guard_profile_version(profile_id, &actor.company_id, &row.status, row.version, changed.clone())
+        .guard_profile_version(profile_id, &actor.company_id, &row.status, row.version, &actor.user_id, changed.clone())
         .await?;
     if input.action == "approve" {
         store
@@ -553,12 +639,27 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
                 row.tax_year,
                 &row.effective_to,
                 &row.effective_from,
-                changed,
+                profile_id,
+                changed.clone(),
             )
             .await?;
     }
     store
-        .decide_profile(status, &actor.user_id, now, profile_id)
+        .decide_profile(status, &actor.user_id, now, profile_id, &row.status, row.version, changed)
+        .await?;
+    store
+        .finish(&finish_request(
+            actor,
+            FinishArgs {
+                key,
+                operation: &operation,
+                record_id: profile_id,
+                hash,
+                result: &result_value,
+                version: result.version,
+                now,
+            },
+        ))
         .await?;
     store
         .insert_decision_evidence(
@@ -572,18 +673,6 @@ pub async fn decide_thai_profile<S: ThaiProfileWriteStore>(
             &digest,
             now,
         )
-        .await?;
-    store
-        .finish(&finish_request(
-            actor,
-            key,
-            &operation,
-            profile_id,
-            hash,
-            &result_value,
-            result.version,
-            now,
-        ))
         .await?;
     Ok(result_value)
 }
@@ -705,6 +794,7 @@ mod tests {
             _c: &'a str,
             _s: &'a str,
             _v: i64,
+            _u: &'a str,
             fail: BusinessError,
         ) -> ThaiWriteFuture<'a, ()> {
             self.calls.push("guard_version".into());
@@ -721,6 +811,7 @@ mod tests {
             _y: i64,
             _t: &'a str,
             _f: &'a str,
+            _p: &'a str,
             fail: BusinessError,
         ) -> ThaiWriteFuture<'a, ()> {
             self.calls.push("guard_overlap".into());
@@ -736,6 +827,9 @@ mod tests {
             user_id: &'a str,
             now: i64,
             profile_id: &'a str,
+            _expected_status: &'a str,
+            _expected_version: i64,
+            _fail: BusinessError,
         ) -> ThaiWriteFuture<'a, ()> {
             self.calls.push("decide".into());
             self.decided = Some((status.into(), user_id.into(), now, profile_id.into()));
@@ -782,7 +876,7 @@ mod tests {
         assert_eq!(result["id"], json!("thai-payroll-profile-command-key-1"));
         assert_eq!(result["status"], json!("draft"));
         assert_eq!(result["version"], json!(1));
-        assert_eq!(store.calls, vec!["current", "guard_engagement", "insert", "finish"]);
+        assert_eq!(store.calls, vec!["current", "read", "guard_engagement", "insert", "finish"]);
         assert_eq!(store.inserted.as_ref().unwrap().annual_deductions_minor, 6000000);
         assert_eq!(store.finished.as_ref().unwrap().operation, "people.thai-profile.create");
     }
@@ -797,7 +891,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: record_id.into(),
                 request_hash: hash,
-                result_json: r#"{"id":"thai-payroll-profile-command-key-1","status":"draft","version":1}"#.into(),
+                result_json: Some(r#"{"id":"thai-payroll-profile-command-key-1","status":"draft","version":1}"#.into()),
             }),
             ..Default::default()
         };
@@ -811,7 +905,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: record_id.into(),
                 request_hash: "00".repeat(32),
-                result_json: "{}".into(),
+                result_json: Some("{}".into()),
             }),
             ..Default::default()
         };
@@ -859,6 +953,127 @@ mod tests {
         assert_eq!(err.code, "COMPANY_PAYROLL_SCOPE_REQUIRED");
     }
 
+    fn matching_profile_row() -> ThaiProfileReadRow {
+        ThaiProfileReadRow {
+            engagement_id: "eng-1".into(),
+            tax_year: 2026,
+            effective_from: "2026-01-01".into(),
+            effective_to: "2026-12-31".into(),
+            status: "draft".into(),
+            created_by: Some("user-1".into()),
+            version: 1,
+            row: json!({
+                "annual_deductions_minor": 6000000,
+                "scheduled_pays": 12,
+                "social_security_eligible": true,
+                "social_security_exemption_evidence": null,
+                "opening_through_date": "2025-12-31",
+                "opening_taxable_minor": 100,
+                "opening_irregular_minor": 50,
+                "opening_withheld_minor": 10,
+                "prior_income_complete": true,
+                "evidence_ref": "form-2026-evidence"
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_returns_existing_profile_when_receipt_missing() {
+        let who = actor(&["payroll.prepare"]);
+        let input = create_input();
+        let mut store = FakeStore {
+            profile: Some(matching_profile_row()),
+            ..Default::default()
+        };
+        let result = create_thai_profile(&mut store, &who, &input, "command-key-1", 42)
+            .await
+            .unwrap();
+        assert_eq!(result["id"], json!("thai-payroll-profile-command-key-1"));
+        assert_eq!(result["status"], json!("draft"));
+        assert_eq!(result["version"], json!(1));
+        assert_eq!(store.calls, vec!["current", "read"]);
+        assert!(store.inserted.is_none());
+        assert!(store.finished.is_none());
+    }
+
+    #[tokio::test]
+    async fn create_rejects_existing_profile_with_different_declaration() {
+        let who = actor(&["payroll.prepare"]);
+        let input = create_input();
+        let mut conflicting = matching_profile_row();
+        conflicting.engagement_id = "eng-other".into();
+        let mut store = FakeStore {
+            profile: Some(conflicting),
+            ..Default::default()
+        };
+        let err = create_thai_profile(&mut store, &who, &input, "command-key-1", 42)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "PAYROLL_PROFILE_ID_CONFLICT");
+        assert_eq!(store.calls, vec!["current", "read"]);
+        assert!(store.inserted.is_none());
+        assert!(store.finished.is_none());
+    }
+
+    #[tokio::test]
+    async fn decide_returns_existing_decision_when_receipt_missing() {
+        let who = actor(&["people.compensation.approve"]);
+        let input = DecideThaiProfileInput {
+            expected_version: 1,
+            action: "approve".into(),
+            reason: "reviewed evidence".into(),
+        };
+        let mut decided = profile_row("approved", "user-2");
+        decided.version = 2;
+        decided.row = json!({
+            "id": "thai-payroll-profile-command-key-1",
+            "status": "approved",
+            "version": 2,
+            "approved_by": "user-1"
+        });
+        let mut store = FakeStore {
+            profile: Some(decided),
+            ..Default::default()
+        };
+        let result = decide_thai_profile(&mut store, &who, "profile-1", &input, "command-key-1", "evidence-1", 42)
+            .await
+            .unwrap();
+        assert_eq!(result["status"], json!("approved"));
+        assert_eq!(result["version"], json!(2));
+        assert_eq!(store.calls, vec!["current", "read"]);
+        assert!(store.finished.is_none());
+        assert!(store.evidence.is_none());
+    }
+
+    #[tokio::test]
+    async fn decide_rejects_existing_decision_by_other_reviewer() {
+        let who = actor(&["people.compensation.approve"]);
+        let input = DecideThaiProfileInput {
+            expected_version: 1,
+            action: "approve".into(),
+            reason: "reviewed evidence".into(),
+        };
+        let mut decided = profile_row("approved", "user-2");
+        decided.version = 2;
+        decided.row = json!({
+            "id": "thai-payroll-profile-command-key-1",
+            "status": "approved",
+            "version": 2,
+            "approved_by": "user-9"
+        });
+        let mut store = FakeStore {
+            profile: Some(decided),
+            ..Default::default()
+        };
+        let err = decide_thai_profile(&mut store, &who, "profile-1", &input, "command-key-1", "evidence-1", 42)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "PAYROLL_PROFILE_CHANGED");
+        assert_eq!(store.calls, vec!["current", "read"]);
+        assert!(store.finished.is_none());
+        assert!(store.evidence.is_none());
+    }
+
     #[tokio::test]
     async fn decide_approves_with_lock_guards_and_evidence() {
         let who = actor(&["people.compensation.approve"]);
@@ -878,7 +1093,7 @@ mod tests {
         assert_eq!(result["version"], json!(2));
         assert_eq!(
             store.calls,
-            vec!["current", "read", "lock", "guard_version", "guard_overlap", "decide", "evidence", "finish"]
+            vec!["current", "read", "lock", "guard_version", "guard_overlap", "decide", "finish", "evidence"]
         );
         let evidence = store.evidence.as_ref().unwrap();
         assert_eq!(evidence.3, "people.thai-profile.approve");

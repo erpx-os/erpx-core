@@ -13,7 +13,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::due_draft_schedule::{
-    DueDraftCommandActor, decide_due_draft, lock_due_draft_schedule_sources, schedule_due_draft,
+    Decide, DueDraftCommandActor, Schedule, decide_due_draft, lock_due_draft_schedule_sources,
+    schedule_due_draft,
 };
 use erpx_identity_access_server::public::{
     DeviceProof,
@@ -245,13 +246,15 @@ where
                     let result = schedule_due_draft(
                         c,
                         &actor,
-                        &key,
-                        &kind,
-                        &source_id,
-                        &run_on,
-                        &payload_json,
-                        &reason,
-                        clock.now().get(),
+                        Schedule {
+                            key: &key,
+                            kind: &kind,
+                            source_id: &source_id,
+                            run_on: &run_on,
+                            payload_json: &payload_json,
+                            reason: &reason,
+                            now: clock.now().get(),
+                        },
                     )
                     .await?;
                     revalidate_allowed(c, &config, clock.as_ref(), &witness).await?;
@@ -327,9 +330,9 @@ where
                     } else {
                         "finance.due-draft.cancel"
                     };
-                    let purpose = if action == "cancel" {
-                        CapabilityPurpose::History
-                    } else if has_receipt(c, key.as_str(), operation).await? {
+                    let purpose = if action == "cancel"
+                        || has_receipt(c, key.as_str(), operation).await?
+                    {
                         CapabilityPurpose::History
                     } else {
                         CapabilityPurpose::SettleExisting
@@ -350,12 +353,14 @@ where
                     let result = decide_due_draft(
                         c,
                         &actor,
-                        &key,
-                        &id,
-                        &action,
-                        expected_version,
-                        &reason,
-                        clock.now().get(),
+                        Decide {
+                            key: &key,
+                            id: &id,
+                            action: &action,
+                            expected_version,
+                            reason: &reason,
+                            now: clock.now().get(),
+                        },
                     )
                     .await?;
                     revalidate_allowed(c, &config, clock.as_ref(), &base).await?;

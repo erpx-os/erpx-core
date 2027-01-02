@@ -197,7 +197,7 @@ async fn people_sales_boundary(
       funcs AS (SELECT s.sig,to_regprocedure('public.'||s.sig) oid,to_regprocedure(s.sig) resolved FROM sigs s)
       SELECT current_setting('search_path')='pg_catalog, public, pg_temp'
        AND (SELECT count(*)=9 AND bool_and(c.oid IS NOT NULL AND c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p') AND c.relpersistence='p' AND NOT row_security_active(c.oid) AND EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=pg_backend_pid() AND l.locktype='relation' AND l.relation=c.oid AND l.granted AND l.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock'))) FROM rels r LEFT JOIN pg_class c ON c.oid=r.oid)
-       AND (SELECT count(*)=6 AND bool_and(p.oid IS NOT NULL AND f.oid=f.resolved AND p.pronamespace='public'::regnamespace AND NOT p.prosecdef AND coalesce(array_length(p.proconfig,1),0)=0 AND has_function_privilege(p.oid,'EXECUTE')) FROM funcs f LEFT JOIN pg_proc p ON p.oid=f.oid),
+       AND (SELECT count(*)=6 AND bool_and(p.oid IS NOT NULL AND f.oid=f.resolved AND p.pronamespace='public'::regnamespace AND NOT p.prosecdef AND NOT EXISTS(SELECT 1 FROM unnest(coalesce(p.proconfig,ARRAY[]::text[])) pc WHERE replace(replace(pc,' ',''),'"','')<>'search_path=pg_catalog,public,pg_temp') AND has_function_privilege(p.oid,'EXECUTE')) FROM funcs f LEFT JOIN pg_proc p ON p.oid=f.oid),
        current_user::text,session_user::text,(SELECT array_agg(r.oid::oid::bigint ORDER BY r.name) FROM rels r),
        (SELECT coalesce(jsonb_agg(jsonb_build_array(f.sig,p.oid::bigint,p.proowner::bigint,p.provolatile,p.prosecdef,p.proconfig,md5(pg_get_functiondef(p.oid))) ORDER BY f.sig),'[]'::jsonb)::text FROM funcs f LEFT JOIN pg_proc p ON p.oid=f.oid)
     "#).fetch_one(c).await?;

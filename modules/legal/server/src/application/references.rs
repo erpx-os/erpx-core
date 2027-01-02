@@ -40,6 +40,7 @@ pub struct ReferenceItemRow {
 pub trait LegalReferencePorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -140,7 +141,7 @@ pub async fn execute_reference_add_command<P: LegalReferencePorts>(
         .into());
     };
     if let Some(prior) = ports
-        .replay(key, request_hash, REFERENCE_OPERATION, &item_id, raw)
+        .replay(actor, key, request_hash, REFERENCE_OPERATION, &item_id, raw)
         .await?
     {
         return Ok(prior);
@@ -256,6 +257,8 @@ mod tests {
         guard_fails: bool,
         limit_fails: bool,
         calls: Vec<String>,
+        replay_actor: Option<String>,
+        replay_binding: Option<(String, String)>,
         committed: Option<(String, String, String, Value)>,
     }
 
@@ -276,13 +279,20 @@ mod tests {
     impl LegalReferencePorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _key: &'a CommandKey,
             _request_hash: &'a str,
-            _operation: &'a str,
-            _aggregate: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _raw: &'a Value,
         ) -> ReferencesFuture<'a, Option<Value>> {
             self.calls.push("replay".into());
+            self.replay_actor = Some(format!(
+                "{}:{}",
+                actor.company_id.as_str(),
+                actor.user_id.as_str()
+            ));
+            self.replay_binding = Some((operation.to_owned(), aggregate.to_owned()));
             let prior = self.replay.clone();
             ok!(prior)
         }
@@ -408,11 +418,31 @@ mod tests {
     async fn replay_short_circuits_before_target_and_writes() {
         let mut ports = Fake::ready();
         ports.replay = Some(json!({"id":"item-one","version":3}));
-        let actor = actor(&["legal.edit"]);
+        let actor = actor(&["legal.edit", "people.read"]);
         let result = run(&mut ports, &actor, &raw("person")).await.unwrap();
         assert_eq!(result, json!({"id":"item-one","version":3}));
         assert_eq!(ports.calls, ["item", "replay"]);
         assert!(ports.committed.is_none());
+    }
+
+    #[tokio::test]
+    async fn replay_scopes_to_actor_and_matches_receipt_binding() {
+        let mut ports = Fake::ready();
+        let first = actor(&["legal.edit", "people.read"]);
+        let result = run(&mut ports, &first, &raw("person")).await.unwrap();
+        assert_eq!(result, json!({"id":"item-one","version":3}));
+        assert_eq!(ports.replay_actor.as_deref(), Some("company-one:user-one"));
+        let binding = ports.replay_binding.clone().unwrap();
+        assert_eq!(binding, ("legal.reference".into(), "item-one".into()));
+        assert_eq!(ports.committed.as_ref().unwrap().0, binding.0);
+
+        let mut other = actor(&["legal.edit", "people.read"]);
+        other.company_id = CompanyId::new("company-two").unwrap();
+        other.user_id = UserId::new("user-two").unwrap();
+        let mut ports = Fake::ready();
+        run(&mut ports, &other, &raw("person")).await.unwrap();
+        assert_eq!(ports.replay_actor.as_deref(), Some("company-two:user-two"));
+        assert_eq!(ports.replay_binding, Some(binding));
     }
 
     #[tokio::test]
@@ -422,6 +452,17 @@ mod tests {
         let error = run(&mut ports, &actor, &raw("person")).await.unwrap_err();
         assert_eq!(code(error), "PERMISSION_REQUIRED");
         assert_eq!(ports.calls, ["item", "replay"]);
+    }
+
+    #[tokio::test]
+    async fn lost_people_read_allows_cached_person_replay() {
+        let mut ports = Fake::ready();
+        ports.replay = Some(json!({"id":"item-one","version":3}));
+        let actor = actor(&["legal.edit"]);
+        let result = run(&mut ports, &actor, &raw("person")).await.unwrap();
+        assert_eq!(result, json!({"id":"item-one","version":3}));
+        assert_eq!(ports.calls, ["item", "replay"]);
+        assert!(ports.committed.is_none());
     }
 
     #[tokio::test]

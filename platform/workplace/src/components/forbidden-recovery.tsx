@@ -63,7 +63,10 @@ export async function ForbiddenRecoveryShell() {
       if (accessUnavailable(error)) return null;
       return pageError(error, parts[1]);
     }) : Promise.resolve(null),
-    workspaceChoices(),
+    workspaceChoices().catch(error => {
+      if (accessUnavailable(error)) return [];
+      return pageError(error, parts[1]);
+    }),
     canEnterManageErpx().catch(() => false),
     cookies(),
   ]);

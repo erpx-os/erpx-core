@@ -9,17 +9,18 @@ const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const registry = read('native_sales_read_sql.rs');
 const shared = existsSync(resolve(srcRoot, 'adapters/followup-source-sql.ts')) ? read('followup-source-sql.ts') : ''; // lane400 retired
-const followups = read('followups.ts');
+const followups = read('followups.rs');
 const purchases = read('followup-purchases.ts');
 const evidence = read('executive-followup-evidence-sources.ts');
 
 function rustSql(constant: string): string {
-  const marker = `const ${constant}: &str = "`;
-  const at = registry.indexOf(marker);
+  const at = registry.indexOf(`const ${constant}: &str`);
   expect(at).toBeGreaterThanOrEqual(0);
-  const end = registry.indexOf('";', at + marker.length);
+  const start = registry.indexOf('"', at) + 1;
+  expect(start).toBeGreaterThan(0);
+  const end = registry.indexOf('";', start);
   expect(end).toBeGreaterThan(at);
-  return registry.slice(at + marker.length, end).replace(/\\"/g, '"');
+  return registry.slice(start, end).replace(/\\"/g, '"');
 }
 
 const families = [
@@ -49,9 +50,9 @@ describe('native Sales SQL fragments', () => {
     expect(evidence).not.toContain('SALES_RD_FOLLOWUP_EVIDENCE_PREFIX');
     expect(purchases).not.toContain('nativeSalesPlan(SALES_RD_FOLLOWUP_METRIC_PREFIX,[])');
     expect(followups).not.toContain('${evidencePrefix}');
-    expect(followups).toContain("'sales_rd_followup_evidence_purchase_read':'sales_rd_followup_evidence_purchase_deny'");
-    expect(followups).toContain("'sales_rd_followup_evidence_true'");
-    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate])');
+    expect(evidence).toContain("'sales_rd_followup_evidence_purchase_read' : 'sales_rd_followup_evidence_purchase_deny'");
+    expect(evidence).toContain("'sales_rd_followup_evidence_true'");
+    expect(evidence).toContain('nativeSalesReadRows<Row>(kind, [...args, ...purchase.args, id, from, to, beforeDate])');
     expect(evidence).not.toContain('${evidencePrefix}');
     expect(purchases).not.toContain('${(await nativeSalesPlan(SALES_RD_FOLLOWUP_METRIC_PREFIX,[])).sql}');
   });

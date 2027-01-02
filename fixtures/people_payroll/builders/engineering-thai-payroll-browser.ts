@@ -20,7 +20,7 @@ export type ThaiPayrollBrowserCompany={companyId:string;users:Record<string,Thai
 export type ThaiPayrollBrowserFixture={run:string;password:string;notice:string;companies:Record<string,ThaiPayrollBrowserCompany>};
 type Input={run:string;directory:string;control:PostgresDatabase;db:PostgresDatabase;files:FileStore};
 const commandKey=()=>randomUUID();
-function exact(db:PostgresDatabase,run:string,binding:string){const url=new URL(String(db.pool.options.connectionString));if(url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding}`)throw new Error('EXACT_THAI_PAYROLL_BROWSER_DATABASE_REQUIRED');}
+function exact(db:PostgresDatabase,run:string,binding:string){const url=new URL(String(db.pool.options.connectionString));if(url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding}`)throw new Error('EXACT_THAI_PAYROLL_BROWSER_DATABASE_REQUIRED');}
 
 export async function seedEngineeringThaiPayrollBrowser(input:Input){
  if(!/^[a-f0-9]{12}$/.test(input.run))throw new Error('EXACT_THAI_PAYROLL_BROWSER_RUN_REQUIRED');

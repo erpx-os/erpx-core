@@ -149,7 +149,7 @@ async fn capture(
     count: &str,
     branch: &str,
 ) -> Result<Image, Error> {
-    let route=sqlx::query("SELECT version,defaults_revision,CASE WHEN octet_length(steps_json)<=2097152 THEN steps_json END steps_json,created_at FROM flow_routes WHERE company_id=$1 AND kind='stock_count' AND record_id=$2").bind(company).bind(count).fetch_optional(&mut *c).await?.map(|r|Ok::<_,sqlx::Error>(Route{version:r.try_get("version")?,defaults_revision:r.try_get("defaults_revision")?,steps:r.try_get("steps_json")?,created_at:r.try_get("created_at")?})).transpose()?;
+    let route=sqlx::query("SELECT version,defaults_revision,CASE WHEN char_length(steps_json)<=2097152 THEN steps_json END steps_json,created_at FROM flow_routes WHERE company_id=$1 AND kind='stock_count' AND record_id=$2").bind(company).bind(count).fetch_optional(&mut *c).await?.map(|r|Ok::<_,sqlx::Error>(Route{version:r.try_get("version")?,defaults_revision:r.try_get("defaults_revision")?,steps:r.try_get("steps_json")?,created_at:r.try_get("created_at")?})).transpose()?;
     let max_revision: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(revision),0) FROM flow_defaults WHERE company_id=$1",
     )
@@ -157,14 +157,16 @@ async fn capture(
     .fetch_one(&mut *c)
     .await?;
     let revision = route.as_ref().map_or(max_revision, |r| r.defaults_revision);
-    let defaults:Option<String>=sqlx::query_scalar("WITH rows AS MATERIALIZED (SELECT to_jsonb(d) value,CASE WHEN department_id IS NOT NULL THEN 3 WHEN branch_id IS NOT NULL THEN 2 ELSE 1 END priority,revision FROM flow_defaults d WHERE company_id=$1 AND kind='stock_count' AND (branch_id IS NULL OR branch_id=$2) AND department_id IS NULL AND revision<=$3 ORDER BY priority DESC,revision DESC LIMIT 501), stats AS (SELECT count(*) n,COALESCE(sum(octet_length(value::text)),0) bytes FROM rows) SELECT CASE WHEN n<=500 AND bytes<=2097152 THEN COALESCE((SELECT jsonb_agg(value ORDER BY priority DESC,revision DESC) FROM rows),'[]'::jsonb)::text END FROM stats").bind(company).bind(branch).bind(revision).fetch_one(&mut *c).await?;
+    let defaults:Option<String>=sqlx::query_scalar("WITH rows AS MATERIALIZED (SELECT to_jsonb(d) value,CASE WHEN department_id IS NOT NULL THEN 3 WHEN branch_id IS NOT NULL THEN 2 ELSE 1 END priority,revision FROM flow_defaults d WHERE company_id=$1 AND kind='stock_count' AND (branch_id IS NULL OR branch_id=$2) AND department_id IS NULL AND revision<=$3 ORDER BY priority DESC,revision DESC LIMIT 501), stats AS (SELECT count(*) n,COALESCE(sum(char_length(value::text)),0) chars FROM rows) SELECT CASE WHEN n<=500 AND chars<=2097152 THEN COALESCE((SELECT jsonb_agg(value ORDER BY priority DESC,revision DESC) FROM rows),'[]'::jsonb)::text END FROM stats").bind(company).bind(branch).bind(revision).fetch_one(&mut *c).await?;
     let defaults = defaults.ok_or_else(invalid)?;
     let company_defaults = read_company_defaults(c, company, None).await?;
     let events = read_events(c, company, count, None).await?;
-    if defaults.len()
-        + company_defaults.len()
-        + events.len()
-        + route.as_ref().map_or(0, |r| r.steps.len())
+    if defaults.chars().count()
+        + company_defaults.chars().count()
+        + events.chars().count()
+        + route
+            .as_ref()
+            .map_or(0, |r| r.steps.chars().count())
         > 2 * 1024 * 1024
     {
         return Err(invalid());
@@ -182,7 +184,7 @@ async fn read_company_defaults(
     company: &str,
     except: Option<i64>,
 ) -> Result<String, Error> {
-    let result: Option<String> = sqlx::query_scalar("WITH rows AS MATERIALIZED (SELECT to_jsonb(d) value,revision FROM flow_defaults d WHERE company_id=$1 AND ($2::bigint IS NULL OR revision<>$2) ORDER BY revision LIMIT 501), stats AS (SELECT count(*) n,COALESCE(sum(octet_length(value::text)),0) bytes FROM rows) SELECT CASE WHEN n<=500 AND bytes<=2097152 THEN COALESCE((SELECT jsonb_agg(value ORDER BY revision) FROM rows),'[]'::jsonb)::text END FROM stats").bind(company).bind(except).fetch_one(&mut *c).await?;
+    let result: Option<String> = sqlx::query_scalar("WITH rows AS MATERIALIZED (SELECT to_jsonb(d) value,revision FROM flow_defaults d WHERE company_id=$1 AND ($2::bigint IS NULL OR revision<>$2) ORDER BY revision LIMIT 501), stats AS (SELECT count(*) n,COALESCE(sum(char_length(value::text)),0) chars FROM rows) SELECT CASE WHEN n<=500 AND chars<=2097152 THEN COALESCE((SELECT jsonb_agg(value ORDER BY revision) FROM rows),'[]'::jsonb)::text END FROM stats").bind(company).bind(except).fetch_one(&mut *c).await?;
     result.ok_or_else(invalid)
 }
 async fn read_events(
@@ -191,7 +193,7 @@ async fn read_events(
     count: &str,
     except: Option<&str>,
 ) -> Result<String, Error> {
-    let result:Option<String>=sqlx::query_scalar("WITH rows AS MATERIALIZED (SELECT to_jsonb(e) value,created_at,id FROM flow_events e WHERE company_id=$1 AND kind='stock_count' AND record_id=$2 AND ($3::text IS NULL OR id<>$3) ORDER BY created_at,id LIMIT 501), stats AS (SELECT count(*) n,COALESCE(sum(octet_length(value::text)),0) bytes FROM rows) SELECT CASE WHEN n<=500 AND bytes<=2097152 THEN COALESCE((SELECT jsonb_agg(value ORDER BY created_at,id) FROM rows),'[]'::jsonb)::text END FROM stats").bind(company).bind(count).bind(except).fetch_one(&mut *c).await?;
+    let result:Option<String>=sqlx::query_scalar("WITH rows AS MATERIALIZED (SELECT to_jsonb(e) value,created_at,id FROM flow_events e WHERE company_id=$1 AND kind='stock_count' AND record_id=$2 AND ($3::text IS NULL OR id<>$3) ORDER BY created_at,id LIMIT 501), stats AS (SELECT count(*) n,COALESCE(sum(char_length(value::text)),0) chars FROM rows) SELECT CASE WHEN n<=500 AND chars<=2097152 THEN COALESCE((SELECT jsonb_agg(value ORDER BY created_at,id) FROM rows),'[]'::jsonb)::text END FROM stats").bind(company).bind(count).bind(except).fetch_one(&mut *c).await?;
     result.ok_or_else(invalid)
 }
 fn snapshots(view: &StockCountFlowView, revision: i64) -> Value {

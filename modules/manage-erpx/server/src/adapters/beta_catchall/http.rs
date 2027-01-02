@@ -8,7 +8,7 @@
 //! `ports.clock.now()`. Session authority stays with the gateway: the
 //! validated `x-erpx-context-company`/`x-erpx-context-user` pair is the
 //! only actor input, as in the sibling beta routers.
-use crate::adapters::beta_catchall::application::BetaCatchallBackend;
+use crate::adapters::beta_catchall::application::{BetaCatchallBackend, BetaInvitationRequest};
 use crate::adapters::beta_catchall::domain::{
     action_unavailable, configuration_invalid, ensure_not_self_revoke, invalid_request, missing,
     month_of, parse_billing_action, parse_branch_name, parse_feedback_body, parse_invitation,
@@ -77,7 +77,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -245,6 +245,10 @@ async fn read_settings(
         let target = target(&state, request.headers(), &slug)?;
         ensure_origin(target, request.headers())?;
         let (company, user) = actor(request.headers())?;
+        target
+            .backend
+            .ensure_holding_owner(&company, &user, now_ms())
+            .await?;
         let month = month_of(now_ms());
         target
             .backend
@@ -332,8 +336,12 @@ async fn create_branch(
         let target = target(&state, request.headers(), &slug)?;
         ensure_origin(target, request.headers())?;
         let (input, key, headers) = beta_post(request).await?;
-        let name = parse_branch_name(&input)?;
         let (company, user) = actor(&headers)?;
+        target
+            .backend
+            .ensure_holding_owner(&company, &user, now_ms())
+            .await?;
+        let name = parse_branch_name(&input)?;
         target
             .backend
             .create_branch(&company, &user, &key, &name)
@@ -359,17 +367,21 @@ async fn create_invitation(
         let (company, user) = actor(&headers)?;
         target
             .backend
-            .create_invitation(
-                &company,
-                &user,
-                &target.holding_id,
-                &slug,
-                &key,
-                &parsed.email,
-                &parsed.branch_id,
-                &parsed.role,
-                now_ms(),
-            )
+            .ensure_holding_owner(&company, &user, now_ms())
+            .await?;
+        target
+            .backend
+            .create_invitation(BetaInvitationRequest {
+                company: &company,
+                user: &user,
+                holding_id: &target.holding_id,
+                holding_slug: &slug,
+                key: &key,
+                email: &parsed.email,
+                branch_id: &parsed.branch_id,
+                role: &parsed.role,
+                now_ms: now_ms(),
+            })
             .await
     }
     .await;
@@ -388,8 +400,12 @@ async fn revoke_member(
         let target = target(&state, request.headers(), &slug)?;
         ensure_origin(target, request.headers())?;
         let (input, key, headers) = beta_post(request).await?;
-        let revoke_user = parse_revoke_user(&input)?;
         let (company, user) = actor(&headers)?;
+        target
+            .backend
+            .ensure_holding_owner(&company, &user, now_ms())
+            .await?;
+        let revoke_user = parse_revoke_user(&input)?;
         ensure_not_self_revoke(&revoke_user, &user)?;
         target
             .backend
@@ -412,8 +428,12 @@ async fn create_billing(
         let target = target(&state, request.headers(), &slug)?;
         ensure_origin(target, request.headers())?;
         let (input, _key, headers) = beta_post(request).await?;
-        let action = parse_billing_action(&input)?;
         let (company, user) = actor(&headers)?;
+        target
+            .backend
+            .ensure_holding_owner(&company, &user, now_ms())
+            .await?;
+        let action = parse_billing_action(&input)?;
         target
             .backend
             .create_billing_link(&company, &user, &target.holding_id, &slug, action)
@@ -505,6 +525,21 @@ mod tests {
     }
 
     impl BetaCatchallBackend for Probe {
+        fn ensure_holding_owner<'a>(
+            &'a self,
+            _company: &'a str,
+            user: &'a str,
+            _now_ms: i64,
+        ) -> BetaCatchallFuture<'a, ()> {
+            Box::pin(async move {
+                if user == "user-1" {
+                    Ok(())
+                } else {
+                    Err(crate::adapters::beta_catchall::domain::company_authority_required())
+                }
+            })
+        }
+
         fn settings<'a>(
             &'a self,
             company: &'a str,
@@ -557,16 +592,19 @@ mod tests {
 
         fn create_invitation<'a>(
             &'a self,
-            company: &'a str,
-            user: &'a str,
-            holding_id: &'a str,
-            holding_slug: &'a str,
-            key: &'a str,
-            email: &'a str,
-            branch_id: &'a str,
-            role: &'a str,
-            _now_ms: i64,
+            invitation: BetaInvitationRequest<'a>,
         ) -> BetaCatchallFuture<'a, Value> {
+            let BetaInvitationRequest {
+                company,
+                user,
+                holding_id,
+                holding_slug,
+                key,
+                email,
+                branch_id,
+                role,
+                ..
+            } = invitation;
             self.seen.lock().unwrap().push(format!(
                 "invite:{company}:{user}:{holding_id}:{holding_slug}:{key}:{email}:{branch_id}:{role}"
             ));
@@ -963,5 +1001,69 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert!(seen[0].starts_with("settings:"));
+    }
+
+    fn post_as(user: &str, path: &str, body: &str, key: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/acme/beta/{path} HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: {user}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nIdempotency-Key: {key}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[tokio::test]
+    async fn holding_owner_gate_refuses_non_owner_but_feedback_stays_open() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let addr = start(seen.clone()).await;
+        let raw = "GET /api/v1/holdings/acme/beta/settings HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-context-company: acme:co\r\nx-erpx-context-user: intruder-1\r\nConnection: close\r\n\r\n";
+        for request in [
+            raw.to_owned(),
+            post_as(
+                "intruder-1",
+                "branches",
+                "{\"name\":\"North\"}",
+                "branch-key-1",
+            ),
+            post_as(
+                "intruder-1",
+                "invitations",
+                "{\"email\":\"new@example.test\",\"branchId\":\"branch-1\"}",
+                "invite-key-1",
+            ),
+            post_as(
+                "intruder-1",
+                "revoke",
+                "{\"userId\":\"user-2\"}",
+                "revoke-key-1",
+            ),
+            post_as(
+                "intruder-1",
+                "billing",
+                "{\"action\":\"portal\"}",
+                "billing-key-1",
+            ),
+        ] {
+            let (status, body, _) = http(addr, &request).await;
+            assert_eq!(status, 403, "{request}");
+            assert_eq!(body["error"]["code"], "COMPANY_AUTHORITY_REQUIRED");
+            assert_eq!(
+                body["error"]["message"],
+                "A company-authorized HR administrator or owner is required."
+            );
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        let (status, body, _) = http(
+            addr,
+            &post_as(
+                "intruder-1",
+                "feedback",
+                "{\"body\":\"hello\"}",
+                "feedback-key-1",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"], serde_json::json!({"id": "feedback-key-1"}));
+        let (status, _, _) = http(addr, &get_settings("")).await;
+        assert_eq!(status, 200);
     }
 }

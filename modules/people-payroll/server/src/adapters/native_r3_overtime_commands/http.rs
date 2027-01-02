@@ -5,14 +5,16 @@
 //! `preview` / `eligibility` / create / command fan out to composition
 //! ports, and the eight write statements execute in `postgres`.
 
-use super::application::{
-    OvertimeCommandPort, OvertimeFuture, OvertimePreviewPort, OvertimeWritePort,
-};
+use super::application::{OvertimeCommandPort, OvertimePreviewPort, OvertimeWritePort};
+#[cfg(test)]
+use super::application::OvertimeFuture;
 use super::domain::{
     MAX_BODY, MAX_KEY, OvertimeActor, OvertimeTarget, configuration_invalid, invalid, not_found,
-    origin_forbidden, overtime_not_found, unavailable, valid_command, valid_details,
-    valid_eligibility, valid_id, valid_origin, valid_slug,
+    origin_forbidden, overtime_not_found, valid_command, valid_details, valid_eligibility,
+    valid_id, valid_origin, valid_slug,
 };
+#[cfg(test)]
+use super::domain::unavailable;
 use super::postgres::PgOvertimeWriteStore;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -53,8 +55,10 @@ impl OvertimeCommandPorts {
     }
 }
 
+type Targets = BTreeMap<(String, String), (OvertimeTarget, Arc<OvertimeCommandPorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (OvertimeTarget, Arc<OvertimeCommandPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -117,8 +121,7 @@ fn actor(headers: &HeaderMap) -> Result<OvertimeActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (OvertimeTarget, Arc<OvertimeCommandPorts>)>,
-) -> Result<BTreeMap<(String, String), (OvertimeTarget, Arc<OvertimeCommandPorts>)>, BusinessError>
-{
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -141,9 +144,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(
-    targets: BTreeMap<(String, String), (OvertimeTarget, Arc<OvertimeCommandPorts>)>,
-) -> Router {
+fn finish(targets: Targets) -> Router {
     // `PATCH=POST` aliases every subpath in the retired route, root
     // create included. The wildcard mirrors the retired `[...path]`
     // catch-all: dispatch uses only the first segment (`path[0]`).
@@ -203,10 +204,10 @@ fn ok(data: Value) -> Response {
 }
 
 fn check_origin(headers: &HeaderMap, expected: &str) -> Result<(), BusinessError> {
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != expected {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)?
+        && origin != expected
+    {
+        return Err(origin_forbidden());
     }
     Ok(())
 }

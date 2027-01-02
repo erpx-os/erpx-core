@@ -39,9 +39,10 @@ use crate::adapters::lead_candidate_use_cases::{
 };
 use crate::adapters::link_cost::{
     CampaignCostLink, MarketingCostLinkCommitPort, MarketingFinanceLinkGuard,
-    UnboundMarketingCostLinkCommitPort, UnboundMarketingFinanceLinkGuard,
-    link_campaign_cost_on_connection,
+    PgMarketingFinanceLinkGuard, UnboundMarketingCostLinkCommitPort,
+    UnboundMarketingFinanceLinkGuard, link_campaign_cost_on_connection,
 };
+use crate::adapters::native_commit_postgres::PgMarketingCostLinkCommitPort;
 use crate::adapters::marketing_route_http::{
     MarketingWorkspaceHttpBackend, MarketingWorkspaceHttpRequest, marketing_route_query,
 };
@@ -51,6 +52,10 @@ use crate::adapters::marketing_workspace::{
 };
 use crate::adapters::native_command_sql::statement;
 use crate::adapters::native_lane_40::postgres::campaign_summary_sql;
+use crate::adapters::native_public_presentation::{
+    ContentRow, MediaRow, presentation_value, readiness_on_connection,
+};
+use crate::adapters::native_public_submission::domain::refs;
 use crate::adapters::native_read::{ReadScope, bind as bind_read_plan};
 use crate::domain::lead_candidate::{
     MarketingAssetCreateInput, MarketingAssetReviewInput, MarketingCampaignCreateInput,
@@ -907,6 +912,29 @@ impl PgNativeR3MarketingBackend {
         }
     }
 
+    pub fn with_owner_ports(
+        pool: DatabasePool,
+        clock: Arc<dyn Clock + Send + Sync>,
+        resolver: Arc<dyn MarketingWorkspaceActorResolver>,
+        holding_id: HoldingId,
+        catalogue: Arc<CommercialCatalogue>,
+        mode: PackageEnforcementMode,
+    ) -> Self {
+        Self::new(
+            pool,
+            clock,
+            resolver,
+            Arc::new(ScopedPurchasePort::new(PgNativeR3PurchaseInspector::new(
+                holding_id,
+                catalogue,
+                mode,
+            ))),
+            Arc::new(DirectNativeR3CrmActorFactory),
+            Arc::new(PgMarketingFinanceLinkGuard),
+            Arc::new(PgMarketingCostLinkCommitPort::new()),
+        )
+    }
+
     /// Fail-closed backend: no actor resolver or port is bound, so
     /// every command fails before any owner SQL runs.
     pub fn fail_closed(pool: DatabasePool, clock: Arc<dyn Clock + Send + Sync>) -> Self {
@@ -1055,11 +1083,24 @@ async fn campaign_rows(
         .collect()
 }
 
+pub fn form_readiness_value(
+    configuration_json: &str,
+    content: Option<&ContentRow>,
+    media: Option<&MediaRow>,
+) -> Result<serde_json::Value, BusinessError> {
+    let parsed = refs(configuration_json)?;
+    presentation_value(&parsed, content, media)
+}
+
+async fn form_readiness_rows(
+    actor: &MarketingLeadActor,
+    c: &mut PgConnection,
+    configuration_json: &str,
+) -> Result<serde_json::Value, BusinessError> {
+    readiness_on_connection(c, &actor.company_id, configuration_json).await
+}
+
 /// Owner-local [`MarketingWorkspacePorts`] preparation for the exact
-/// GET workspace branch: the branches, campaign-summary and campaign
-/// ledger slices run owner-locally on the caller's connection (above);
-/// the cross-owner slices (Finance cost sources, Files form readiness
-/// and publications, commercial purchase envelope) delegate to the
 /// optional composition ports and fail closed while unbound, exactly
 /// like `UnboundWorkspacePorts`. `campaign_summary_enforced` is the
 /// commerce enforcement mode the retained route reads per call;
@@ -1073,7 +1114,6 @@ pub struct NativeR3WorkspacePorts {
 }
 
 impl NativeR3WorkspacePorts {
-    /// Owner-local slices only; every cross-owner slice unbound.
     pub fn owner_local(campaign_summary_enforced: bool) -> Self {
         Self {
             campaign_summary_enforced,
@@ -1154,7 +1194,11 @@ impl MarketingWorkspacePorts for NativeR3WorkspacePorts {
                 let delegate = delegate.clone();
                 Box::pin(async move { delegate.form_readiness(actor, c, configuration_json).await })
             }
-            None => Box::pin(async { Err(workspace_port_unbound().into()) }),
+            None => Box::pin(async move {
+                form_readiness_rows(actor, c, configuration_json)
+                    .await
+                    .map_err(PgTransactionError::Business)
+            }),
         }
     }
 
@@ -1546,14 +1590,14 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -2198,6 +2242,93 @@ mod tests {
         );
     }
 
+    fn readiness_content() -> ContentRow {
+        ContentRow {
+            id: "content-1".into(),
+            version: 2,
+            preview_json: "{\"headline\":\"Hi\",\"summary\":\"Hello\"}".into(),
+        }
+    }
+
+    fn readiness_media() -> MediaRow {
+        MediaRow {
+            id: "publication-1".into(),
+            alt_text: "Acme mark".into(),
+            revision: 1,
+            derivative_media_type: "image/webp".into(),
+        }
+    }
+
+    #[test]
+    fn workspace_form_readiness_fixtures_ready_blocked_and_malformed() {
+        let config = "{\"consentRequired\":true,\"contentAssetId\":\"content-1\",\"contentVersion\":2,\"mediaPublicationId\":\"publication-1\"}";
+        let ready = form_readiness_value(
+            config,
+            Some(&readiness_content()),
+            Some(&readiness_media()),
+        )
+        .unwrap();
+        assert_eq!(ready["ready"], true);
+        assert_eq!(ready["blockers"], json!([]));
+        assert_eq!(ready["content"]["id"], "content-1");
+        assert_eq!(ready["content"]["headline"], "Hi");
+        assert_eq!(ready["content"]["summary"], "Hello");
+        assert_eq!(ready["media"]["altText"], "Acme mark");
+        assert_eq!(ready["media"]["mediaType"], "image/webp");
+        let no_content =
+            form_readiness_value(config, None, Some(&readiness_media())).unwrap();
+        assert_eq!(no_content["ready"], false);
+        assert_eq!(
+            no_content["blockers"],
+            json!(["reviewed_content_unavailable"])
+        );
+        assert_eq!(no_content["content"], serde_json::Value::Null);
+        let no_media =
+            form_readiness_value(config, Some(&readiness_content()), None).unwrap();
+        assert_eq!(
+            no_media["blockers"],
+            json!(["approved_creative_unavailable"])
+        );
+        assert_eq!(no_media["media"], serde_json::Value::Null);
+        let neither = form_readiness_value(config, None, None).unwrap();
+        assert_eq!(
+            neither["blockers"],
+            json!([
+                "reviewed_content_unavailable",
+                "approved_creative_unavailable"
+            ])
+        );
+        let plain = form_readiness_value("{\"consentRequired\":true}", None, None).unwrap();
+        assert_eq!(plain["ready"], true);
+        assert_eq!(plain["blockers"], json!([]));
+        assert_eq!(plain["content"], serde_json::Value::Null);
+        assert_eq!(plain["media"], serde_json::Value::Null);
+        for bad in [
+            "{not-json",
+            "{\"mediaPublicationId\":\"publication-1\"}",
+            "{\"contentAssetId\":\"content-1\"}",
+            "{\"contentAssetId\":\"content-1\",\"contentVersion\":0}",
+        ] {
+            assert_eq!(
+                form_readiness_value(bad, None, None).unwrap_err().code,
+                "MARKETING_PRESENTATION_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_form_readiness_sql_binds_actor_company() {
+        use crate::adapters::native_public_presentation::postgres::{CONTENT_SQL, MEDIA_SQL};
+        assert!(CONTENT_SQL.contains("company_id=$1 AND version=$3"));
+        assert!(CONTENT_SQL.contains("kind='content' AND status='active'"));
+        assert!(MEDIA_SQL.contains("p.company_id=$3"));
+        assert!(MEDIA_SQL.contains("s.company_id=p.company_id"));
+        assert!(MEDIA_SQL.contains("a.company_id=p.company_id"));
+        assert!(MEDIA_SQL.contains("p.state='approved'"));
+        assert!(MEDIA_SQL.contains("p.target_type='marketing_asset'"));
+        assert!(MEDIA_SQL.contains("s.purpose_key='creative'"));
+    }
+
     #[test]
     fn purchase_requests_mirror_the_retained_scopes() {
         let fresh = purchase_admission(&link_cost_scope("k1", "campaign-1"), false);
@@ -2241,5 +2372,159 @@ mod tests {
                 .code,
             "MARKETING_SOURCE_INVALID"
         );
+    }
+
+    use crate::adapters::marketing_workspace::MarketingWorkspaceActorFuture;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(1_000)
+        }
+    }
+
+    struct FixtureResolver(MarketingLeadActor);
+
+    impl MarketingWorkspaceActorResolver for FixtureResolver {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+            _now: TimestampMillis,
+        ) -> MarketingWorkspaceActorFuture<'a> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        let config = DatabaseConfig::from_url("postgres://127.0.0.1:1/erpx").unwrap();
+        connect_pool_lazy(&config, PoolLimits::default()).unwrap()
+    }
+
+    fn owner_bound_backend() -> PgNativeR3MarketingBackend {
+        PgNativeR3MarketingBackend::with_owner_ports(
+            lazy_pool(),
+            Arc::new(FixedClock),
+            Arc::new(FixtureResolver(marketing_actor(&[
+                "records.write",
+                "finance.read",
+            ]))),
+            HoldingId::new("holding-1").expect("holding id"),
+            Arc::new(current_package_catalogue().expect("catalogue")),
+            PackageEnforcementMode::Enforced,
+        )
+    }
+
+    #[tokio::test]
+    async fn owner_ports_backend_binds_direct_crm_factory() {
+        let actor = marketing_actor(&["records.write"]);
+        let backend = owner_bound_backend();
+        let (crm, department) = backend
+            .crm_factory
+            .crm_actor(&actor)
+            .expect("direct CRM actor factory is bound");
+        assert_eq!(crm.company_id, "company-1");
+        assert_eq!(department.as_deref(), Some("department-1"));
+        let closed = PgNativeR3MarketingBackend::fail_closed(lazy_pool(), Arc::new(FixedClock));
+        assert_eq!(
+            closed.crm_factory.crm_actor(&actor).unwrap_err().code,
+            "MARKETING_CRM_ACTOR_UNBOUND"
+        );
+    }
+
+    #[tokio::test]
+    async fn fail_closed_backend_rejects_link_cost_and_handoff_before_pool() {
+        let backend =
+            PgNativeR3MarketingBackend::fail_closed(lazy_pool(), Arc::new(FixedClock));
+        let headers = HeaderMap::new();
+        let key = CommandKey::new("owner-ports-key-1").expect("command key");
+        let body = json!({
+            "campaignId": "campaign-1",
+            "journalLineId": "journal-1",
+            "evidence": "Spring spend evidence"
+        });
+        let error = backend
+            .link_campaign_cost(MarketingCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+        let body = json!({
+            "action": "handoff",
+            "expectedVersion": 1,
+            "reason": "Consent reviewed",
+            "dueDate": "2026-03-08"
+        });
+        let error = backend
+            .handoff_candidate(MarketingLeadCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                candidate_id: "candidate-1",
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_WORKSPACE_ACTOR_UNBOUND");
+    }
+
+    #[tokio::test]
+    async fn owner_ports_backend_rejects_non_handoff_action_before_pool() {
+        let backend = owner_bound_backend();
+        let headers = HeaderMap::new();
+        let key = CommandKey::new("owner-ports-key-1").expect("command key");
+        let body = json!({
+            "action": "record-engagement",
+            "expectedVersion": 1,
+            "reason": "Opened the follow-up"
+        });
+        let error = backend
+            .handoff_candidate(MarketingLeadCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                candidate_id: "candidate-1",
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_COMMAND_NOT_NATIVE");
+    }
+
+    #[tokio::test]
+    async fn owner_ports_backend_link_cost_reaches_persistence_boundary() {
+        let backend = owner_bound_backend();
+        let headers = HeaderMap::new();
+        let key = CommandKey::new("owner-ports-key-1").expect("command key");
+        let body = json!({
+            "campaignId": "campaign-1",
+            "journalLineId": "journal-1",
+            "evidence": "Spring spend evidence"
+        });
+        let error = backend
+            .link_campaign_cost(MarketingCommandHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                key: &key,
+                body: &body,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_COMMAND_UNAVAILABLE");
+        assert!(matches!(error.kind, FailureKind::Unavailable));
     }
 }

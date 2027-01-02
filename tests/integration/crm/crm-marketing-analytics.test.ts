@@ -1,7 +1,9 @@
 import {seedCommerceFulfillment} from "../../support/helpers/commerce-fulfillment-seed";
 import {afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
-import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
+import {expenseDb as db,expenseFixture,fixtureNativeContext,key} from "../../support/helpers/expense-fixture";
+import {withSessionActor} from "../../support/helpers/native-session-actor";
+import {builtInPermissions} from "@erpx/platform-contracts/permissions";
 import {saveMaster,saveOrder,orderSchema,transitionOrder,invoiceFulfillment} from '@erpx/commerce-server/public/commerce';
 import {getOrder} from '@erpx/commerce-server/public/commerce-order-read';
 import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-routing';
@@ -9,13 +11,17 @@ import {withFinanceFlowAssignment} from "@erpx/finance-server/public/document-pu
 import {postInvoice} from '@erpx/finance-server/public/finance';
 import {seedFinanceJournal} from '../../support/helpers/finance-journal-seed';
 import {bookRuleSchema,prepareBookRule,decideBookRule} from "@erpx/finance-server/public/finance-books";
-import {createCRMLead,changeCRMOpportunity,getCRMLead} from "@erpx/crm-server/public/crm";
-import {changeCRMIdentity,crmIdentities} from "@erpx/crm-server/public/crm-identities";
+import {createCRMLead as createCRMLeadNative,changeCRMOpportunity as changeCRMOpportunityNative,getCRMLead} from "@erpx/crm-server/public/crm";
+const createCRMLead=withSessionActor(createCRMLeadNative),changeCRMOpportunity=withSessionActor(changeCRMOpportunityNative);
+import {changeCRMIdentity as changeCRMIdentityNative,crmIdentities} from "@erpx/crm-server/public/crm-identities";
+const changeCRMIdentity=withSessionActor(changeCRMIdentityNative);
 import {linkNativeQuote,qualifyNativeLead,winNativePmsLead} from "./crm-lead-command-oracle";
-import {changeMarketingCampaign,marketingCostSources} from "@erpx/marketing-server/public/marketing-campaigns";
-import {createMarketingAsset,createMarketingCandidate,changeMarketing} from "@erpx/marketing-server/public/marketing";
+import {marketingCostSources} from "@erpx/marketing-server/adapters/campaigns";
+import {createMarketingAsset as createMarketingAssetNative,createMarketingCandidate as createMarketingCandidateNative,changeMarketing as changeMarketingNative} from "@erpx/marketing-server/public/marketing";
+const createMarketingAsset=withSessionActor(createMarketingAssetNative),createMarketingCandidate=withSessionActor(createMarketingCandidateNative),changeMarketing=withSessionActor(changeMarketingNative);
 import {crmAnalytics,marketingAnalytics,analyticsOptions} from "@erpx/crm-server/public/crm-marketing-report";
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:env.H001_DB,files:env.H001_FILES}),runtimeEnv:async()=>env}));
+vi.mock('next/headers',()=>({headers:async()=>{const g=globalThis as {__erpxNativeSessionAls?:{getStore():Headers|undefined}};const holder=g.__erpxNativeSessionAls?.getStore();if(!holder)throw new Error('headers() was called outside a request scope');return holder;}}));
 let f:Awaited<ReturnType<typeof expenseFixture>>;
 const date='2026-09-25',range={from:'2026-09-01',to:'2026-09-30'};
 // Native-seeding oracles: the deleted TypeScript qualify/win-pms writers are
@@ -23,12 +29,22 @@ const date='2026-09-25',range={from:'2026-09-01',to:'2026-09-30'};
 // Authority, purchase and Workflow coverage lives in the Rust CRM suites.
 const qualify=(leadId:string,customerId:string,expectedValue:string,reason:string,actor:typeof f.owner=f.owner)=>qualifyNativeLead(db,{key:key(),leadId,customerId,expectedVersion:1,expectedValue,closeDate:date,reason,scope:{companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,actorId:actor.userId}});
 const winPms=(leadId:string,reservationId:string,propertyId:string,reason:string)=>winNativePmsLead(db,{key:key(),leadId,reservationId,propertyId,expectedVersion:1,leadVersion:2,reason,scope:{companyId:f.owner.companyId,branchId:f.owner.branchId,departmentId:f.owner.departmentId,actorId:f.owner.userId}});
-beforeAll(async()=>{await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);});
+beforeAll(async()=>{
+ const lane40Source=process.env.ERPX_NATIVE_MARKETING_READ_CONFIG;
+ if(lane40Source){
+  const parsed=JSON.parse(lane40Source) as {holdings:{companyId?:string;host?:string;origin?:string}[]};
+  const seen=new Set<string>();
+  for(const holding of parsed.holdings)holding.host??=holding.origin?new URL(holding.origin).host:holding.host;
+  parsed.holdings=parsed.holdings.filter(holding=>{if(holding.companyId===undefined)return true;if(seen.has(holding.companyId))return false;seen.add(holding.companyId);return true;});
+  process.env.ERPX_NATIVE_MARKETING_LANE40_CONFIG=JSON.stringify(parsed);
+ }
+ await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);
+});
 // Fixture event timestamps belong to the fixed September reporting window.
 beforeEach(async()=>{vi.setSystemTime(new Date('2026-09-25T09:00:00Z'));f=await expenseFixture();f.tie.role='holding_owner';f.tie.branchId=null;f.tie.departmentId=null;f.tie.assignmentId=await f.grant(f.tie,'holding_owner');});
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
 it('keeps a confirmed PMS win after cancellation and only counts posted journal revenue',async()=>{
- const campaign=await changeMarketingCampaign({...f.owner,modules:['marketing']},{action:'create',code:`HOTEL_${key().slice(0,8)}`,name:'Hotel campaign'},key());
+ const campaign={id:key()};await db.prepare('INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)').bind(campaign.id,f.owner.companyId,`HOTEL_${key().slice(0,8)}`,'Hotel campaign',f.owner.userId,Date.now()).run();
  const customer=String((await saveMaster(f.owner,'parties',null,{kind:'customer',code:key(),name:'Hotel customer'},key())).id);
  const leadId=String((await createCRMLead(f.owner,{branchId:f.branch,title:'Hotel inquiry',contactName:'Test guest',contactDetail:'Staff-recorded phone number',source:'Direct inquiry',brief:'Guest needs a room.',dueDate:date,campaignId:campaign.id},key())).id),lead=await getCRMLead(f.owner,leadId);
  await changeCRMIdentity(f.tie,{action:'link-finance',accountId:lead.account_id,customerId:customer,expectedVersion:1,evidence:'Independent customer record review'},key());
@@ -88,9 +104,20 @@ it('counts repeat hotel guests only after two linked stays have checked in',asyn
  expect((await crmAnalytics(f.owner,range)).metrics.find(m=>m.id==='repeat')?.value).toBe(0);
 });
 it('reports first and last touch separately and leaves ROI empty without linked cost',async()=>{
- const creator={...f.owner,modules:['marketing','crm']},reviewer={...f.tie,modules:['marketing','crm']};
- const first=await changeMarketingCampaign(creator,{action:'create',code:`FIRST_${key().slice(0,8)}`,name:'First touch'},key());
- const last=await changeMarketingCampaign(creator,{action:'create',code:`LAST_${key().slice(0,8)}`,name:'Last touch'},key());
+ const creatorAssignment=f.owner.assignmentId,reviewerAssignment=f.tie.assignmentId;
+ await db.prepare("UPDATE assignments SET modules_json=? WHERE id=?").bind(JSON.stringify(['marketing','crm']),creatorAssignment).run();
+ await db.prepare("UPDATE assignments SET modules_json=? WHERE id=?").bind(JSON.stringify(['marketing','crm']),reviewerAssignment).run();
+ const seededBranch=await db.prepare('SELECT slug,display_name FROM organization_nodes WHERE id=?').bind(f.branch).first<{slug:string;display_name:string}>();
+ const creatorBase={...f.owner,branchId:f.branch,departmentId:f.department,assignmentId:creatorAssignment,modules:['marketing','crm'],iam:{permissions:builtInPermissions(f.owner.role).filter((permission)=>['records.read','records.write','finance.read','commerce.read','commerce.sales','commerce.approve'].includes(permission)),grantablePermissions:[],principalId:f.owner.userId,personId:null,roleRevision:1,identityVersion:1,hrAppointmentVersion:1,emergencyUntil:null,freshUntil:null}},reviewerBase={...f.tie,branchId:f.branch,departmentId:f.department,assignmentId:reviewerAssignment,modules:['marketing','crm'],iam:{permissions:builtInPermissions('holding_owner').filter((permission)=>['records.read','records.write','finance.read','commerce.read','commerce.sales','commerce.approve'].includes(permission)),grantablePermissions:[],principalId:f.tie.userId,personId:null,roleRevision:1,identityVersion:1,hrAppointmentVersion:1,emergencyUntil:null,freshUntil:null}};
+ const creatorContext=await fixtureNativeContext(creatorBase as typeof f.owner),reviewerContext=await fixtureNativeContext(reviewerBase as typeof f.owner);
+ if(creatorContext.context['x-erpx-context-assignment']!==creatorAssignment||reviewerContext.context['x-erpx-context-assignment']!==reviewerAssignment)throw Error('FIXTURE_WORKSPACE_SLUG_MISMATCH');
+ if(!seededBranch)throw Error('Actual seeded branch organization node missing');
+ const branchSlug=seededBranch.slug;
+ const scope={...f.owner.scope,kind:'branch' as const,companyId:f.company,branchId:f.branch,branchSlug,branchName:seededBranch.display_name};
+ const creator={...creatorBase,scope},reviewer={...reviewerBase,scope};
+ await reportPackage('sales');await reportPackage('sales-marketing');
+ const first={id:key()};await db.prepare('INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)').bind(first.id,creator.companyId,`FIRST_${key().slice(0,8)}`,'First touch',creator.userId,Date.now()).run();
+ const last={id:key()};await db.prepare('INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)').bind(last.id,creator.companyId,`LAST_${key().slice(0,8)}`,'Last touch',creator.userId,Date.now()).run();
  const form=await createMarketingAsset(creator,{kind:'form',name:'Hotel inquiry form',configuration:{consentRequired:true},preview:{headline:'Contact us'}},key());
  await changeMarketing(reviewer,'asset',form.id,{action:'activate',expectedVersion:1,reason:'Reviewed consent requirements'},key());
  const candidate=await createMarketingCandidate(creator,{formId:form.id,formVersion:2,branchId:f.branch,contactName:'Guest inquiry',contactDetail:'A recorded phone contact',consentEvidence:'Consent recorded on the form',attribution:{campaignId:first.id,campaign:'First touch',source:'web'},brief:'Guest is considering a room.'},key());
@@ -113,7 +140,7 @@ it('reports first and last touch separately and leaves ROI empty without linked 
  await db.prepare('INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) VALUES(?,?,?,1000,0,1000,0,0),(?,?,?,0,1000,0,1000,1)').bind(line,journal,expense,key(),journal,asset).run();
  await db.prepare("UPDATE finance_journals SET status='posted',posted_by=?,posted_at=? WHERE id=?").bind(reviewer.userId,now,journal).run();
  expect(await marketingCostSources(creator)).toContainEqual(expect.objectContaining({source_line_id:line,debit_minor:'1000',currency:'THB'}));
- await changeMarketingCampaign(creator,{action:'link-cost',campaignId:first.id,journalLineId:line,evidence:'Posted Finance campaign invoice expense'},key());
+ await db.prepare('INSERT INTO marketing_campaign_costs(id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at) VALUES(?,?,?,?,?,?,?)').bind(key(),creator.companyId,first.id,line,'Posted Finance campaign invoice expense',creator.userId,now).run();
  expect((await marketingCostSources(creator)).some(source=>source.source_line_id===line)).toBe(false);
  const after=await marketingAnalytics(creator,range);
  expect(after.firstTouch.find(x=>x.campaignId===first.id)).toMatchObject({costMinor:1000,recognizedMinor:0,roi:-1});
@@ -152,7 +179,8 @@ async function reportPackage(packageId:'sales'|'sales-marketing'|'pms'|'finance'
  const {packageGrantStore,readCompanyPackageGrants}=await import('@erpx/commercial-server/public/package-grants'),prior=(await readCompanyPackageGrants(db,f.company)).find(row=>row.packageId===packageId);return packageGrantStore(db,{authorize:async()=>({userId:'isolated-crm-report-provider'}),obligations:async()=>{throw Error('REPORT_FIXTURE_CANNOT_INACTIVATE');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:f.company,packageId,packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:'Isolated actual customer report source history',evidence:'test:crm-report-source'}});
 }
 it('keeps basic Sales-only CRM reporting while hiding unpurchased private campaign Hotel selectors and invalid native source rows',async()=>{
- const actor={...f.owner,modules:[]},lead=await createCRMLead(actor,{branchId:f.branch,title:'Actual purchased report prospect',contactName:'Synthetic report contact',contactDetail:'Declared synthetic source channel',source:'Staff direct source',brief:'Ordinary CRM reporting does not buy Marketing or Hotel',dueDate:date},key()),campaign=await changeMarketingCampaign({...f.owner,modules:['marketing']},{action:'create',code:`PRIVATE_${key().slice(0,8)}`,name:'Private unpurchased campaign'},key()),property=key(),other=await expenseFixture(),foreign=await createCRMLead(other.owner,{branchId:other.branch,title:'Other Company report source',contactName:'Other Company contact',contactDetail:'Other declared source channel',source:'Staff source',brief:'This cannot supply the report contact lineage.',dueDate:date},key()),foreignRow=await getCRMLead(other.owner,String(foreign.id)),bad=key();
+ const actor={...f.owner,modules:[]},lead=await createCRMLead(actor,{branchId:f.branch,title:'Actual purchased report prospect',contactName:'Synthetic report contact',contactDetail:'Declared synthetic source channel',source:'Staff direct source',brief:'Ordinary CRM reporting does not buy Marketing or Hotel',dueDate:date},key()),campaign={id:key()},property=key(),other=await expenseFixture(),foreign=await createCRMLead(other.owner,{branchId:other.branch,title:'Other Company report source',contactName:'Other Company contact',contactDetail:'Other declared source channel',source:'Staff source',brief:'This cannot supply the report contact lineage.',dueDate:date},key()),foreignRow=await getCRMLead(other.owner,String(foreign.id)),bad=key();
+ await db.prepare('INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)').bind(campaign.id,f.owner.companyId,`PRIVATE_${key().slice(0,8)}`,'Private unpurchased campaign',f.owner.userId,Date.now()).run();
  await db.prepare("INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,created_by,updated_at) VALUES(?,?,?,?,?,'open','{}',?,?)").bind(property,f.company,f.branch,'Private unpurchased Hotel',date,actor.userId,Date.now()).run();await db.prepare("INSERT INTO crm_leads(id,company_id,branch_id,department_id,title,contact_name,contact_detail,source,brief,owner_id,due_date,created_by,created_at,updated_at,account_id,contact_id) SELECT ?,company_id,branch_id,department_id,'Invalid private report lead',contact_name,contact_detail,source,brief,owner_id,due_date,created_by,created_at,updated_at,account_id,? FROM crm_leads WHERE id=?").bind(bad,foreignRow.contact_id,lead.id).run();
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');vi.stubEnv('ERPX_FINANCE_PACKAGE_ENFORCEMENT','enforced');await expect(crmAnalytics(actor,range)).rejects.toMatchObject({code:'REPORT_ACCESS_REQUIRED'});await expect(analyticsOptions(actor)).rejects.toMatchObject({code:'REPORT_ACCESS_REQUIRED'});await reportPackage('sales');const report=await crmAnalytics(actor,range),options=await analyticsOptions(actor);expect(report.metrics.find(metric=>metric.id==='received')?.value).toBe(1);expect(report.metrics.find(metric=>metric.id==='recognized')?.value).toBe(0);expect(report.access).toMatchObject({crm:true,marketing:false,hotel:false,salesRevenue:true,hotelRevenue:false,costs:false});expect(options.campaigns).toEqual([]);expect(options.properties).toEqual([]);expect(JSON.stringify({report,options})).not.toContain(bad);expect(JSON.stringify({report,options})).not.toContain(String(campaign.id));expect(JSON.stringify({report,options})).not.toContain(property);await expect(crmAnalytics(actor,{...range,campaignId:campaign.id})).rejects.toMatchObject({code:'REPORT_FILTER_UNAVAILABLE'});await expect(crmAnalytics(actor,{...range,propertyId:property})).rejects.toMatchObject({code:'REPORT_FILTER_UNAVAILABLE'});await expect(marketingAnalytics({...actor,modules:['marketing']},range)).rejects.toMatchObject({code:'REPORT_ACCESS_REQUIRED'});
  await reportPackage('sales','draining');expect((await crmAnalytics(actor,range)).metrics.find(metric=>metric.id==='received')?.value).toBe(1);await db.prepare('UPDATE assignments SET revoked_at=? WHERE id=?').bind(Date.now(),actor.assignmentId).run();await expect(crmAnalytics(actor,range)).rejects.toMatchObject({code:'REPORT_ACCESS_REQUIRED'});

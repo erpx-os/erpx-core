@@ -24,7 +24,7 @@ const frontendAmbientNames = new Set(["window", "document", "navigator", "localS
 // UPDATE requires SET; imperative workflow guidance without SET is not SQL.
 // Template heads are checked against the complete template below so interpolated targets remain guarded.
 const sql = /^\s*(?:SELECT\s+(?:[\s\S]*\bFROM\b|(?:DISTINCT\s+)?(?:\d+|true|false|null|\?)(?:\s*[,;()]|\s*$)|[\w]+\s*\()|INSERT\s+INTO\s|UPDATE\s+(?!FROM(?:\s|$))[\s\S]*\bSET\b|DELETE\s+FROM\s|WITH\s+\w+\s+AS\s*\(|CREATE\s+TABLE\s|ALTER\s+TABLE\s|DROP\s+TABLE\s)/i;
-const publicEntry = /^(?:src\/server\/modules\/[^/]+\/|(?:packages\/(?:server|feature)-[^/]+|modules\/[^/]+\/(?:server|ui|iam-ui)|products\/[^/]+\/ui|platform\/(?:shared|runtime)\/(?:server|ui))\/src\/)(?:(?:index|contracts|expense)\.ts|public\/.*\.ts)$/;
+export const publicEntry = /^(?:src\/server\/modules\/[^/]+\/|(?:packages\/(?:server|feature)-[^/]+|modules\/[^/]+\/(?:server|ui|iam-ui)|products\/[^/]+\/ui|platform\/(?:shared|runtime)\/(?:server|ui))\/src\/)(?:(?:index|contracts|expense)\.ts|public\/.*\.ts)$/;
 // Presentation calls semantic owner APIs; inbound HTTP/worker adapters can compose typed resources.
 const runtimeGateway = /^(?:src\/server\/(?:runtime(?:\/env)?|modules\/runtime\/(?:public\/runtime(?:\/env)?|adapters\/runtime(?:\/env)?))|(?:packages\/server-runtime|platform\/runtime\/server)\/src\/(?:public|adapters)\/runtime(?:\/env)?)\.ts$/;
 const resourceAcquisition = new Set(["holdingResources", "holdingMigrationDatabase", "runtimeEnv", "getRuntime", "controlResources", "controlDatabase", "iamContext", "bookingDatabase", "registeredResources", "registeredMigrationDatabase", "staffPage", "portalContext", "customerPortalContext", "PostgresDatabase"]);
@@ -200,6 +200,7 @@ export function inspectSource(root: string, source: string, text: string, coreCo
   const core = layer?.layer === "domain" || layer?.layer === "application";
   const frontendCore = core && layer?.frontend === true;
   const sourceWorkspace = ownerWorkspacePath(source);
+  const product = /^products\/([^/]+)\//.exec(source)?.[1];
   const workspaceRoute = !!sourceWorkspace && source.startsWith(sourceWorkspace + "/src/routes/");
   const component = source.startsWith("src/components/") || !!sourceWorkspace && /^\/src\/(?:components|presentation\/(?:server|client))\//.test(source.slice(sourceWorkspace.length));
   const presentation = component || ((workspaceRoute || /^(?:src\/app\/|apps\/[^/]+\/src\/app\/)/.test(source)) && /\.tsx?$/.test(source) && !/\/route\.tsx?$/.test(source));
@@ -275,6 +276,7 @@ export function inspectSource(root: string, source: string, text: string, coreCo
       if (presentation && !typeOnly && (importsResource || (runtimeGateway.test(target) && (!ts.isImportDeclaration(node) || namespace || !node.importClause || !!node.importClause.name)))) resourceIssue(node, target);
       const targetLayer = moduleLayer(target);
       if(publicEntry.test(target)&&!fs.existsSync(path.join(root,target)))add(node,"public-entry-missing",target);
+      if(product){const other=/^products\/([^/]+)\//.exec(target)?.[1];if(other&&other!==product&&!publicEntry.test(target))add(node,"cross-product-private-import",target);}
       if (core && target.startsWith("src/server/") && !targetLayer && !publicEntry.test(target)) add(node, "core-legacy-service", target);
       if (core && targetLayer && (targetLayer.layer === "adapters" || (layer?.layer === "domain" && targetLayer.layer === "application"))) add(node, "core-dependency-direction", target);
       if (core && publicEntry.test(target) && !typeOnly && !target.includes("/shared/") && !target.startsWith("platform/shared/server/") && !target.includes("/public/rules/")) add(node, "core-runtime-facade", target);

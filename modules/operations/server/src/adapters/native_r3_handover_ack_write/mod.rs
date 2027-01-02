@@ -4,5 +4,6 @@
 mod http;
 mod postgres;
 
-pub use http::{AckWriteTarget, configured, router, router_for_holdings};
+pub use http::{AckWriteConfiguredTarget, AckWriteTarget, configured, router, router_for_holdings};
 pub use postgres::PgAckWriteStore;
+pub use postgres::{ACK_INSERT_SQL, RECEIPT_SQL, RECIPIENT_GUARD_SQL};

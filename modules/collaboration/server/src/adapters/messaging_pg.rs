@@ -231,6 +231,16 @@ async fn company_member(
     .await?)
 }
 
+pub struct BindAttachment<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    pub room_id: &'a str,
+    pub attachment_set_ids: &'a [String],
+    pub message_id: Option<&'a str>,
+    pub files: Option<&'a dyn MessagingFilesPort>,
+}
+
 pub struct PgMessagingUnit<'c> {
     connection: &'c mut PgConnection,
     scope: MessagingScope,
@@ -471,14 +481,17 @@ impl<'c> PgMessagingUnit<'c> {
     /// check runs first; an absent port fails closed.
     pub async fn bind_attachment(
         &mut self,
-        host: &str,
-        holding_slug: &str,
-        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
-        room_id: &str,
-        attachment_set_ids: &[String],
-        message_id: Option<&str>,
-        files: Option<&dyn MessagingFilesPort>,
+        bind: BindAttachment<'_>,
     ) -> Result<MessagingFileBinding, Error> {
+        let BindAttachment {
+            host,
+            holding_slug,
+            headers,
+            room_id,
+            attachment_set_ids,
+            message_id,
+            files,
+        } = bind;
         let files = files.ok_or_else(|| {
             BusinessError::new(
                 FailureKind::Unavailable,
@@ -494,7 +507,7 @@ impl<'c> PgMessagingUnit<'c> {
             .into());
         }
         let actor = self.verify_authority().await?;
-        let room = self.room(room_id).await?.ok_or_else(|| room_not_found())?;
+        let room = self.room(room_id).await?.ok_or_else(room_not_found)?;
         crate::domain::messaging_native::require_member(&actor, &room)?;
         files
             .bind(MessagingFilesBindRequest {
@@ -562,6 +575,7 @@ impl MessagingUnit for PgMessagingUnit<'_> {
             actor.user_id.as_str(),
             &record_id,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.change = Some(change.clone());
@@ -675,6 +689,7 @@ impl MessagingUnit for PgMessagingUnit<'_> {
                     )
                 })?),
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -731,6 +746,7 @@ impl MessagingUnit for PgMessagingUnit<'_> {
             self.scope.user_id.as_str(),
             &record_id,
             request,
+            self.scope.company_id.as_str(),
         )
         .await?
         .ok_or_else(|| {
@@ -739,14 +755,13 @@ impl MessagingUnit for PgMessagingUnit<'_> {
                 "The Messaging receipt disappeared.",
             )
         })?;
-        if let Some(expected) = &self.receipt {
-            if decode_receipt(&value)? != *expected {
+        if let Some(expected) = &self.receipt
+            && decode_receipt(&value)? != *expected {
                 return Err(source_changed(
                     "MESSAGING_SOURCE_CHANGED",
                     "The Messaging receipt changed.",
                 ));
             }
-        }
         Ok(())
     }
 }
@@ -885,6 +900,7 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
             actor.user_id.as_str(),
             &record_id,
             &request,
+            actor.company_id.as_str(),
         )
         .await?;
         self.change = Some(change.clone());
@@ -975,6 +991,7 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
                     )
                 })?),
                 actor: actor.user_id.as_str(),
+                company: actor.company_id.as_str(),
                 assignment: self.scope.assignment_id.as_str(),
                 record_id: &receipt.id,
                 record_version: receipt.version,
@@ -1031,6 +1048,7 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
             self.scope.user_id.as_str(),
             &record_id,
             request,
+            self.scope.company_id.as_str(),
         )
         .await?
         .ok_or_else(|| {
@@ -1039,14 +1057,13 @@ impl MessagingTeamUnit for PgMessagingTeamUnit<'_> {
                 "The Messaging team receipt disappeared.",
             )
         })?;
-        if let Some(expected) = &self.receipt {
-            if decode_team_receipt(&value)? != *expected {
+        if let Some(expected) = &self.receipt
+            && decode_team_receipt(&value)? != *expected {
                 return Err(source_changed(
                     "MESSAGING_SOURCE_CHANGED",
                     "The Messaging team receipt changed.",
                 ));
             }
-        }
         Ok(())
     }
 }

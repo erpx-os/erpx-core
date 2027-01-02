@@ -1,4 +1,4 @@
-import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
+import type {SqlDatabase, SqlResult, SqlStatement} from '@erpx/platform-runtime-server/public/runtime/types';
 import {run} from '@erpx/platform-runtime-server/public/runtime/sql';
 import { nativeInventoryStatement } from '@erpx/inventory-ui/public/native/native-inventory-command';
 import { nativeInventoryReadAll } from './native-inventory-read';
@@ -9,28 +9,31 @@ import { nativeInventoryReadAll } from './native-inventory-read';
  * transaction (receipt/outbox included). Without a caller unit it falls
  * back to the HTTP native-command execution, preserving prior behavior.
  */
+type StockContext = {companyId?: string; db?: SqlDatabase; key?: string; now?: number};
+type StockStatement = SqlStatement & {__nativeWrite: true; kind: string; values: unknown[]; context: StockContext | undefined; withContext(context: StockContext): StockStatement};
 function stockStatement(kind: string, _context?: { now?: number }) {
   const values: unknown[] = [];
-  const descriptor: any = {
+  const descriptor: StockStatement = {
     __nativeWrite: true,
     kind,
     values,
     context: undefined,
-    withContext(context: any) { descriptor.context = context; return descriptor; },
+    withContext(context: StockContext) { descriptor.context = context; return descriptor; },
     bind(...extra: unknown[]) { values.push(...extra); return descriptor; },
-    async run() {
-      const ctx = descriptor.context;
-      if (ctx?.db) return nativeInventoryReadAll(kind, values.slice(), ctx.db);
-      return nativeInventoryStatement(kind, { now: Date.now() }).bind(...values).run();
+    async run<T = Record<string, unknown>>(): Promise<SqlResult<T>> {
+      const db = descriptor.context?.db;
+      if (db) return nativeInventoryReadAll<T>(kind, values.slice(), db);
+      return nativeInventoryStatement(kind, { now: Date.now() }).bind(...values).run<T>();
     },
-    async first(column?: string) {
-      const result = await descriptor.run();
-      const row = result.results[0] as Record<string, unknown> | undefined;
+    async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
+      const result = await descriptor.run<Record<string, unknown>>();
+      const row = result.results[0];
       if (!row) return null;
-      return column ? (row[column] ?? null) : row;
+      const value = column ? (row[column] ?? null) : row;
+      return value as T | null;
     },
-    async all() { return descriptor.run(); },
-    async raw() { return [] as unknown[]; },
+    async all<T = Record<string, unknown>>(): Promise<SqlResult<T>> { return descriptor.run<T>(); },
+    async raw<T = unknown[]>(): Promise<T[]> { return []; },
   };
   return descriptor;
 }

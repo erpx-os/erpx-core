@@ -987,3 +987,97 @@ async fn grant_expiry_during_child_binding_rolls_back_before_the_control_commit(
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sso_authorization_grants WHERE consumed_at IS NOT NULL").fetch_one(pool.raw()).await.unwrap(), 0);
     }).await;
 }
+
+#[tokio::test]
+async fn unsafe_stored_return_path_and_holding_mismatch_on_exchange_cannot_mint_a_downstream_session()
+{
+    database::with_database(2, |pool| async move {
+        let scenario = setup(&pool, Arc::new(UnavailableInvitationCredentialAuthority)).await;
+        let service = sso(&pool, &scenario);
+        let (_, account) = login(&scenario, "a@example.test").await;
+        let f = flow(&service, &account, ACME).await;
+        fixture::account::assert_error(
+            service
+                .consume(NORTHSTAR, &f.1.code, &f.0.state, f.0.browser_cookie.clone())
+                .await,
+            "INVALID_SSO_TRANSACTION",
+        );
+        sqlx::query(
+            "UPDATE sso_browser_transactions SET return_path='//evil.test/phish?code=stolen' WHERE id=$1",
+        )
+        .bind(f.0.transaction_id.as_str())
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        fixture::account::assert_error(
+            service
+                .consume(ACME, &f.1.code, &f.0.state, f.0.browser_cookie.clone())
+                .await,
+            "INVALID_SSO_TRANSACTION",
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM session")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM sso_session_bindings WHERE parent_session_id IS NOT NULL"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM sso_browser_transactions WHERE consumed_at IS NOT NULL"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM sso_authorization_grants WHERE consumed_at IS NOT NULL"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        sqlx::query(
+            "UPDATE sso_browser_transactions SET return_path='/bangkok/finance?company=acme&status=paid&status=open' WHERE id=$1",
+        )
+        .bind(f.0.transaction_id.as_str())
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let issued = consume(&service, &f, ACME).await;
+        assert_eq!(
+            issued.result.return_path.as_str(),
+            "/bangkok/finance?company=acme&status=paid&status=open"
+        );
+        let child = proof(issued.token);
+        assert!(
+            scenario
+                .auth
+                .session(&child, holding(ACME))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            scenario
+                .auth
+                .session(&child, holding(NORTHSTAR))
+                .await
+                .unwrap()
+                .is_none()
+        );
+    })
+    .await;
+}

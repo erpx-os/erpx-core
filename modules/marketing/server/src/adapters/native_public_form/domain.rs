@@ -6,15 +6,13 @@
 //! TypeScript is a transport only; no SQL or business rule remains there for
 //! this operation.
 
+use crate::adapters::native_public_submission::domain::refs_value;
+use crate::domain::lead_candidate::{canonical_preview, credential_url};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 
 pub const MAX_ID_LEN: usize = 200;
 
-/// JavaScript `String.length` bounds of the retired TypeScript transport
-/// (`native-public-form-source.ts` `sourceRow`, mirrored by the Forms
-/// route/page row checks). JavaScript counts UTF-16 code units, so the
-/// owner row gate counts them too (`encode_utf16`), never bytes or chars.
 pub const MAX_NAME_LEN: usize = 512;
 pub const MAX_TEXT_LEN: usize = 1_048_576;
 
@@ -67,7 +65,7 @@ pub fn unavailable() -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ID_LEN
+    !value.is_empty() && value.chars().count() <= MAX_ID_LEN
 }
 
 /// Public asset ids are plain owner identifiers, not typed `RecordId`s.
@@ -87,23 +85,47 @@ pub fn validate(query: &FormQuery) -> Result<(), BusinessError> {
 }
 
 fn bounded_text(value: &str, max: usize) -> bool {
-    (1..=max).contains(&value.encode_utf16().count())
+    (1..=max).contains(&value.chars().count())
+}
+
+fn has_credential_url(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, item)| credential_url(key) || has_credential_url(item)),
+        Value::Array(items) => items.iter().any(has_credential_url),
+        Value::String(text) => credential_url(text),
+        _ => false,
+    }
+}
+
+fn public_configuration(text: &str) -> Option<String> {
+    if !bounded_text(text, MAX_TEXT_LEN) {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(text).ok()?;
+    let refs = refs_value(&value).ok()?;
+    if has_credential_url(&value) {
+        return None;
+    }
+    let mut public = json!({ "consentRequired": refs.consent_required });
+    if let Some((id, version)) = refs.content {
+        public["contentAssetId"] = Value::String(id);
+        public["contentVersion"] = Value::from(version);
+    }
+    if let Some(id) = refs.media {
+        public["mediaPublicationId"] = Value::String(id);
+    }
+    Some(public.to_string())
 }
 
 /// Fail closed on a malformed native row. The active/status predicates stay in
 /// SQL; here the owner only checks the shape it is willing to expose publicly.
-///
-/// `preview_json` and `configuration_json` are forwarded verbatim as stored
-/// strings: the owner never parses or re-serializes them, so the exact stored
-/// bytes reach the consumer that `JSON.parse`s them (the Forms route/page
-/// object contract). Only the retired transport's length bounds are applied.
 pub fn valid_row(row: &FormRow) -> bool {
     valid_id(&row.id)
         && valid_id(&row.company_id)
         && bounded_text(&row.name, MAX_NAME_LEN)
         && (0..=MAX_SAFE_VERSION).contains(&row.version)
-        && bounded_text(&row.preview_json, MAX_TEXT_LEN)
-        && bounded_text(&row.configuration_json, MAX_TEXT_LEN)
+        && canonical_preview(&row.preview_json, MAX_TEXT_LEN).is_some()
+        && public_configuration(&row.configuration_json).is_some()
 }
 
 impl FormRow {
@@ -116,8 +138,8 @@ impl FormRow {
             "company_id": self.company_id,
             "name": self.name,
             "version": self.version,
-            "preview_json": self.preview_json,
-            "configuration_json": self.configuration_json,
+            "preview_json": canonical_preview(&self.preview_json, MAX_TEXT_LEN).unwrap_or_default(),
+            "configuration_json": public_configuration(&self.configuration_json).unwrap_or_default(),
         })
     }
 }
@@ -151,6 +173,62 @@ mod tests {
     }
 
     #[test]
+    fn public_preview_forwards_only_validated_object_members() {
+        let clean = FormRow {
+            preview_json: r#"{"nested":{"url":"?token=marker","url":"safe"}}"#.into(),
+            ..row()
+        };
+        assert!(valid_row(&clean));
+        let value = clean.value();
+        assert_eq!(value["preview_json"], r#"{"nested":{"url":"safe"}}"#);
+        assert!(!value.to_string().contains("marker"));
+        for text in [
+            r#"{"url":"safe","url":"?to\tken=marker"}"#,
+            r#"{"nested":["https%253A%252F%252Fuser%253Amarker%2540host.invalid"]}"#,
+            "[]",
+            "broken",
+        ] {
+            let unsafe_row = FormRow {
+                preview_json: text.into(),
+                ..row()
+            };
+            assert!(!valid_row(&unsafe_row));
+            assert_eq!(unsafe_row.value()["preview_json"], "");
+        }
+    }
+
+    #[test]
+    fn public_configuration_exposes_only_consent_and_validated_references() {
+        let source = FormRow {
+            configuration_json: r#"{"consentRequired":true,"contentAssetId":"content-1","contentVersion":2,"mediaPublicationId":"media-1","password":"marker","private":{"label":"marker"}}"#.into(),
+            ..row()
+        };
+        assert!(valid_row(&source));
+        let response = source.value();
+        assert!(!response.to_string().contains("marker"));
+        let config = serde_json::from_str::<Value>(response["configuration_json"].as_str().unwrap()).unwrap();
+        assert_eq!(config, json!({
+            "consentRequired": true, "contentAssetId": "content-1",
+            "contentVersion": 2, "mediaPublicationId": "media-1"
+        }));
+        for text in [
+            r#"{"contentAssetId":"https:\/\/user:marker\u0040host.invalid","contentVersion":2}"#,
+            r#"{"contentAssetId":"content-1","contentVersion":2,"mediaPublicationId":"?to\u0009ken=marker"}"#,
+            r#"{"callback":"https:\/\/user:marker\u0040host.invalid"}"#,
+            r#"{"contentAssetId":"content-1"}"#,
+            "[]",
+            "broken",
+        ] {
+            let unsafe_row = FormRow {
+                configuration_json: text.into(),
+                ..row()
+            };
+            assert!(!valid_row(&unsafe_row));
+            assert_eq!(unsafe_row.value()["configuration_json"], "");
+        }
+    }
+
+    #[test]
     fn validates_bound_form_ids_and_rows() {
         let query = FormQuery {
             form_id: "form-1".into(),
@@ -169,8 +247,6 @@ mod tests {
             version: -1,
             ..row()
         }));
-        // Retired transport bounds (UTF-16 units): name 1..=512, the two JSON
-        // texts 1..=1Mi, and a JS-safe version. Each malformed row fails
         // closed as unavailable, exactly as `sourceRow` rejected it.
         assert!(!valid_row(&FormRow {
             name: String::new(),
@@ -208,13 +284,28 @@ mod tests {
             version: MAX_SAFE_VERSION,
             ..row()
         }));
-        // An astral character is two UTF-16 units, matching JS String.length.
         assert!(valid_row(&FormRow {
-            name: "\u{1F600}".repeat(MAX_NAME_LEN / 2),
+            name: "\u{1F600}".repeat(MAX_NAME_LEN),
             ..row()
         }));
         assert!(!valid_row(&FormRow {
-            name: "\u{1F600}".repeat(MAX_NAME_LEN / 2 + 1),
+            name: "\u{1F600}".repeat(MAX_NAME_LEN + 1),
+            ..row()
+        }));
+        assert!(!valid_row(&FormRow {
+            preview_json: "{\"headline\":\"https://user:pw-secret-marker@host.example/x\"}".into(),
+            ..row()
+        }));
+        assert!(!valid_row(&FormRow {
+            configuration_json: "{\"callback\":\"https://user:pw-secret-marker@host.example/x\"}".into(),
+            ..row()
+        }));
+        assert!(valid_row(&FormRow {
+            configuration_json: "{\"domain\":\"example.com\",\"url\":\"https://example.com/@team\",\"contact\":\"admin@example.com\"}".into(),
+            ..row()
+        }));
+        assert!(valid_row(&FormRow {
+            name: "ก".repeat(MAX_NAME_LEN),
             ..row()
         }));
     }

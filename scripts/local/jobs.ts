@@ -49,11 +49,27 @@ const stop=()=>{stopping=true;if(native.exitCode===null&&native.signalCode===nul
 process.on('unhandledRejection',error=>{console.error(JSON.stringify({event:'jobs_unhandled_rejection',code:error instanceof Error?`${error.name}: ${error.message}`:String(error),stack:error instanceof Error?(error.stack??'').split('\n').slice(0,6):[]}));});
 for(const signal of ['SIGINT','SIGTERM'] as const) process.on(signal,stop);
 const nativeOutboxQuarantine=`(${serviceCountOutboxQuarantine}) OR (${fieldOutbox}) OR (${operationsOutbox}) OR (${collaborationOutbox}) OR (${filesOutbox}) OR (${financeCustomerOutbox}) OR (${nativeProjectionPredicate})`;
+function billingState() {
+  const values=env as Record<string,unknown>;
+  const owner=typeof values.ERPX_BILLING_DRAIN_OWNER==='string'?values.ERPX_BILLING_DRAIN_OWNER:process.env.ERPX_BILLING_DRAIN_OWNER;
+  if(owner===undefined||owner==='typescript')return{owner:'typescript',drain:'typescript',nativeReady:false};
+  if(owner!=='rust-sandbox')return{owner:'misconfigured',drain:'misconfigured',nativeReady:false,code:'ERPX_BILLING_DRAIN_OWNER_INVALID'};
+  if(process.env.ERPX_NATIVE_BILLING_CONFIG===undefined)return{owner:'rust-sandbox',drain:'unavailable',nativeReady:false,code:'BILLING_NATIVE_EXCLUSIVE_OWNER_REQUIRED'};
+  const stripe=typeof values.STRIPE_SECRET_KEY==='string'?values.STRIPE_SECRET_KEY:process.env.STRIPE_SECRET_KEY;
+  if(typeof stripe!=='string'||!stripe.startsWith('sk_test_'))return{owner:'rust-sandbox',drain:'unavailable',nativeReady:false,code:'BILLING_SANDBOX_PROVIDER_UNAVAILABLE'};
+  return{owner:'rust-sandbox',drain:'delegated',nativeReady:false};
+}
+let billingStateKey:string|undefined;
 async function heartbeat() {
   const attachments=await attachmentRuntimeReadiness();
+  const billing=billingState();
+  const billingCode=billing.drain==='unavailable'||billing.drain==='misconfigured'?billing.code:undefined;
+  const billingKey=`${billing.drain}:${billingCode??''}`;
   await env.CONTROL_DB.prepare(`INSERT INTO runtime_health(service,heartbeat_at,details_json) VALUES('jobs',?,?)
-    ON CONFLICT(service) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,details_json=excluded.details_json`)
-    .bind(Date.now(),JSON.stringify({maintenance:await maintenance(env.ERPX_DATA_DIR),attachments})).run();
+    ON CONFLICT(service) DO UPDATE SET heartbeat_at=excluded.heartbeat_at,details_json=((CASE WHEN jsonb_typeof(runtime_health.details_json::jsonb)='object' THEN runtime_health.details_json::jsonb ELSE '{}'::jsonb END)||(CASE WHEN jsonb_typeof(excluded.details_json::jsonb)='object' THEN excluded.details_json::jsonb ELSE '{}'::jsonb END))::text`)
+    .bind(Date.now(),JSON.stringify({maintenance:await maintenance(env.ERPX_DATA_DIR),attachments,billing})).run();
+  if(billingCode!==undefined&&billingStateKey!==billingKey)console.warn(JSON.stringify({event:billing.drain==='misconfigured'?'billing_drain_owner_misconfigured':'billing_drain_owner_unavailable',code:billingCode}));
+  billingStateKey=billingKey;
 }
 let legalRunning:Promise<void>|null=null;
 const legalPulse=setInterval(()=>{if(stopping||legalRunning)return;legalRunning=(async()=>{if(!await maintenance(env.ERPX_DATA_DIR))await legalWork(env)})().catch(error=>console.error(JSON.stringify({event:'legal_iteration_failed',code:error instanceof Error?error.message:String(error)}))).finally(()=>{legalRunning=null})},5000);
@@ -77,7 +93,7 @@ attachmentPulseWork();
 let billingRunning: Promise<void> | null = null;
 function billingPulseWork() {
  if(stopping || billingRunning)return;
- billingRunning=(async()=>{if(!await maintenance(env.ERPX_DATA_DIR))await billingWork(env);})()
+ billingRunning=(async()=>{if(await maintenance(env.ERPX_DATA_DIR))return;await billingWork(billingState().drain==='misconfigured'?{...env,ERPX_BILLING_DRAIN_OWNER:'rust-sandbox'}:env);})()
   .catch(error=>console.error(JSON.stringify({event:'billing_iteration_failed',code:error instanceof Error?error.message:String(error),stack:error instanceof Error?(error.stack??'').split('\n').slice(0,5):[]}))).finally(()=>{billingRunning=null;});
 }
 const billingPulse=setInterval(billingPulseWork,30000);

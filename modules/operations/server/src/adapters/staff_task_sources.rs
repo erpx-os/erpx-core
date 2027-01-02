@@ -255,6 +255,24 @@ pub trait StaffTaskFactDelegates: Send {
         })
     }
 
+    fn bind_task_evidence<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        actor: &'a StaffTaskActor,
+        task: &'a TaskRow,
+        key: &'a str,
+        attachment_set_ids: &'a [String],
+        now: i64,
+    ) -> StaffTaskFuture<'a, (), BusinessError> {
+        let _ = (unit, actor, task, key, attachment_set_ids, now);
+        Box::pin(async {
+            Err(source_required(
+                "TASK_FILES_EVIDENCE_BINDING_REQUIRED",
+                "Staff Work requires the current Files evidence-binding port, which composition has not mounted.",
+            ))
+        })
+    }
+
     /// People: the current display name for a user.
     fn person_name<'a>(
         &'a mut self,
@@ -489,6 +507,19 @@ impl<D: StaffTaskFactDelegates> StaffTaskSources for PgStaffTaskSources<D> {
         task_id: &'a str,
     ) -> StaffTaskFuture<'a, Vec<AttachmentRow>, Self::Error> {
         self.delegates.attachments(unit, actor, task_id)
+    }
+
+    fn bind_task_evidence<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        actor: &'a StaffTaskActor,
+        task: &'a TaskRow,
+        key: &'a str,
+        attachment_set_ids: &'a [String],
+        now: i64,
+    ) -> StaffTaskFuture<'a, (), Self::Error> {
+        self.delegates
+            .bind_task_evidence(unit, actor, task, key, attachment_set_ids, now)
     }
 
     fn person_name<'a>(

@@ -107,15 +107,14 @@ describe('Identity access read-tail r39 wiring', () => {
   test('locks, authority evaluation, native routes and r1-r38 helpers stay untouched', () => {
     const pins: [string, string][] = [
       ['adapters/people-lifecycle-facts.ts', '4a1a6aa36138a8aa015c5aba8f6419d58b1d47a3e311b29e3ba567bdf4b0a99e'],
-      ['adapters/read-tail-family-r36.ts', '42550f89620df619114f879b144692c6ca92aad879bdaeb3ea4dd71aca29fa02'],
+      ['adapters/read-tail-family-r36.ts', '29af87f1031fa4c547ccfb26f0d2deaeecf4ed71ad3b12e2e551de829312944e'],
       ['adapters/payroll-cancellation-grant.ts', 'c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb'],
       ['adapters/native-session.ts', '92516e902556b8479ad9dc70bbfcc13a5519631f4e17d02146b364cfed398f02'],
       ['adapters/product-sso-store.ts', '730f044ac221e697ac532776efe511067c77216ab969956ce9457c1d05d83182'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));
-    // Lane 142 retired the r38/r39 TS helpers and the dead iam-probe consts;
-    // r29/r34/r35 keep only their live members (see their parity tests).
+
     for (const [rel, name] of [
       ['adapters/read-tail-family-r38.ts', 'companyAuthorityProbeSql'],
       ['adapters/read-tail-family-r39.ts', 'verifiedLifecycleAccountSql'],
@@ -123,7 +122,25 @@ describe('Identity access read-tail r39 wiring', () => {
       ['adapters/read-tail-family-r34.ts', 'workflowRoleNodeProbeSql'],
       ['adapters/read-tail-family-r35.ts', 'scopeBranchExistsSql'],
     ] as const) expect((readAbsent(rel).match(new RegExp(`export const ${name} =`, 'g')) ?? []).length, rel).toBe(0);
-    expect(readAbsent('adapters/iam-probe-sql.ts')).toContain("'pc_guard_revoked_session_probe_head'");
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    const record = readAbsent('adapters/record-source-authority.ts');
+    expect(record).not.toContain('revokedSessionProbeSql');
+    expect(record).not.toContain("from './iam-probe-sql'");
+    expect(record).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    const qmarkProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?';
+    const pgProbe = 'SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3';
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(plan).toContain(`pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "${qmarkProbe}";`);
+    expect(plan).toContain(`pub const SQL_REVOKED_SESSION_QUERY: &str =\n    "${pgProbe}";`);
+    expect(sha256(qmarkProbe)).toBe('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(sha256(pgProbe)).toBe('1140c036e1318a239ebf7db703456eb28045256c4d640a6fb25dda931cbff1bc');
+    expect(pgProbe.replace('$1', '?').replace('$2', '?').replace('$3', '?')).toBe(qmarkProbe);
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE_HEAD: &str = "pc_guard_revoked_session_probe_head";');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=";');
+    expect(qmarkProbe.startsWith('SELECT 1 FROM iam_revoked_sessions WHERE session_id=')).toBe(true);
+    expect(qmarkProbe).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('SELECT 1 FROM iam_revoked_sessions WHERE session_id=');
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/control_read_plan.rs')).toContain('pub const SQL_ATTACHMENT_READ_LOCKS: &str = "LOCK TABLE iam_reviews,iam_migrations,iam_connections,iam_connection_previews,iam_mappings,iam_audit IN SHARE ROW EXCLUSIVE MODE";');

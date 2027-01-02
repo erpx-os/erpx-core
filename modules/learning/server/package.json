@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./adapters/benefit-continuation": "./src/adapters/benefit-continuation.ts",
     "./adapters/executive-evidence-sources": "./src/adapters/executive-evidence-sources.ts",
     "./adapters/learning": "./src/adapters/learning.ts",
     "./adapters/executive-metric-projections": "./src/adapters/executive-metric-projections.ts",
@@ -18,7 +17,6 @@
     "./adapters/evaluation-source-policy": "./src/adapters/evaluation-source-policy.ts",
     "./adapters/package-obligations": "./src/adapters/package-obligations.ts",
     "./adapters/attachments-sensitive-facts": "./src/adapters/attachments-sensitive-facts.ts",
-    "./public/benefit-continuation": "./src/public/benefit-continuation.ts",
     "./public/executive-evidence-sources": "./src/public/executive-evidence-sources.ts",
     "./public/learning": "./src/public/learning.ts",
     "./public/native-learning": "./src/public/native-learning.ts",
@@ -33,7 +31,6 @@
     "./public/package-obligations": "./src/public/package-obligations.ts",
     "./public/attachments-sensitive-facts": "./src/public/attachments-sensitive-facts.ts",
     "./application/learning": "./src/application/learning.ts",
-    "./domain/benefit-continuation": "./src/domain/benefit-continuation.ts",
     "./domain/learning": "./src/domain/learning.ts",
     "./domain/purchase-controls": "./src/domain/purchase-controls.ts"
   },

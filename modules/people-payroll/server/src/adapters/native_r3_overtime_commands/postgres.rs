@@ -11,7 +11,6 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
-use sqlx::Row;
 
 /// `pp_overtime_stmt_1`: insert the draft request (20 binds).
 pub const SQL_OVERTIME_INSERT: &str = "INSERT INTO overtime_requests(id,company_id,engagement_id,person_id,branch_id,department_id,created_by,mode,timezone,start_local,end_local,starts_at,ends_at,break_minutes,minutes,reason,late_explanation,roster_shift_id,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)";

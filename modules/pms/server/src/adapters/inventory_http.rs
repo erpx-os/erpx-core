@@ -166,7 +166,7 @@ pub fn decode_inventory_command(value: Value) -> Result<PmsInventoryCommand, Bus
     };
     let (decoded, allowed): (PmsInventoryInput, &[&str]) = match operation {
         PmsInventoryOperation::RateSave => (
-            PmsInventoryInput::RateSave(PmsRateSaveInput {
+            PmsInventoryInput::RateSave(Box::new(PmsRateSaveInput {
                 id: opt_str(input, "id")?,
                 name: req_str(input, "name")?,
                 type_id: req_str(input, "typeId")?,
@@ -192,7 +192,7 @@ pub fn decode_inventory_command(value: Value) -> Result<PmsInventoryCommand, Bus
                 party_id: str_or(input, "partyId", "")?,
                 package: str_or(input, "package", "")?,
                 active: opt_bool_or(input, "active", true)?,
-            }),
+            })),
             &[
                 "id",
                 "name",
@@ -296,6 +296,7 @@ mod tests {
         .unwrap();
         match rate.input {
             PmsInventoryInput::RateSave(input) => {
+                let input = *input;
                 assert_eq!(input.name, "Rack");
                 assert_eq!(input.extra_adult, 0);
                 assert_eq!(input.included_guests, 2);

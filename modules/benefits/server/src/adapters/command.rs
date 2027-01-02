@@ -26,6 +26,27 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
+fn require_receipt_scope(
+    actor_id: &str,
+    authority_json: Option<&str>,
+    user_id: &str,
+    company_id: &str,
+) -> Result<(), Error> {
+    let authority_company = authority_json
+        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(Value::as_str)
+                .map(|company| company.to_owned())
+        });
+    if actor_id == user_id && authority_company.as_deref() == Some(company_id) {
+        Ok(())
+    } else {
+        Err(idempotency_conflict().into())
+    }
+}
+
 fn readback_invalid() -> BusinessError {
     unavailable(
         "BENEFITS_READBACK_INVALID",
@@ -351,7 +372,7 @@ impl BenefitsCommandRepository for PgBenefitsCommand<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT actor_id,authority_json,request_hash,result_json FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -359,6 +380,14 @@ impl BenefitsCommandRepository for PgBenefitsCommand<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let actor_id = row.try_get::<String, _>("actor_id")?;
+            let authority_json = row.try_get::<Option<String>, _>("authority_json")?;
+            require_receipt_scope(
+                &actor_id,
+                authority_json.as_deref(),
+                &self.user_id,
+                self.company.as_str(),
+            )?;
             let request_hash = row.try_get::<String, _>("request_hash")?;
             let result = match row.try_get::<Option<String>, _>("result_json")? {
                 None => None,
@@ -816,5 +845,49 @@ impl BenefitsCommandRepository for PgBenefitsCommand<'_> {
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_receipt_scope;
+
+    fn authority(company_id: &str) -> String {
+        serde_json::json!({ "companyId": company_id }).to_string()
+    }
+
+    #[test]
+    fn receipt_scope_accepts_same_actor_and_company() {
+        let persisted = authority("company");
+        assert!(
+            require_receipt_scope("owner", Some(&persisted), "owner", "company").is_ok()
+        );
+    }
+
+    #[test]
+    fn receipt_scope_rejects_other_actor() {
+        let persisted = authority("company");
+        assert!(
+            require_receipt_scope("other", Some(&persisted), "owner", "company").is_err()
+        );
+    }
+
+    #[test]
+    fn receipt_scope_rejects_other_company() {
+        let persisted = authority("foreign-company");
+        assert!(
+            require_receipt_scope("owner", Some(&persisted), "owner", "company").is_err()
+        );
+    }
+
+    #[test]
+    fn receipt_scope_rejects_missing_or_invalid_authority() {
+        assert!(require_receipt_scope("owner", None, "owner", "company").is_err());
+        assert!(
+            require_receipt_scope("owner", Some("not-json"), "owner", "company").is_err()
+        );
+        assert!(
+            require_receipt_scope("owner", Some("{}"), "owner", "company").is_err()
+        );
     }
 }

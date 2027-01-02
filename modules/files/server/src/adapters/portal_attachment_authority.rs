@@ -55,22 +55,27 @@
 //! answer is always not-ready.
 use crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness;
 use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
 };
-use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
+use crate::public::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
+};
+use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
 use crate::application::portal_attachment_commands::{
     PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE, PortalAttachmentAuthority,
     PortalAttachmentTargetFacts, PortalAttachmentWorkActor, PortalWithdrawFacts, valid_work_actor,
 };
-use crate::application::portal_collaboration_policy::{PortalBindingFactsPort, PortalBindingQuery};
+use crate::application::portal_collaboration_policy::{PortalBindingQuery};
+use crate::public::portal_collaboration_policy::{PortalBindingFactsPort};
 use crate::domain::attachment_read::AttachmentTargetScope;
 use crate::domain::current_attachment_actor::{AttachmentActorView, CurrentAssignmentFacts};
 use crate::domain::portal_collaboration_policy::PortalBindingFacts;
 use crate::domain::quality_hold_policy::Operation;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
-use sqlx::{PgConnection, Row};
+use sqlx::{Connection, PgConnection, Row};
 use std::sync::Arc;
 
 fn owner_unavailable() -> BusinessError {
@@ -345,6 +350,269 @@ impl PgCurrentAssignmentFacts {
     }
 }
 
+fn tx_ready(c: &PgConnection) -> Result<(), BusinessError> {
+    if !sqlx::Connection::is_in_transaction(c) {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "FILES_TRANSACTION_REQUIRED",
+            "The portal attachment read requires the caller's transaction.",
+        ));
+    }
+    Ok(())
+}
+
+pub trait DelegatedPortalBindingPort: Send + Sync {
+    fn portal_binding<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a PortalBindingQuery,
+    ) -> PgWorkFuture<'a, Option<PortalBindingFacts>, BusinessError>;
+}
+
+pub trait DelegatedCurrentAssignmentPort: Send + Sync {
+    fn current_assignment<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentActorView,
+        now: i64,
+    ) -> PgWorkFuture<'a, Option<CurrentAssignmentFacts>, BusinessError>;
+}
+
+#[derive(Clone, Debug)]
+pub struct DelegatedPortalBindingFacts<P: DelegatedPortalBindingPort> {
+    port: P,
+}
+
+impl<P: DelegatedPortalBindingPort> DelegatedPortalBindingFacts<P> {
+    pub fn new(port: P) -> Self {
+        Self { port }
+    }
+}
+
+impl<P: DelegatedPortalBindingPort> PortalBindingFactsPort for DelegatedPortalBindingFacts<P> {
+    fn read_portal_binding<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a PortalBindingQuery,
+    ) -> PgWorkFuture<'a, Option<PortalBindingFacts>, BusinessError> {
+        Box::pin(async move {
+            PgPortalBindingFacts::ready(c)?;
+            self.port.portal_binding(c, query).await
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DelegatedCurrentAssignmentFacts<P: DelegatedCurrentAssignmentPort> {
+    port: P,
+}
+
+impl<P: DelegatedCurrentAssignmentPort> DelegatedCurrentAssignmentFacts<P> {
+    pub fn new(port: P) -> Self {
+        Self { port }
+    }
+}
+
+impl<P: DelegatedCurrentAssignmentPort> CurrentAssignmentFactsPort
+    for DelegatedCurrentAssignmentFacts<P>
+{
+    fn read_current_assignment<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentActorView,
+        now: i64,
+    ) -> PgWorkFuture<'a, Option<CurrentAssignmentFacts>, BusinessError> {
+        Box::pin(async move {
+            tx_ready(c)?;
+            self.port.current_assignment(c, actor, now).await
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct PooledPortalBindingFacts {
+    inner: PgPortalBindingFacts,
+    pool: Option<DatabasePool>,
+}
+
+impl PooledPortalBindingFacts {
+    pub fn shared(mode: PortalPurchaseMode) -> Self {
+        Self {
+            inner: PgPortalBindingFacts::new(mode),
+            pool: None,
+        }
+    }
+
+    pub fn independent(mode: PortalPurchaseMode, pool: DatabasePool) -> Self {
+        Self {
+            inner: PgPortalBindingFacts::new(mode),
+            pool: Some(pool),
+        }
+    }
+
+    pub fn select(
+        holding: &DatabasePool,
+        owner: DatabasePool,
+        mode: PortalPurchaseMode,
+    ) -> Self {
+        let holding_options = holding.raw().connect_options();
+        let owner_options = owner.raw().connect_options();
+        if Arc::ptr_eq(&holding_options, &owner_options) {
+            Self::shared(mode)
+        } else {
+            Self::independent(mode, owner)
+        }
+    }
+
+    async fn pooled_connection(
+        &self,
+    ) -> Result<
+        Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+        PgTransactionError<BusinessError>,
+    > {
+        match &self.pool {
+            Some(pool) => pool
+                .raw()
+                .acquire()
+                .await
+                .map(Some)
+                .map_err(|_| PgTransactionError::Business(owner_unavailable())),
+            None => Ok(None),
+        }
+    }
+
+    async fn pooled_transaction<'c>(
+        connection: &'c mut sqlx::pool::PoolConnection<sqlx::Postgres>,
+    ) -> Result<sqlx::Transaction<'c, sqlx::Postgres>, PgTransactionError<BusinessError>> {
+        (**connection)
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| PgTransactionError::Business(owner_unavailable()))
+    }
+}
+
+impl DelegatedPortalBindingPort for PooledPortalBindingFacts {
+    fn portal_binding<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a PortalBindingQuery,
+    ) -> PgWorkFuture<'a, Option<PortalBindingFacts>, BusinessError> {
+        Box::pin(async move {
+            match self.pooled_connection().await? {
+                Some(mut pooled) => {
+                    let mut tx = Self::pooled_transaction(&mut pooled).await?;
+                    let result = self.inner.read_portal_binding(&mut tx, query).await;
+                    match result {
+                        Ok(value) => {
+                            tx.commit()
+                                .await
+                                .map_err(|_| PgTransactionError::Business(owner_unavailable()))?;
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            Err(error)
+                        }
+                    }
+                }
+                None => self.inner.read_portal_binding(c, query).await,
+            }
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct PooledCurrentAssignmentFacts {
+    inner: PgCurrentAssignmentFacts,
+    pool: Option<DatabasePool>,
+}
+
+impl PooledCurrentAssignmentFacts {
+    pub fn shared() -> Self {
+        Self {
+            inner: PgCurrentAssignmentFacts,
+            pool: None,
+        }
+    }
+
+    pub fn independent(pool: DatabasePool) -> Self {
+        Self {
+            inner: PgCurrentAssignmentFacts,
+            pool: Some(pool),
+        }
+    }
+
+    pub fn select(holding: &DatabasePool, identity: DatabasePool) -> Self {
+        let holding_options = holding.raw().connect_options();
+        let identity_options = identity.raw().connect_options();
+        if Arc::ptr_eq(&holding_options, &identity_options) {
+            Self::shared()
+        } else {
+            Self::independent(identity)
+        }
+    }
+
+    async fn pooled_connection(
+        &self,
+    ) -> Result<
+        Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+        PgTransactionError<BusinessError>,
+    > {
+        match &self.pool {
+            Some(pool) => pool
+                .raw()
+                .acquire()
+                .await
+                .map(Some)
+                .map_err(|_| PgTransactionError::Business(backend_unavailable())),
+            None => Ok(None),
+        }
+    }
+
+    async fn pooled_transaction<'c>(
+        connection: &'c mut sqlx::pool::PoolConnection<sqlx::Postgres>,
+    ) -> Result<sqlx::Transaction<'c, sqlx::Postgres>, PgTransactionError<BusinessError>> {
+        (**connection)
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .map_err(|_| PgTransactionError::Business(backend_unavailable()))
+    }
+}
+
+impl DelegatedCurrentAssignmentPort for PooledCurrentAssignmentFacts {
+    fn current_assignment<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentActorView,
+        now: i64,
+    ) -> PgWorkFuture<'a, Option<CurrentAssignmentFacts>, BusinessError> {
+        Box::pin(async move {
+            match self.pooled_connection().await? {
+                Some(mut pooled) => {
+                    let mut tx = Self::pooled_transaction(&mut pooled).await?;
+                    let result = self
+                        .inner
+                        .read_current_assignment(&mut tx, actor, now)
+                        .await;
+                    match result {
+                        Ok(value) => {
+                            tx.commit()
+                                .await
+                                .map_err(|_| PgTransactionError::Business(backend_unavailable()))?;
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            let _ = tx.rollback().await;
+                            Err(error)
+                        }
+                    }
+                }
+                None => self.inner.read_current_assignment(c, actor, now).await,
+            }
+        })
+    }
+}
+
 /// Honest fail-closed stand-in for every dispatcher fact port this
 /// authority does not bind. Reached only if a caller targets a non-portal
 /// record through the portal authority; it refuses rather than returning
@@ -354,7 +622,7 @@ pub struct UnavailableFacts;
 
 // Fail-closed impls for every non-portal family port: each refuses
 // with `facts_unavailable()` and never returns fabricated facts.
-impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for UnavailableFacts {
+impl crate::public::portal_collaboration_policy::ReadableSocialPostPort for UnavailableFacts {
     fn readable_post<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -367,7 +635,7 @@ impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for
     }
 }
 
-impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort
+impl crate::public::portal_collaboration_policy::SupportIncidentFactsPort
     for UnavailableFacts
 {
     fn support_incident<'a>(
@@ -384,7 +652,7 @@ impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort
     }
 }
 
-impl crate::application::sensitive_policy::PeoplePayrollSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::PeoplePayrollSensitiveFactsPort for UnavailableFacts {
     fn read_employee_person<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -443,7 +711,7 @@ impl crate::application::sensitive_policy::PeoplePayrollSensitiveFactsPort for U
     }
 }
 
-impl crate::application::sensitive_policy::TalentSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::TalentSensitiveFactsPort for UnavailableFacts {
     fn read_talent_candidate<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -465,7 +733,7 @@ impl crate::application::sensitive_policy::TalentSensitiveFactsPort for Unavaila
     }
 }
 
-impl crate::application::sensitive_policy::LearningSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::LearningSensitiveFactsPort for UnavailableFacts {
     fn read_learning_course<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -487,7 +755,7 @@ impl crate::application::sensitive_policy::LearningSensitiveFactsPort for Unavai
     }
 }
 
-impl crate::application::sensitive_policy::BenefitsSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::BenefitsSensitiveFactsPort for UnavailableFacts {
     fn read_benefit_dependent<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -512,7 +780,7 @@ impl crate::application::sensitive_policy::BenefitsSensitiveFactsPort for Unavai
     }
 }
 
-impl crate::application::sensitive_policy::EvaluationSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::EvaluationSensitiveFactsPort for UnavailableFacts {
     fn evaluation_authority<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -542,7 +810,7 @@ impl crate::application::sensitive_policy::EvaluationSensitiveFactsPort for Unav
     }
 }
 
-impl crate::application::finance_operations_policy::FinanceOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::FinanceOwnerFactsPort for UnavailableFacts {
     fn read_finance_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -556,7 +824,7 @@ impl crate::application::finance_operations_policy::FinanceOwnerFactsPort for Un
     }
 }
 
-impl crate::application::finance_operations_policy::PosOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::PosOwnerFactsPort for UnavailableFacts {
     fn read_pos_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -570,7 +838,7 @@ impl crate::application::finance_operations_policy::PosOwnerFactsPort for Unavai
     }
 }
 
-impl crate::application::finance_operations_policy::PmsOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::PmsOwnerFactsPort for UnavailableFacts {
     fn read_pms_kind_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -595,7 +863,7 @@ impl crate::application::finance_operations_policy::PmsOwnerFactsPort for Unavai
     }
 }
 
-impl crate::application::finance_operations_policy::OvertimeFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::OvertimeFactsPort for UnavailableFacts {
     fn overtime<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -607,7 +875,7 @@ impl crate::application::finance_operations_policy::OvertimeFactsPort for Unavai
     }
 }
 
-impl crate::application::finance_operations_policy::TimeEntryOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::TimeEntryOwnerFactsPort for UnavailableFacts {
     fn read_time_entry_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -621,7 +889,7 @@ impl crate::application::finance_operations_policy::TimeEntryOwnerFactsPort for 
     }
 }
 
-impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort
+impl crate::public::finance_operations_policy::OrganizationOwnerFactsPort
     for UnavailableFacts
 {
     fn read_organization_node<'a>(
@@ -648,7 +916,7 @@ impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort
     }
 }
 
-impl crate::application::finance_operations_policy::IamEvidenceOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::IamEvidenceOwnerFactsPort for UnavailableFacts {
     fn read_iam_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -662,7 +930,7 @@ impl crate::application::finance_operations_policy::IamEvidenceOwnerFactsPort fo
     }
 }
 
-impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort
+impl crate::public::finance_operations_policy::CompanyReleaseOwnerFactsPort
     for UnavailableFacts
 {
     fn read_company_release_owner<'a>(
@@ -678,7 +946,7 @@ impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort
     }
 }
 
-impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPort
+impl crate::public::finance_operations_policy::PeopleProvisionOwnerFactsPort
     for UnavailableFacts
 {
     fn read_people_provision_owner<'a>(
@@ -694,7 +962,7 @@ impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPor
     }
 }
 
-impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFactsPort
+impl crate::public::finance_operations_policy::CompanyProvisioningOwnerFactsPort
     for UnavailableFacts
 {
     fn read_company_provisioning_owner<'a>(
@@ -710,7 +978,7 @@ impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFact
     }
 }
 
-impl crate::application::remaining_operational_policy::InventoryTransferFactsPort
+impl crate::public::remaining_operational_policy::InventoryTransferFactsPort
     for UnavailableFacts
 {
     fn read_inventory_transfer<'a>(
@@ -727,7 +995,7 @@ impl crate::application::remaining_operational_policy::InventoryTransferFactsPor
     }
 }
 
-impl crate::application::remaining_operational_policy::ModuleScopedFactsPort for UnavailableFacts {
+impl crate::public::remaining_operational_policy::ModuleScopedFactsPort for UnavailableFacts {
     fn read_module_scoped<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -743,7 +1011,7 @@ impl crate::application::remaining_operational_policy::ModuleScopedFactsPort for
     }
 }
 
-impl crate::application::remaining_operational_policy::CommerceOrderFactsPort for UnavailableFacts {
+impl crate::public::remaining_operational_policy::CommerceOrderFactsPort for UnavailableFacts {
     fn read_purchase_order<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -770,7 +1038,7 @@ impl crate::application::remaining_operational_policy::CommerceOrderFactsPort fo
     }
 }
 
-impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPort
+impl crate::public::remaining_operational_policy::SupplierBillMatchFactsPort
     for UnavailableFacts
 {
     fn read_supplier_bill_match<'a>(
@@ -787,7 +1055,7 @@ impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPor
     }
 }
 
-impl crate::application::remaining_operational_policy::InventoryQualitySpecFactsPort
+impl crate::public::remaining_operational_policy::InventoryQualitySpecFactsPort
     for UnavailableFacts
 {
     fn read_inventory_quality_spec<'a>(
@@ -804,7 +1072,7 @@ impl crate::application::remaining_operational_policy::InventoryQualitySpecFacts
     }
 }
 
-impl crate::application::remaining_operational_policy::EcommerceListingFactsPort
+impl crate::public::remaining_operational_policy::EcommerceListingFactsPort
     for UnavailableFacts
 {
     fn read_ecommerce_listing<'a>(
@@ -821,7 +1089,7 @@ impl crate::application::remaining_operational_policy::EcommerceListingFactsPort
     }
 }
 
-impl crate::application::remaining_operational_policy::MarketingAssetFactsPort
+impl crate::public::remaining_operational_policy::MarketingAssetFactsPort
     for UnavailableFacts
 {
     fn read_marketing_asset<'a>(
@@ -838,7 +1106,7 @@ impl crate::application::remaining_operational_policy::MarketingAssetFactsPort
     }
 }
 
-impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPort
+impl crate::public::remaining_operational_policy::ManufacturingSpecFactsPort
     for UnavailableFacts
 {
     fn read_manufacturing_spec<'a>(
@@ -855,7 +1123,7 @@ impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPor
     }
 }
 
-impl crate::application::messaging_room_policy::MessagingRoomFactsPort for UnavailableFacts {
+impl crate::public::messaging_room_policy::MessagingRoomFactsPort for UnavailableFacts {
     fn read_messaging_room<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -866,7 +1134,7 @@ impl crate::application::messaging_room_policy::MessagingRoomFactsPort for Unava
     }
 }
 
-impl crate::application::legal_item_policy::LegalItemFactsPort for UnavailableFacts {
+impl crate::public::legal_item_policy::LegalItemFactsPort for UnavailableFacts {
     fn read_legal_item<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -876,7 +1144,7 @@ impl crate::application::legal_item_policy::LegalItemFactsPort for UnavailableFa
     }
 }
 
-impl crate::application::leave_request_policy::LeaveRequestFactsPort for UnavailableFacts {
+impl crate::public::leave_request_policy::LeaveRequestFactsPort for UnavailableFacts {
     fn read_leave_access<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -887,7 +1155,7 @@ impl crate::application::leave_request_policy::LeaveRequestFactsPort for Unavail
     }
 }
 
-impl crate::application::pos_product_image_policy::PosProductImageFactsPort for UnavailableFacts {
+impl crate::public::pos_product_image_policy::PosProductImageFactsPort for UnavailableFacts {
     fn read_pos_product<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -901,7 +1169,7 @@ impl crate::application::pos_product_image_policy::PosProductImageFactsPort for 
     }
 }
 
-impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
+impl crate::public::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
     for UnavailableFacts
 {
     fn read_sales_delivery<'a>(
@@ -918,7 +1186,7 @@ impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFa
     }
 }
 
-impl crate::application::purchase_receipt_policy::PurchaseReceiptFactsPort for UnavailableFacts {
+impl crate::public::purchase_receipt_policy::PurchaseReceiptFactsPort for UnavailableFacts {
     fn read_purchase_receipt<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -933,7 +1201,7 @@ impl crate::application::purchase_receipt_policy::PurchaseReceiptFactsPort for U
     }
 }
 
-impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPort
+impl crate::public::commerce_fulfillment_policy::CommerceFulfillmentFactsPort
     for UnavailableFacts
 {
     fn read_fulfillment<'a>(
@@ -950,7 +1218,7 @@ impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPo
     }
 }
 
-impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort
+impl crate::public::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort
     for UnavailableFacts
 {
     fn read_purchase_order<'a>(
@@ -967,7 +1235,7 @@ impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFact
     }
 }
 
-impl crate::application::quality_hold_policy::QualityHoldFactsPort for UnavailableFacts {
+impl crate::public::quality_hold_policy::QualityHoldFactsPort for UnavailableFacts {
     fn read_quality_hold<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -979,7 +1247,7 @@ impl crate::application::quality_hold_policy::QualityHoldFactsPort for Unavailab
     }
 }
 
-impl crate::application::inventory_transit_policy::InventoryTransitFactsPort for UnavailableFacts {
+impl crate::public::inventory_transit_policy::InventoryTransitFactsPort for UnavailableFacts {
     fn read_inventory_transit<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -994,7 +1262,7 @@ impl crate::application::inventory_transit_policy::InventoryTransitFactsPort for
     }
 }
 
-impl crate::application::product_policy::ProductFactsPort for UnavailableFacts {
+impl crate::public::product_policy::ProductFactsPort for UnavailableFacts {
     fn read_product<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1005,7 +1273,7 @@ impl crate::application::product_policy::ProductFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::project_policy::ProjectFactsPort for UnavailableFacts {
+impl crate::public::project_policy::ProjectFactsPort for UnavailableFacts {
     fn read_project<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1017,7 +1285,7 @@ impl crate::application::project_policy::ProjectFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::crm_policy::CrmAccountFactsPort for UnavailableFacts {
+impl crate::public::crm_policy::CrmAccountFactsPort for UnavailableFacts {
     fn read_crm_account<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1031,7 +1299,7 @@ impl crate::application::crm_policy::CrmAccountFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::crm_policy::CrmOpportunityFactsPort for UnavailableFacts {
+impl crate::public::crm_policy::CrmOpportunityFactsPort for UnavailableFacts {
     fn read_crm_opportunity<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1045,7 +1313,7 @@ impl crate::application::crm_policy::CrmOpportunityFactsPort for UnavailableFact
     }
 }
 
-impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort
+impl crate::public::marketing_campaign_policy::MarketingCampaignFactsPort
     for UnavailableFacts
 {
     fn read_marketing_campaign<'a>(
@@ -1062,7 +1330,7 @@ impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort
     }
 }
 
-impl crate::application::employee_request_policy::EmployeeRequestFactsPort for UnavailableFacts {
+impl crate::public::employee_request_policy::EmployeeRequestFactsPort for UnavailableFacts {
     fn read_employee_request<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1080,7 +1348,7 @@ impl crate::application::employee_request_policy::EmployeeRequestFactsPort for U
     }
 }
 
-impl crate::application::expense_claim_policy::ExpenseClaimFactsPort for UnavailableFacts {
+impl crate::public::expense_claim_policy::ExpenseClaimFactsPort for UnavailableFacts {
     fn read_expense_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1092,7 +1360,7 @@ impl crate::application::expense_claim_policy::ExpenseClaimFactsPort for Unavail
     }
 }
 
-impl crate::application::expense_payment_policy::ExpensePaymentFactsPort for UnavailableFacts {
+impl crate::public::expense_payment_policy::ExpensePaymentFactsPort for UnavailableFacts {
     fn read_expense_payment_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1106,7 +1374,7 @@ impl crate::application::expense_payment_policy::ExpensePaymentFactsPort for Una
     }
 }
 
-impl crate::application::invoice_payment_policy::InvoicePaymentFactsPort for UnavailableFacts {
+impl crate::public::invoice_payment_policy::InvoicePaymentFactsPort for UnavailableFacts {
     fn read_invoice_payment_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1122,7 +1390,7 @@ impl crate::application::invoice_payment_policy::InvoicePaymentFactsPort for Una
     }
 }
 
-impl crate::application::staff_task_policy::StaffTaskOwnerPort for UnavailableFacts {
+impl crate::public::staff_task_policy::StaffTaskOwnerPort for UnavailableFacts {
     fn staff_task_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1134,7 +1402,7 @@ impl crate::application::staff_task_policy::StaffTaskOwnerPort for UnavailableFa
     }
 }
 
-impl crate::application::social_draft_policy::SocialDraftFactsPort for UnavailableFacts {
+impl crate::public::social_draft_policy::SocialDraftFactsPort for UnavailableFacts {
     fn read_social_upload_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1144,7 +1412,7 @@ impl crate::application::social_draft_policy::SocialDraftFactsPort for Unavailab
     }
 }
 
-impl crate::application::brand_policy::BrandFactsPort for UnavailableFacts {
+impl crate::public::brand_policy::BrandFactsPort for UnavailableFacts {
     fn read_active_branch<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1162,7 +1430,7 @@ impl crate::application::brand_policy::BrandFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::asset_descriptor_policy::AssetDescriptorFactsPort for UnavailableFacts {
+impl crate::public::asset_descriptor_policy::AssetDescriptorFactsPort for UnavailableFacts {
     fn read_asset_descriptor<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1177,7 +1445,7 @@ impl crate::application::asset_descriptor_policy::AssetDescriptorFactsPort for U
     }
 }
 
-impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort
+impl crate::public::records_descriptor_policy::RecordsDescriptorFactsPort
     for UnavailableFacts
 {
     fn read_records_descriptor<'a>(
@@ -1195,7 +1463,7 @@ impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort
     }
 }
 
-impl crate::application::generic_descriptor_policy::GenericDescriptorFactsPort
+impl crate::public::generic_descriptor_policy::GenericDescriptorFactsPort
     for UnavailableFacts
 {
     fn read_generic_descriptor<'a>(
@@ -1235,7 +1503,7 @@ pub struct PortalDispatcherPorts {
     // `SUPPORT_TICKET_FILES_CONTEXT_UNRESOLVED`), not the generic
     // portal stub — the staff dispatcher delegates here through
     // its inner aggregate until composition mounts the real bind.
-    support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+    support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
     unavailable: UnavailableFacts,
 }
 
@@ -1244,7 +1512,7 @@ impl PortalDispatcherPorts {
         Self {
             current: PgCurrentAssignmentFacts,
             portal_binding: PgPortalBindingFacts::new(mode),
-            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+            support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -1257,7 +1525,7 @@ impl PortalDispatcherPorts {
         Self {
             current,
             portal_binding,
-            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+            support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -1312,7 +1580,97 @@ impl AttachmentDispatcherPorts for PortalDispatcherPorts {
     unavailable_port!(CrmAccount, crm_account);
     unavailable_port!(CrmOpportunity, crm_opportunity);
     unavailable_port!(Marketing, marketing);
-    type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+    type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
+    fn support(&self) -> &Self::Support {
+        &self.support
+    }
+    unavailable_port!(Employee, employee);
+    unavailable_port!(ExpenseClaim, expense_claim);
+    unavailable_port!(ExpensePayment, expense_payment);
+    unavailable_port!(InvoicePayment, invoice_payment);
+    unavailable_port!(StaffTask, staff_task);
+    unavailable_port!(Social, social);
+    unavailable_port!(Brand, brand);
+    unavailable_port!(Asset, asset);
+    unavailable_port!(Records, records);
+    unavailable_port!(Generic, generic);
+}
+
+pub struct DelegatedDispatcherPorts<
+    B: DelegatedPortalBindingPort,
+    C: DelegatedCurrentAssignmentPort,
+> {
+    current: DelegatedCurrentAssignmentFacts<C>,
+    portal_binding: DelegatedPortalBindingFacts<B>,
+    support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
+    unavailable: UnavailableFacts,
+}
+
+impl<B: DelegatedPortalBindingPort, C: DelegatedCurrentAssignmentPort>
+    DelegatedDispatcherPorts<B, C>
+{
+    pub fn new(binding: B, current: C) -> Self {
+        Self {
+            current: DelegatedCurrentAssignmentFacts::new(current),
+            portal_binding: DelegatedPortalBindingFacts::new(binding),
+            support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
+            unavailable: UnavailableFacts,
+        }
+    }
+}
+
+impl<B: DelegatedPortalBindingPort, C: DelegatedCurrentAssignmentPort> AttachmentDispatcherPorts
+    for DelegatedDispatcherPorts<B, C>
+{
+    type CurrentAssignment = DelegatedCurrentAssignmentFacts<C>;
+    type PortalBinding = DelegatedPortalBindingFacts<B>;
+    fn current_assignment(&self) -> &Self::CurrentAssignment {
+        &self.current
+    }
+    fn portal_binding(&self) -> &Self::PortalBinding {
+        &self.portal_binding
+    }
+    unavailable_port!(PortalSocial, portal_social);
+    unavailable_port!(PortalIncident, portal_incident);
+    unavailable_port!(SensitivePeoplePayroll, sensitive_people_payroll);
+    unavailable_port!(SensitiveTalent, sensitive_talent);
+    unavailable_port!(SensitiveLearning, sensitive_learning);
+    unavailable_port!(SensitiveBenefits, sensitive_benefits);
+    unavailable_port!(SensitiveEvaluation, sensitive_evaluation);
+    unavailable_port!(Finance, finance);
+    unavailable_port!(FinancePos, finance_pos);
+    unavailable_port!(FinancePms, finance_pms);
+    unavailable_port!(FinanceOvertime, finance_overtime);
+    unavailable_port!(FinanceTimeEntry, finance_time_entry);
+    unavailable_port!(FinanceOrganization, finance_organization);
+    unavailable_port!(FinanceIam, finance_iam);
+    unavailable_port!(FinanceRelease, finance_release);
+    unavailable_port!(FinanceProvision, finance_provision);
+    unavailable_port!(FinanceProvisioning, finance_provisioning);
+    unavailable_port!(RemainingTransfer, remaining_transfer);
+    unavailable_port!(RemainingModuleScoped, remaining_module_scoped);
+    unavailable_port!(RemainingCommerce, remaining_commerce);
+    unavailable_port!(RemainingBillMatch, remaining_bill_match);
+    unavailable_port!(RemainingQualitySpec, remaining_quality_spec);
+    unavailable_port!(RemainingEcommerce, remaining_ecommerce);
+    unavailable_port!(RemainingMarketing, remaining_marketing);
+    unavailable_port!(RemainingManufacturing, remaining_manufacturing);
+    unavailable_port!(Messaging, messaging);
+    unavailable_port!(Legal, legal);
+    unavailable_port!(Leave, leave);
+    unavailable_port!(PosProduct, pos_product);
+    unavailable_port!(Delivery, delivery);
+    unavailable_port!(PurchaseReceipt, purchase_receipt);
+    unavailable_port!(Fulfillment, fulfillment);
+    unavailable_port!(PurchaseOrderReceipt, purchase_order_receipt);
+    unavailable_port!(Quality, quality);
+    unavailable_port!(Transit, transit);
+    unavailable_port!(Product, product);
+    unavailable_port!(Project, project);
+    unavailable_port!(CrmAccount, crm_account);
+    unavailable_port!(CrmOpportunity, crm_opportunity);
+    unavailable_port!(Marketing, marketing);
+    type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
     fn support(&self) -> &Self::Support {
         &self.support
     }
@@ -1395,6 +1753,15 @@ pub struct PgPortalAuthority<P: AttachmentDispatcherPorts> {
 /// fail-closed stubs for every other family (see module docs).
 pub type PgPortalAttachmentAuthority = PgPortalAuthority<PortalDispatcherPorts>;
 
+pub type DelegatedPortalAttachmentAuthority<
+    B: DelegatedPortalBindingPort,
+    C: DelegatedCurrentAssignmentPort,
+> = PgPortalAuthority<DelegatedDispatcherPorts<B, C>>;
+
+pub type PooledPortalAttachmentAuthority = PgPortalAuthority<
+    DelegatedDispatcherPorts<PooledPortalBindingFacts, PooledCurrentAssignmentFacts>,
+>;
+
 impl<P: AttachmentDispatcherPorts> PgPortalAuthority<P> {
     pub fn with_ports(ports: P, intake_probe: AttachmentIntakeProbe) -> Self {
         Self {
@@ -1446,6 +1813,10 @@ impl<P: AttachmentDispatcherPorts> PgPortalAuthority<P> {
             assignment_scope: String::new(),
             scope_kind: String::new(),
             person_user_ids: Vec::new(),
+            session_id: "session-1".into(),
+            branch_slug: None,
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
         }
     }
 
@@ -1468,6 +1839,30 @@ impl PgPortalAttachmentAuthority {
     /// probe. Chain [`PgPortalAuthority::with_clock`] to pin time.
     pub fn new(mode: PortalPurchaseMode, intake_probe: AttachmentIntakeProbe) -> Self {
         Self::with_ports(PortalDispatcherPorts::new(mode), intake_probe)
+    }
+}
+
+impl<B: DelegatedPortalBindingPort, C: DelegatedCurrentAssignmentPort>
+    PgPortalAuthority<DelegatedDispatcherPorts<B, C>>
+{
+    pub fn delegated(binding: B, current: C, intake_probe: AttachmentIntakeProbe) -> Self {
+        Self::with_ports(DelegatedDispatcherPorts::new(binding, current), intake_probe)
+    }
+}
+
+impl PooledPortalAttachmentAuthority {
+    pub fn pooled(
+        holding: &DatabasePool,
+        owner: DatabasePool,
+        identity: DatabasePool,
+        mode: PortalPurchaseMode,
+        intake_probe: AttachmentIntakeProbe,
+    ) -> Self {
+        Self::delegated(
+            PooledPortalBindingFacts::select(holding, owner, mode),
+            PooledCurrentAssignmentFacts::select(holding, identity),
+            intake_probe,
+        )
     }
 }
 
@@ -1647,6 +2042,7 @@ mod fixture;
 mod tests {
     use super::*;
     use crate::application::portal_collaboration_policy::PortalBindingQuery;
+    use sqlx::Connection as _;
     use std::sync::Mutex;
 
     #[derive(Clone, Default)]
@@ -1690,7 +2086,7 @@ mod tests {
     struct FakePorts {
         current: FakeCurrent,
         binding: FakeBinding,
-        support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+        support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
         unavailable: UnavailableFacts,
     }
 
@@ -1743,7 +2139,7 @@ mod tests {
         unavailable_port!(CrmAccount, crm_account);
         unavailable_port!(CrmOpportunity, crm_opportunity);
         unavailable_port!(Marketing, marketing);
-        type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+        type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
         fn support(&self) -> &Self::Support {
             &self.support
         }
@@ -2022,5 +2418,455 @@ mod tests {
         ] {
             assert!(sql.starts_with("SELECT "), "{sql:.40}");
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeDelegatedBinding {
+        row: Option<PortalBindingFacts>,
+        queries: Arc<Mutex<Vec<PortalBindingQuery>>>,
+        in_tx: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl DelegatedPortalBindingPort for FakeDelegatedBinding {
+        fn portal_binding<'a>(
+            &'a self,
+            c: &'a mut PgConnection,
+            query: &'a PortalBindingQuery,
+        ) -> PgWorkFuture<'a, Option<PortalBindingFacts>, BusinessError> {
+            self.queries.lock().unwrap().push(query.clone());
+            self.in_tx
+                .lock()
+                .unwrap()
+                .push(sqlx::Connection::is_in_transaction(&*c));
+            let row = self.row.clone();
+            Box::pin(async move { Ok(row) })
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeDelegatedCurrent {
+        row: Option<CurrentAssignmentFacts>,
+        calls: Arc<Mutex<Vec<(String, i64)>>>,
+        in_tx: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl DelegatedCurrentAssignmentPort for FakeDelegatedCurrent {
+        fn current_assignment<'a>(
+            &'a self,
+            c: &'a mut PgConnection,
+            actor: &'a AttachmentActorView,
+            now: i64,
+        ) -> PgWorkFuture<'a, Option<CurrentAssignmentFacts>, BusinessError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((actor.user_id.clone(), now));
+            self.in_tx
+                .lock()
+                .unwrap()
+                .push(sqlx::Connection::is_in_transaction(&*c));
+            let row = self.row.clone();
+            Box::pin(async move { Ok(row) })
+        }
+    }
+
+    #[tokio::test]
+    async fn delegated_portal_authority_forwards_query_and_refuses_revoked() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let binding = FakeDelegatedBinding {
+                row: Some(binding_row()),
+                ..FakeDelegatedBinding::default()
+            };
+            let probe = binding.clone();
+            let current = FakeDelegatedCurrent::default();
+            let watch = current.clone();
+            let auth =
+                PgPortalAuthority::delegated(binding, current, unavailable_intake_probe())
+                    .with_clock(Arc::new(|| NOW));
+            let facts = target_facts();
+            let error = auth
+                .authorize_read(&mut connection, &facts)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                business_code(error),
+                "CUSTOMER_PORTAL_BINDING_TRANSACTION_REQUIRED"
+            );
+            assert!(probe.queries.lock().unwrap().is_empty());
+            let mut tx = connection.begin().await.unwrap();
+            let scope = auth.authorize_read(&mut tx, &facts).await.unwrap();
+            assert_eq!(scope.version, 4);
+            assert_eq!(scope.company_id.as_str(), "company-1");
+            {
+                let queries = probe.queries.lock().unwrap();
+                assert_eq!(queries.len(), 1);
+                assert!(queries[0].external);
+                assert_eq!(queries[0].user_id.as_deref(), Some("customer-1"));
+                assert_eq!(
+                    queries[0].email_lowercase.as_deref(),
+                    Some("customer@example.test")
+                );
+                assert_eq!(queries[0].target_id, "binding-1");
+                assert_eq!(queries[0].company_id, "company-1");
+                assert_eq!(queries[0].now, NOW);
+            }
+            assert_eq!(*probe.in_tx.lock().unwrap(), vec![true]);
+            assert!(watch.calls.lock().unwrap().is_empty());
+            auth.authorize_write(&mut tx, &facts).await.unwrap();
+            auth.authorize_withdraw(&mut tx, &withdraw_facts())
+                .await
+                .unwrap();
+            assert!(watch.calls.lock().unwrap().is_empty());
+            {
+                let queries = probe.queries.lock().unwrap();
+                assert_eq!(queries.len(), 3);
+                assert!(queries.iter().all(|query| query.external));
+            }
+
+            let revoked = PgPortalAuthority::delegated(
+                FakeDelegatedBinding::default(),
+                FakeDelegatedCurrent::default(),
+                unavailable_intake_probe(),
+            )
+            .with_clock(Arc::new(|| NOW));
+            let error = revoked.authorize_read(&mut tx, &facts).await.unwrap_err();
+            assert_eq!(business_code(error), "PORTAL_ATTACHMENT_TARGET_NOT_FOUND");
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn delegated_current_assignment_forwards_actor_and_now() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let facts = CurrentAssignmentFacts {
+                permissions: vec!["files.read".into()],
+                assigned_modules: vec!["files".into()],
+                role_permissions: vec![],
+            };
+            let port = FakeDelegatedCurrent {
+                row: Some(facts.clone()),
+                ..FakeDelegatedCurrent::default()
+            };
+            let watch = port.clone();
+            let delegated = DelegatedCurrentAssignmentFacts::new(port);
+            let actor = AttachmentActorView {
+                user_id: "staff-1".into(),
+                company_id: "company-1".into(),
+                assignment_id: "assignment-1".into(),
+                role: "support_agent".into(),
+                branch_id: Some("branch-1".into()),
+                department_id: None,
+                permissions: vec![],
+                modules: vec![],
+            };
+            let error = delegated
+                .read_current_assignment(&mut connection, &actor, NOW)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(error), "FILES_TRANSACTION_REQUIRED");
+            assert!(watch.calls.lock().unwrap().is_empty());
+            let mut tx = connection.begin().await.unwrap();
+            let got = delegated
+                .read_current_assignment(&mut tx, &actor, NOW)
+                .await
+                .unwrap();
+            assert_eq!(got, Some(facts));
+            assert_eq!(
+                *watch.calls.lock().unwrap(),
+                vec![("staff-1".to_owned(), NOW)]
+            );
+            assert_eq!(*watch.in_tx.lock().unwrap(), vec![true]);
+
+            let inactive =
+                DelegatedCurrentAssignmentFacts::new(FakeDelegatedCurrent::default());
+            let got = inactive
+                .read_current_assignment(&mut tx, &actor, NOW)
+                .await
+                .unwrap();
+            assert_eq!(got, None);
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pooled_facts_select_shared_only_for_the_same_pool() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let limits = PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_millis(50),
+        };
+        let holding = connect_pool_lazy(&config, limits).unwrap();
+        assert!(
+            PooledPortalBindingFacts::select(
+                &holding,
+                holding.clone(),
+                PortalPurchaseMode::Disabled,
+            )
+            .pool
+            .is_none()
+        );
+        let other = connect_pool_lazy(&config, limits).unwrap();
+        assert!(
+            PooledPortalBindingFacts::select(&holding, other.clone(), PortalPurchaseMode::Disabled)
+                .pool
+                .is_some()
+        );
+        assert!(PooledCurrentAssignmentFacts::select(&holding, holding.clone())
+            .pool
+            .is_none());
+        assert!(
+            PooledCurrentAssignmentFacts::select(&holding, other)
+                .pool
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn pooled_facts_shared_uses_caller_connection_and_independent_fails_closed() {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        use std::time::Duration;
+
+        assert!(
+            PooledPortalBindingFacts::shared(PortalPurchaseMode::Disabled)
+                .pooled_connection()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            PooledCurrentAssignmentFacts::shared()
+                .pooled_connection()
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let config =
+            DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx").unwrap();
+        let limits = PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_millis(50),
+        };
+        let pool = connect_pool_lazy(&config, limits).unwrap();
+        let binding = PooledPortalBindingFacts::independent(
+            PortalPurchaseMode::Disabled,
+            pool.clone(),
+        );
+        let error = binding.pooled_connection().await.unwrap_err();
+        assert_eq!(business_code(error), "CUSTOMER_PORTAL_BINDING_UNAVAILABLE");
+        let current = PooledCurrentAssignmentFacts::independent(pool);
+        let error = current.pooled_connection().await.unwrap_err();
+        assert_eq!(
+            business_code(error),
+            "CUSTOMER_PORTAL_ATTACHMENT_BACKEND_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn pooled_binding_independent_reads_owner_pool_and_never_falls_back() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database_pair(2, |caller_pool, owner_pool, _restorer| async move {
+            const BINDING_DDL: &str = "CREATE TABLE customer_access_bindings(id text PRIMARY KEY,company_id text NOT NULL,order_id text NOT NULL,customer_id text NOT NULL,version bigint NOT NULL); \
+                 CREATE TABLE commerce_orders(id text PRIMARY KEY,company_id text,branch_id text,department_id text,kind text,number bigint,party_id text,warehouse_id text,currency text,order_date bigint,due_date bigint,note text,state text,subtotal_minor bigint,tax_minor bigint,source_id text,version bigint,created_by text,approved_by text,created_at bigint,updated_at bigint,price_list_id text,price_list_version bigint,discount_reason text,discount_approval_required boolean,discount_approved_by text,discount_approved_at bigint); \
+                 INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,party_id) VALUES('order-1','company-1','branch-1','dept-1','sales','customer-1'); \
+                 INSERT INTO customer_access_bindings VALUES('binding-1','company-1','order-1','customer-1',4)";
+            let mut owner = owner_pool.raw().acquire().await.unwrap();
+            sqlx::raw_sql(BINDING_DDL).execute(&mut *owner).await.unwrap();
+            drop(owner);
+            let query = PortalBindingQuery {
+                external: false,
+                user_id: None,
+                email_lowercase: None,
+                target_id: "binding-1".to_owned(),
+                company_id: "company-1".to_owned(),
+                now: NOW,
+            };
+            let mut connection = caller_pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let independent = DelegatedPortalBindingFacts::new(
+                PooledPortalBindingFacts::independent(
+                    PortalPurchaseMode::Disabled,
+                    owner_pool.clone(),
+                ),
+            );
+            let got = independent
+                .read_portal_binding(&mut tx, &query)
+                .await
+                .unwrap();
+            assert_eq!(got, Some(binding_row()));
+            tx.rollback().await.unwrap();
+            sqlx::raw_sql(BINDING_DDL)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let shared = DelegatedPortalBindingFacts::new(PooledPortalBindingFacts::shared(
+                PortalPurchaseMode::Disabled,
+            ));
+            let got = shared.read_portal_binding(&mut tx, &query).await.unwrap();
+            assert_eq!(got, Some(binding_row()));
+            tx.rollback().await.unwrap();
+            use erpx_platform_runtime_server::public::postgres::{
+                DatabaseConfig, PoolLimits, connect_pool_lazy,
+            };
+            use std::time::Duration;
+            let config =
+                DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx")
+                    .unwrap();
+            let limits = PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_millis(50),
+            };
+            let unreachable = connect_pool_lazy(&config, limits).unwrap();
+            let stranded = DelegatedPortalBindingFacts::new(
+                PooledPortalBindingFacts::independent(
+                    PortalPurchaseMode::Disabled,
+                    unreachable,
+                ),
+            );
+            let mut tx = connection.begin().await.unwrap();
+            let error = stranded
+                .read_portal_binding(&mut tx, &query)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(error), "CUSTOMER_PORTAL_BINDING_UNAVAILABLE");
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pooled_current_independent_reads_identity_pool_and_never_falls_back() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database_pair(2, |caller_pool, owner_pool, _restorer| async move {
+            const CURRENT_DDL: &str = "CREATE TABLE assignments(id text PRIMARY KEY,company_id text NOT NULL,user_id text NOT NULL,role text NOT NULL,modules_json jsonb NOT NULL,scope_kind text NOT NULL,scope_node_id text); \
+                 CREATE TABLE iam_roles(id text PRIMARY KEY,company_id text NOT NULL,published_revision bigint NOT NULL,status text NOT NULL); \
+                 CREATE TABLE iam_role_revisions(company_id text NOT NULL,role_id text NOT NULL,revision bigint NOT NULL,permissions_json jsonb NOT NULL); \
+                 CREATE TABLE iam_permissions(id text PRIMARY KEY); \
+                 CREATE FUNCTION iam_assignment_active(text,bigint) RETURNS boolean LANGUAGE sql AS $$SELECT true$$; \
+                 CREATE FUNCTION iam_principal_active(text,text,bigint) RETURNS boolean LANGUAGE sql AS $$SELECT true$$; \
+                 CREATE FUNCTION iam_role_allows(text,text,text) RETURNS boolean LANGUAGE sql AS $$SELECT false$$; \
+                 INSERT INTO assignments VALUES('assignment-1','company-1','staff-1','support_agent','[\"files\"]'::jsonb,'branch','branch-1'); \
+                 INSERT INTO iam_roles VALUES('support_agent','company-1',1,'active'); \
+                 INSERT INTO iam_role_revisions VALUES('company-1','support_agent',1,'[\"files.read\"]'::jsonb)";
+            let mut owner = owner_pool.raw().acquire().await.unwrap();
+            sqlx::raw_sql(CURRENT_DDL).execute(&mut *owner).await.unwrap();
+            drop(owner);
+            let actor = AttachmentActorView {
+                user_id: "staff-1".into(),
+                company_id: "company-1".into(),
+                assignment_id: "assignment-1".into(),
+                role: "support_agent".into(),
+                branch_id: Some("branch-1".into()),
+                department_id: None,
+                permissions: vec![],
+                modules: vec![],
+            };
+            let expected = CurrentAssignmentFacts {
+                permissions: vec![],
+                assigned_modules: vec!["files".into()],
+                role_permissions: vec!["files.read".into()],
+            };
+            let mut connection = caller_pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let independent = DelegatedCurrentAssignmentFacts::new(
+                PooledCurrentAssignmentFacts::independent(owner_pool.clone()),
+            );
+            let got = independent
+                .read_current_assignment(&mut tx, &actor, NOW)
+                .await
+                .unwrap();
+            assert_eq!(got, Some(expected.clone()));
+            tx.rollback().await.unwrap();
+            sqlx::raw_sql(CURRENT_DDL)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let shared =
+                DelegatedCurrentAssignmentFacts::new(PooledCurrentAssignmentFacts::shared());
+            let got = shared
+                .read_current_assignment(&mut tx, &actor, NOW)
+                .await
+                .unwrap();
+            assert_eq!(got, Some(expected));
+            tx.rollback().await.unwrap();
+            use erpx_platform_runtime_server::public::postgres::{
+                DatabaseConfig, PoolLimits, connect_pool_lazy,
+            };
+            use std::time::Duration;
+            let config =
+                DatabaseConfig::from_url("postgres://postgres:postgres@127.0.0.1:1/erpx")
+                    .unwrap();
+            let limits = PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_millis(50),
+            };
+            let unreachable = connect_pool_lazy(&config, limits).unwrap();
+            let stranded = DelegatedCurrentAssignmentFacts::new(
+                PooledCurrentAssignmentFacts::independent(unreachable),
+            );
+            let mut tx = connection.begin().await.unwrap();
+            let error = stranded
+                .read_current_assignment(&mut tx, &actor, NOW)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                business_code(error),
+                "CUSTOMER_PORTAL_ATTACHMENT_BACKEND_UNAVAILABLE"
+            );
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pooled_transactions_begin_serializable() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = PooledPortalBindingFacts::pooled_transaction(&mut connection)
+                .await
+                .unwrap();
+            let level: String = sqlx::query_scalar("SHOW transaction_isolation")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(level, "serializable");
+            tx.rollback().await.unwrap();
+            let mut tx = PooledCurrentAssignmentFacts::pooled_transaction(&mut connection)
+                .await
+                .unwrap();
+            let level: String = sqlx::query_scalar("SHOW transaction_isolation")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(level, "serializable");
+            tx.rollback().await.unwrap();
+        })
+        .await;
     }
 }

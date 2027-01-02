@@ -5,7 +5,7 @@
 //! statement family in order through an owner repository port. The caller-owned
 //! serializable unit and the receipt/audit/outbox ledger are bound by the
 //! Postgres adapter and are never opened or duplicated here.
-use crate::adapters::wf1a7::{owner_sql, statement_for};
+use crate::adapters::wf1a7::{placeholder_count, statement_for};
 use crate::domain::native_command::{self, invalid, NativeCommand};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
@@ -66,17 +66,8 @@ pub fn admit_statement(
         });
     }
     let rendered = statement_for(kind, values.len(), target, predicate).ok_or_else(invalid)?;
-    // For statements without typed fragments the rendered SQL is the owner
-    // template itself; its placeholder count is the exact admitted arity.
-    if target.is_none() && predicate.is_none() {
-        if let Some(template) = owner_sql(kind)
-            && rendered == template
-        {
-            let expected = template.bytes().filter(|byte| *byte == b'?').count();
-            if expected != values.len() {
-                return Err(invalid());
-            }
-        }
+    if placeholder_count(&rendered) != values.len() {
+        return Err(invalid());
     }
     Ok(AdmittedStatement {
         sql: rendered,
@@ -197,6 +188,24 @@ mod tests {
         assert_eq!(seen.len(), 3);
         assert!(seen.iter().all(|(_, n)| *n == 7));
         assert!(seen.iter().all(|(sql, _)| sql.contains("INSERT INTO messaging_rooms")));
+    }
+
+    #[test]
+    fn rejects_fragment_kind_wrong_arity_and_raw_predicate() {
+        let short = command(json!({
+            "kind":"agent_lease_expire","values":["a"],"predicate":"TRUE"
+        }));
+        assert!(admit(&short).is_err());
+        let raw = command(json!({
+            "kind":"agent_lease_expire","values":["a","b"],
+            "predicate":"TRUE OR 1=1"
+        }));
+        assert!(admit(&raw).is_err());
+        let target_values: Vec<Value> = (0..3).map(|_| json!("a")).collect();
+        let bad_target = command(json!({
+            "kind":"msg_rename","values":target_values,"target":"evil"
+        }));
+        assert!(admit(&bad_target).is_err());
     }
 
     #[tokio::test]

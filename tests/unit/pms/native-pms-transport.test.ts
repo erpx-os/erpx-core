@@ -25,6 +25,8 @@ import {
   type NativePmsReportEntriesData,
 } from '../../../modules/pms/ui/src/adapters/server/native-pms';
 import {nativePmsAvailable} from '../../../platform/workplace/src/lib/native-pms';
+import {nativePmsOwnerWrite} from '../../../modules/pms/ui/src/adapters/server/native-pms-owner-write';
+import {ownerWrite} from '../../../modules/pms/server/src/adapters/pms-owner-write-rows';
 
 const config=(overrides:Record<string,unknown>={})=>JSON.stringify({
   privateBaseUrl:'http://127.0.0.1:44994',
@@ -407,6 +409,62 @@ describe('native PMS staff booking search route pins',()=>{
   const paths=read('scripts/local/native-api-paths.json');
   expect(paths).toContain('pms/availability');
   expect(paths).toContain('pms/quote');
+ });
+});
+
+describe('native PMS owner-write idempotency key derivation',()=>{
+ it('keys distinct writes sharing kind and first value separately and repeats one write identically',async()=>{
+  const previous=process.env.ERPX_NATIVE_PMS_CONFIG;
+  process.env.ERPX_NATIVE_PMS_CONFIG=config();
+  const seen:string[]=[];
+  vi.stubGlobal('fetch',async(_url:unknown,init?:RequestInit)=>{
+   seen.push(new Headers(init?.headers).get('idempotency-key')??'');
+   return ok({data:{ok:true,kind:'pms_w090',now:1,key:'synthetic',row:null}});
+  });
+  try{
+   const first=['Riverside Lantern Hotel & Kitchen','2026-12-25','setup','{"chartId":""}',2];
+   const second=['Riverside Lantern Hotel & Kitchen','2026-12-25','setup','{"chartId":"chart-1"}',3];
+   await nativePmsOwnerWrite('company','pms_w090',first,undefined,1).run();
+   await nativePmsOwnerWrite('company','pms_w090',second,undefined,1).run();
+   await nativePmsOwnerWrite('company','pms_w090',[...first],undefined,999).run();
+   await nativePmsOwnerWrite('company','pms_w090',first,'owner-supplied-key-1',1).run();
+   expect(seen[0]).toMatch(/^pms_w090:[0-9a-f]{64}$/);
+   expect(seen[1]).not.toBe(seen[0]);
+   expect(seen[2]).toBe(seen[0]);
+   expect(seen[3]).toBe('owner-supplied-key-1');
+   for(const key of seen){
+    expect(key.length).toBeGreaterThanOrEqual(8);
+    expect(key.length).toBeLessThanOrEqual(180);
+    expect(key).toMatch(/^[a-zA-Z0-9:._-]+$/);
+   }
+  }finally{
+   vi.unstubAllGlobals();
+   if(previous===undefined)delete process.env.ERPX_NATIVE_PMS_CONFIG;
+   else process.env.ERPX_NATIVE_PMS_CONFIG=previous;
+  }
+ });
+});
+
+describe('native PMS planned owner write',()=>{
+ it('executes the returned statement exactly once on the caller database and fails closed without one',async()=>{
+  const previous=process.env.ERPX_NATIVE_PMS_CONFIG;
+  process.env.ERPX_NATIVE_PMS_CONFIG=config();
+  const runs:{sql:string;values:unknown[]}[]=[];
+  let currentSql='';
+  const db={prepare(sql:string){currentSql=sql;return{bind(...values:unknown[]){return{async run(){runs.push({sql:currentSql,values});return{results:[],success:true,meta:{changes:1,duration:0}};}};}};}} as unknown as Parameters<typeof ownerWrite>[2];
+  vi.stubGlobal('fetch',async()=>ok({data:{ok:true,kind:'pms_w090',now:1,key:'synthetic',row:null,statement:{sql:'UPDATE pms_properties SET name=? WHERE id=?',values:['Riverside Hotel','property-1']}}}));
+  try{
+   const write=ownerWrite('company',undefined,db)('pms_w090',['Riverside Hotel','2026-12-25','setup','{}',2,1000,'property-1']);
+   await write;
+   await write.run();
+   expect(runs).toEqual([{sql:'UPDATE pms_properties SET name=? WHERE id=?',values:['Riverside Hotel','property-1']}]);
+   await expect(ownerWrite('company')('pms_w090',['Riverside Hotel']).run()).rejects.toMatchObject({code:'PMS_NATIVE_WRITE_PLAN_DATABASE_REQUIRED',status:503});
+   expect(runs).toHaveLength(1);
+  }finally{
+   vi.unstubAllGlobals();
+   if(previous===undefined)delete process.env.ERPX_NATIVE_PMS_CONFIG;
+   else process.env.ERPX_NATIVE_PMS_CONFIG=previous;
+  }
  });
 });
 

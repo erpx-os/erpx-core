@@ -1,4 +1,5 @@
 import 'server-only';
+import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {inventoryAttachmentCommerceSourceLocks,inventoryAttachmentCommerceSourceImage} from '@erpx/commerce-server/public/inventory-attachment-sources';
 import {inventoryAttachmentFinanceSourceLocks,inventoryAttachmentFinanceSourceImage} from '@erpx/finance-server/public/inventory-attachment-sources';
@@ -17,15 +18,16 @@ export async function inventoryAttachmentReadSourceLocks(database:SqlDatabase){
 type Native={image:string;warehouse_ids:string[];product_ids:string[];lot_ids:string[];journal_ids:(string|null)[];receipt_id:string|null;quality_hold_id?:string|null};
 const imageKind=(target:InventoryAttachmentReadTarget)=>target==='stock_count'||target==='inventory_stock_count'?'inventory_rd_attachment_image_stock_count':target==='landed_cost'?'inventory_rd_attachment_image_landed_cost':target==='inventory_lot'?'inventory_rd_attachment_image_lot':target==='inventory_transit'?'inventory_rd_attachment_image_transit':'inventory_rd_attachment_image_transfer';
 /** Fixed owner image for one attachment source target. */
-async function inventoryAttachmentImage(database:SqlDatabase,companyId:string,target:InventoryAttachmentReadTarget,id:string){
- return nativeInventoryReadFirst<Native>(imageKind(target),[id,companyId],database);
+async function inventoryAttachmentImage(database:SqlDatabase,actor:WorkContext,target:InventoryAttachmentReadTarget,id:string){
+ return nativeInventoryReadFirst<Native>(imageKind(target),[id,actor.companyId],database);
 }
 /** Full private native identity, children and actual linked point observations.
  * Missing optional legacy relations are absence witnesses, never new grants. */
-export async function inventoryAttachmentReadSourceImage(database:SqlDatabase,companyId:string,target:InventoryAttachmentReadTarget,id:string){
- const native=await inventoryAttachmentImage(database,companyId,target,id);if(!native)return null;
+export async function inventoryAttachmentReadSourceImage(database:SqlDatabase,actor:WorkContext,target:InventoryAttachmentReadTarget,id:string){
+ const companyId=actor.companyId;
+ const native=await inventoryAttachmentImage(database,actor,target,id);if(!native)return null;
  const lotImage=await attachmentLotImage(database,companyId,native.lot_ids);
- const commerce=await inventoryAttachmentCommerceSourceImage(database,{companyId,warehouseIds:native.warehouse_ids,productIds:native.product_ids,receiptId:native.receipt_id});
+ const commerce=await inventoryAttachmentCommerceSourceImage(database,{actor,warehouseIds:native.warehouse_ids,productIds:native.product_ids,receiptId:native.receipt_id});
  const journals=[...new Set([...native.journal_ids,commerce.journalId].filter((value):value is string=>!!value))].sort();
  const finance=await inventoryAttachmentFinanceSourceImage(database,companyId,journals);
  const quality=native.quality_hold_id?await attachmentQualityImage(database,id,companyId):null;

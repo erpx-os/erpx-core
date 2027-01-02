@@ -41,8 +41,11 @@ pub struct BatchTarget {
     pub origin: String,
 }
 
+type TargetEntry = (BatchTarget, Arc<BatchPorts>);
+type Targets = BTreeMap<(String, String), TargetEntry>;
+
 struct BatchState {
-    targets: BTreeMap<(String, String), (BatchTarget, Arc<BatchPorts>)>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -127,7 +130,7 @@ fn actor(headers: &HeaderMap) -> Result<BatchActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (BatchTarget, Arc<BatchPorts>)>,
-) -> Result<BTreeMap<(String, String), (BatchTarget, Arc<BatchPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -150,7 +153,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (BatchTarget, Arc<BatchPorts>)>) -> Router {
+fn finish(configured: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/payments/batches",
@@ -411,14 +414,14 @@ async fn import_h(
 #[cfg(test)]
 mod tests {
     use super::super::application::{
-        BatchFuture, BatchReads, BatchUnit, FilePort, FinanceStmtPort, JournalPort, StatutoryPort,
+        BatchFuture, BatchReads, BatchUnit, ConfirmCommit, ExportCommit, FilePort, FinanceStmtPort,
+        JournalPort, JournalPrepare, StatutoryPort,
     };
     use super::super::domain::{
         ApproveBatchRow, ApproveResult, BankTxRow, BatchActor, ConfirmBatchRow, ConfirmItemRow,
-        ConfirmPlan, ConfirmResult, ConfirmRow, CreateInput, CreatePlan, CreateResult,
-        ExportBatchRow, ExportItemPlan, ExportItemRow, ExportResult, InvoiceRow, JournalLine,
-        JournalPlan, PayrollItemRow, PostedRow, PostingRow, RetryBatchRow, RetryResult, SourceRow,
-        Stmt,
+        ConfirmResult, CreateInput, CreatePlan, CreateResult, ExportBatchRow, ExportItemRow,
+        ExportResult, InvoiceRow, JournalPlan, PayrollItemRow, PostedRow, PostingRow,
+        RetryBatchRow, RetryResult, SourceRow, Stmt,
     };
     use super::*;
 
@@ -622,19 +625,7 @@ mod tests {
 
     struct ProbeJournal;
     impl JournalPort for ProbeJournal {
-        fn prepare<'a>(
-            &'a self,
-            _a: &'a BatchActor,
-            _ch: &'a str,
-            _p: &'a str,
-            _e: &'a str,
-            _c: &'a str,
-            _m: &'a str,
-            _t: &'a str,
-            _s: &'a str,
-            _l: &'a [JournalLine],
-            _k: &'a str,
-        ) -> BatchFuture<'a, JournalPlan> {
+        fn prepare<'a>(&'a self, _prepare: &JournalPrepare<'a>) -> BatchFuture<'a, JournalPlan> {
             Box::pin(async move {
                 Ok(JournalPlan {
                     journal_id: "journal-1".into(),
@@ -778,23 +769,13 @@ mod tests {
                 })
             })
         }
-        fn commit_export<'a>(
-            &'a self,
-            _a: &'a BatchActor,
-            b: &'a ExportBatchRow,
-            items: &'a [ExportItemPlan],
-            _e: &'a str,
-            fk: &'a str,
-            cs: &'a str,
-            total: i64,
-            _k: &'a str,
-            _n: i64,
-        ) -> BatchFuture<'a, ExportResult> {
-            let (id, fk, cs, count) = (
-                b.id.clone(),
-                fk.to_owned(),
-                cs.to_owned(),
-                items.len() as i64,
+        fn commit_export<'a>(&'a self, commit: &ExportCommit<'a>) -> BatchFuture<'a, ExportResult> {
+            let (id, fk, cs, count, total) = (
+                commit.batch.id.clone(),
+                commit.file_key.to_owned(),
+                commit.checksum.to_owned(),
+                commit.items.len() as i64,
+                commit.total_minor,
             );
             Box::pin(async move {
                 Ok(ExportResult {
@@ -810,18 +791,16 @@ mod tests {
         }
         fn commit_confirm<'a>(
             &'a self,
-            _a: &'a BatchActor,
-            b: &'a ConfirmBatchRow,
-            rows: &'a [ConfirmRow],
-            _p: &'a [ConfirmPlan],
-            status: &'a str,
-            _k: &'a str,
-            _n: i64,
+            commit: &ConfirmCommit<'a>,
         ) -> BatchFuture<'a, ConfirmResult> {
-            let (id, status) = (b.id.clone(), status.to_owned());
+            let (id, status) = (commit.batch.id.clone(), commit.status.to_owned());
             let (confirmed, failed) = (
-                rows.iter().filter(|r| r.status == "confirmed").count() as i64,
-                rows.iter().filter(|r| r.status == "failed").count() as i64,
+                commit
+                    .rows
+                    .iter()
+                    .filter(|r| r.status == "confirmed")
+                    .count() as i64,
+                commit.rows.iter().filter(|r| r.status == "failed").count() as i64,
             );
             Box::pin(async move {
                 Ok(ConfirmResult {

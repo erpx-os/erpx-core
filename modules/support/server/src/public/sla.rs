@@ -1,4 +1,5 @@
 //! Portable Support SLA policy, clock and alert contract.
+pub use crate::adapters::sla_pg::PgSlaPorts;
 pub use crate::application::sla::{
     SlaPorts, acknowledge_alert, attach_clock, change_policy, create_policy,
 };

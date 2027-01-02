@@ -85,7 +85,7 @@ impl BoundedPreviewRenderer {
         tokio::task::spawn_blocking(move || {
             tools.validate()?;
             let mut hash = Sha256::new();
-            hash.update(b"erpx-files-preview-profile-v1\0libvips-8.18.7\0");
+            hash.update(b"erpx-files-preview-profile-v1\0libvips-8.19.0\0");
             for (name, path) in [
                 ("rust", binary.as_path()),
                 ("heif", tools.heif_convert()),
@@ -184,7 +184,7 @@ impl PreviewRenderer for BoundedPreviewRenderer {
                     height,
                     libvips,
                 } => {
-                    if source_checksum_sha256 != input.checksum_sha256() || libvips != "8.18.7" {
+                    if source_checksum_sha256 != input.checksum_sha256() || libvips != "8.19.0" {
                         return Err(Failure::WorkerProtocol);
                     }
                     let name = match media {

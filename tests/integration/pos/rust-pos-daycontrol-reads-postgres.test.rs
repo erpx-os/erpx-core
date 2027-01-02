@@ -13,6 +13,7 @@
 //! functions reconstruct the retained TypeScript strings verbatim and the
 //! parity tests assert byte equality, then execute the native statements on a
 //! seeded database so an invalid SQL shape cannot pass as "ported".
+use erpx_platform_shared_server::public::FailureKind;
 use erpx_pos_server::public::day_control_reads as mounted;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row, postgres::PgConnectOptions};
 use std::str::FromStr;
@@ -558,6 +559,223 @@ fn metric_projections_execute_on_postgres() {
                 .fetch_all(&mut connection)
                 .await
                 .unwrap_or_else(|error| panic!("{metric}/{breakdown} must execute: {error}"));
+        }
+    });
+}
+
+use erpx_pos_server::public::day_control_reads::{
+    DayControlFactsMode, MISSING_ROOM_CHARGES_CANDIDATES_SQL, PosRoomChargeCandidateFact,
+    PmsPostedRoomChargeFact, day_control_facts_mode_from, legacy_sql, missing_room_charges,
+    sql_for_mode,
+};
+
+
+
+
+
+#[test]
+fn split_day_control_mode_denies_unavailable_configuration_precisely() {
+    assert_eq!(
+        day_control_facts_mode_from(None).unwrap(),
+        DayControlFactsMode::LegacySharedDb,
+    );
+    assert_eq!(
+        day_control_facts_mode_from(Some("legacy-shared-db")).unwrap(),
+        DayControlFactsMode::LegacySharedDb,
+    );
+    assert_eq!(
+        day_control_facts_mode_from(Some("isolated")).unwrap(),
+        DayControlFactsMode::Isolated,
+    );
+    for value in [Some("shared"), Some(""), Some("ISOLATED")] {
+        let error = day_control_facts_mode_from(value).unwrap_err();
+        assert_eq!(error.code, "POS_DAY_CONTROL_FACTS_MODE_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+    for kind in mounted::KINDS {
+        assert_eq!(mounted::sql(kind), legacy_sql(kind), "legacy SQL drifted: {kind}");
+        assert_eq!(
+            sql_for_mode(kind, DayControlFactsMode::LegacySharedDb),
+            legacy_sql(kind),
+            "legacy mode drifted: {kind}",
+        );
+    }
+    let legacy_missing = legacy_sql(mounted::MISSING_ROOM_CHARGES).unwrap();
+    for table in ["pms_sources", "pms_postings", "pms_records"] {
+        assert!(legacy_missing.contains(table), "legacy kind missing {table}");
+    }
+    assert_eq!(legacy_missing.matches('?').count(), 5);
+    let shared = "WHERE s.company_id=? AND s.branch_id=? AND s.business_date=? AND s.register_id IN (SELECT id FROM pos_registers WHERE property_id=?) AND s.state='completed' AND s.invoice_id IS NULL\n      AND NOT EXISTS(SELECT 1 FROM pos_room_charge_reversals rr WHERE rr.sale_id=s.id)";
+    assert!(legacy_missing.contains(shared), "legacy missing-room-charges predicate drifted");
+    assert!(
+        mounted::sql(mounted::MISSING_ROOM_CHARGES).unwrap().contains(shared),
+        "mounted missing-room-charges predicate drifted",
+    );
+    assert!(
+        MISSING_ROOM_CHARGES_CANDIDATES_SQL.contains(shared),
+        "candidate SQL predicate drifted from legacy missing-room-charges",
+    );
+    assert!(
+        sql_for_mode(mounted::MISSING_ROOM_CHARGES, DayControlFactsMode::Isolated).is_none(),
+        "isolated missing-room-charges must fail closed instead of issuing foreign SQL",
+    );
+    for kind in mounted::KINDS {
+        if *kind == mounted::MISSING_ROOM_CHARGES {
+            continue;
+        }
+        let stmt = sql_for_mode(kind, DayControlFactsMode::Isolated).unwrap();
+        assert!(!stmt.contains("pms_"), "isolated kind {kind} reads foreign PMS tables");
+    }
+    assert!(MISSING_ROOM_CHARGES_CANDIDATES_SQL.starts_with("SELECT"));
+    assert_eq!(MISSING_ROOM_CHARGES_CANDIDATES_SQL.matches('?').count(), 4);
+    assert!(!MISSING_ROOM_CHARGES_CANDIDATES_SQL.contains("pms_"));
+}
+
+#[test]
+fn split_day_control_reads_execute_without_pms_tables() {
+    with_database(|mut connection| async move {
+        sqlx::raw_sql("DROP TABLE IF EXISTS pms_sources, pms_postings, pms_records CASCADE;")
+            .execute(&mut connection)
+            .await
+            .expect("PMS tables must drop from the isolated POS fixture database");
+        let isolated = DayControlFactsMode::Isolated;
+        let company = "company";
+        let branch = "branch";
+        let date = "2027-01-15";
+        let property = "property";
+        for (kind, values, want) in [
+            (mounted::OPEN_SHIFTS, vec![company, branch, property], 1),
+            (mounted::UNREVIEWED_VARIANCES, vec![company, branch, property], 1),
+            (mounted::OPEN_BILLS, vec![company, branch, date, property], 1),
+            (mounted::PENDING_PAYMENTS, vec![company, branch, date, property], 0),
+            (mounted::UNRESOLVED_REFUNDS, vec![company, branch, date, property], 1),
+            (mounted::FAILED_JOBS, vec![company, property], 0),
+            (mounted::STOCK_MOVES, vec![company, branch, date, property], 75),
+            (mounted::PENDING_REVERSALS, vec![company, property], 1),
+        ] {
+            let sql = sql_for_mode(kind, isolated).unwrap();
+            assert!(!sql.contains("pms_"), "isolated kind {kind} reads foreign PMS tables");
+            assert_eq!(scalar(&mut connection, sql, &values).await, want, "isolated kind {kind}");
+        }
+        assert!(sql_for_mode(mounted::MISSING_ROOM_CHARGES, isolated).is_none());
+        let totals_sql = sql_for_mode(mounted::TOTALS, isolated).unwrap();
+        assert!(!totals_sql.contains("pms_"), "isolated TOTALS reads foreign PMS tables");
+        let totals_row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT direct_total::text,room_total::text,cash_received::text,transfer_verified::text FROM ({})",
+            pg(totals_sql)
+        )))
+        .bind(company)
+        .bind(branch)
+        .bind(date)
+        .bind(property)
+        .fetch_one(&mut connection)
+        .await
+        .expect("isolated TOTALS must execute without PMS tables");
+        assert_eq!(totals_row.try_get::<String, _>(0).unwrap(), "0");
+        assert_eq!(totals_row.try_get::<String, _>(1).unwrap(), "100");
+        assert_eq!(totals_row.try_get::<String, _>(2).unwrap(), "100");
+        assert_eq!(totals_row.try_get::<String, _>(3).unwrap(), "0");
+        let mut legacy_query = sqlx::query(AssertSqlSafe(pg(
+            mounted::sql(mounted::MISSING_ROOM_CHARGES).unwrap(),
+        )));
+        for value in [company, branch, date, property, property] {
+            legacy_query = legacy_query.bind(value);
+        }
+        let legacy_error = legacy_query
+            .fetch_one(&mut connection)
+            .await
+            .expect_err("legacy missing-room-charges must not read without PMS tables");
+        assert!(
+            format!("{legacy_error}").contains("pms_sources"),
+            "legacy denial must name the unavailable PMS relation: {legacy_error}",
+        );
+        let candidate_rows = sqlx::query(AssertSqlSafe(pg(
+            MISSING_ROOM_CHARGES_CANDIDATES_SQL,
+        )))
+        .bind(company)
+        .bind(branch)
+        .bind(date)
+        .bind(property)
+        .fetch_all(&mut connection)
+        .await
+        .expect("POS candidates must execute without PMS tables");
+        assert_eq!(candidate_rows.len(), 1);
+        assert_eq!(candidate_rows[0].try_get::<String, _>(0).unwrap(), "sale-1");
+        assert_eq!(candidate_rows[0].try_get::<i64, _>(1).unwrap(), 100);
+        let candidates = vec![PosRoomChargeCandidateFact {
+            sale_id: "sale-1".to_owned(),
+            property_id: property.to_owned(),
+            total_minor: 100,
+        }];
+        let posted = |sale_id: &str, property_id: &str, total_minor: i64| PmsPostedRoomChargeFact {
+            sale_id: sale_id.to_owned(),
+            property_id: property_id.to_owned(),
+            total_minor,
+        };
+        assert_eq!(
+            missing_room_charges(property, &candidates, &[posted("sale-1", property, 100)]).unwrap(),
+            0,
+        );
+        assert_eq!(missing_room_charges(property, &candidates, &[]).unwrap(), 1);
+        assert_eq!(
+            missing_room_charges(property, &candidates, &[posted("sale-1", property, 999)]).unwrap(),
+            1,
+        );
+        assert_eq!(
+            missing_room_charges(property, &candidates, &[posted("sale-x", property, 100)]).unwrap(),
+            1,
+        );
+        for (bad_candidates, bad_posted) in [
+            (candidates.clone(), vec![posted("sale-1", "other-property", 100)]),
+            (candidates.clone(), vec![posted("sale-1", property, 100), posted("sale-1", property, 200)]),
+            (vec![PosRoomChargeCandidateFact {
+                sale_id: "sale-1".to_owned(),
+                property_id: "other-property".to_owned(),
+                total_minor: 100,
+            }], vec![]),
+            (vec![PosRoomChargeCandidateFact {
+                sale_id: String::new(),
+                property_id: property.to_owned(),
+                total_minor: 100,
+            }], vec![]),
+            (vec![
+                PosRoomChargeCandidateFact {
+                    sale_id: "sale-1".to_owned(),
+                    property_id: property.to_owned(),
+                    total_minor: 100,
+                },
+                PosRoomChargeCandidateFact {
+                    sale_id: "sale-1".to_owned(),
+                    property_id: property.to_owned(),
+                    total_minor: 200,
+                },
+            ], vec![]),
+            (vec![PosRoomChargeCandidateFact {
+                sale_id: "x".repeat(201),
+                property_id: property.to_owned(),
+                total_minor: 100,
+            }], vec![]),
+        ] {
+            let error = missing_room_charges(property, &bad_candidates, &bad_posted).unwrap_err();
+            assert_eq!(error.code, "POS_DAY_CONTROL_FACTS_INVALID");
+            assert_eq!(error.kind, FailureKind::InvalidInput);
+        }
+        let error = missing_room_charges("", &candidates, &[]).unwrap_err();
+        assert_eq!(error.code, "POS_DAY_CONTROL_FACTS_INVALID");
+        for (scope_company, scope_branch, scope_property) in
+            [(company, "branch-unknown", property), (company, branch, "property-unknown")]
+        {
+            let rows = sqlx::query(AssertSqlSafe(pg(
+                MISSING_ROOM_CHARGES_CANDIDATES_SQL,
+            )))
+            .bind(scope_company)
+            .bind(scope_branch)
+            .bind(date)
+            .bind(scope_property)
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+            assert!(rows.is_empty(), "unauthorized scope must yield no candidates");
         }
     });
 }

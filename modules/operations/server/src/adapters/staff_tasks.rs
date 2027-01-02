@@ -6,12 +6,15 @@
 //! ledger. Cross-owner People/Projects/Collaboration/Files/Workflow facts stay
 //! behind [`StaffTaskSources`].
 use crate::application::staff_tasks::{
-    AlertPlan, DelegateTaskPlan, DelegationFact, RevokeDelegationPlan, SaveTaskPlan,
-    StaffTaskFuture, StaffTaskRepository, TransitionTaskPlan,
+    AlertPlan, DelegateTaskPlan, DelegationFact, ReassignTaskPlan, ReopenTaskPlan,
+    RescheduleTaskPlan,
+    RevokeDelegationPlan, SaveTaskPlan, SetProjectTaskPlan, StaffTaskFuture,
+    StaffTaskRepository, TransitionTaskPlan, UnblockTaskPlan,
 };
 use crate::domain::staff_tasks::{
-    AlertTask, DelegationHistoryRow, MAX_ALERTS, MAX_DETAIL, MAX_LIST, StaffTaskActor,
-    StoredTaskReceipt, TaskReceipt, TaskRow, idempotency_conflict, missing_delegation,
+    AlertTask, DelegationHistoryRow, MAX_ALERTS, MAX_DETAIL, MAX_LIST, MAX_TIMELINE,
+    StaffTaskActor, StoredTaskReceipt, TaskReceipt, TaskRow, TaskTimelineRow,
+    idempotency_conflict, missing_delegation, timeline_note, timeline_state,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
@@ -130,18 +133,49 @@ async fn read_task(
     image.map(|image| decode_task(&image)).transpose()
 }
 
+fn list_query(project_history: bool) -> String {
+    let gate = if project_history {
+        ""
+    } else {
+        " AND t.project_id IS NULL"
+    };
+    format!(
+        "{TASK_SELECT} WHERE t.company_id=$1 AND {} \
+         AND ($2::text IS NULL OR t.project_id=$2){} ORDER BY t.updated_at DESC,t.id LIMIT {}",
+        scope_predicate(),
+        gate,
+        MAX_LIST + 1
+    )
+}
+
+fn inbox_query(project_history: bool) -> String {
+    let gate = if project_history {
+        ""
+    } else {
+        " AND t.project_id IS NULL"
+    };
+    format!(
+        "{TASK_SELECT} WHERE t.company_id=$1 AND {} \
+         AND (iam_same_person($6,t.assignee_user_id,t.company_id) \
+         OR EXISTS(SELECT 1 FROM staff_task_delegations sd \
+           WHERE sd.task_id=t.id AND sd.company_id=t.company_id AND sd.status='active' \
+             AND sd.starts_at<=$3 AND sd.expires_at>$3 \
+             AND iam_same_person($6,sd.delegate_user_id,sd.company_id))) \
+         AND ($2::text IS NULL OR t.project_id=$2){} ORDER BY t.updated_at DESC,t.id LIMIT {}",
+        scope_predicate(),
+        gate,
+        MAX_LIST + 1
+    )
+}
+
 async fn list_tasks(
     connection: &mut PgConnection,
     actor: &StaffTaskActor,
     project_id: Option<&str>,
     now: i64,
+    project_history: bool,
 ) -> Result<Vec<TaskRow>, Error> {
-    let sql = format!(
-        "{TASK_SELECT} WHERE t.company_id=$1 AND {} \
-         AND ($2::text IS NULL OR t.project_id=$2) ORDER BY t.updated_at DESC,t.id LIMIT {}",
-        scope_predicate(),
-        MAX_LIST + 1
-    );
+    let sql = list_query(project_history);
     let images: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(&actor.company_id)
         .bind(project_id)
@@ -158,6 +192,37 @@ async fn list_tasks(
         return Err(unavailable(
             "TASK_LIST_LIMIT",
             "The Staff Work task list exceeds its bounded read.",
+        )
+        .into());
+    }
+    Ok(rows)
+}
+
+async fn inbox_tasks(
+    connection: &mut PgConnection,
+    actor: &StaffTaskActor,
+    project_id: Option<&str>,
+    now: i64,
+    project_history: bool,
+) -> Result<Vec<TaskRow>, Error> {
+    let sql = inbox_query(project_history);
+    let images: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(&actor.company_id)
+        .bind(project_id)
+        .bind(now)
+        .bind(actor.branch_id.as_deref())
+        .bind(actor.department_id.as_deref())
+        .bind(&actor.user_id)
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut rows = Vec::with_capacity(images.len());
+    for image in images {
+        rows.push(decode_task(&image)?);
+    }
+    if rows.len() > MAX_LIST {
+        return Err(unavailable(
+            "TASK_INBOX_LIMIT",
+            "The Staff Work assigned inbox exceeds its bounded read.",
         )
         .into());
     }
@@ -374,19 +439,32 @@ pub async fn notify_staff_record(
     Ok(())
 }
 
+pub struct NotifyStaffTaskApproval<'a> {
+    pub key: &'a str,
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub task_id: &'a str,
+    pub version: i64,
+    pub phase: &'a str,
+    pub now: i64,
+}
+
 /// Write the approver notification for one opened Staff Work approval step.
 /// Operations owns `staff_notifications`; Workflow/Composition must not write
 /// it directly. Idempotent per command and user.
 pub async fn notify_staff_task_approval(
     connection: &mut PgConnection,
-    key: &str,
-    company_id: &str,
-    user_id: &str,
-    task_id: &str,
-    version: i64,
-    phase: &str,
-    now: i64,
+    notification: NotifyStaffTaskApproval<'_>,
 ) -> Result<(), BusinessError> {
+    let NotifyStaffTaskApproval {
+        key,
+        company_id,
+        user_id,
+        task_id,
+        version,
+        phase,
+        now,
+    } = notification;
     let label = match phase {
         "start" => "Start",
         "completion" => "Completion",
@@ -433,10 +511,17 @@ async fn readback_task(
 
 pub struct PgStaffTasks<'a> {
     connection: &'a mut PgConnection,
+    project_history: bool,
 }
 impl<'a> PgStaffTasks<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            project_history: true,
+        }
+    }
+    pub fn set_project_history(&mut self, project_history: bool) {
+        self.project_history = project_history;
     }
 }
 
@@ -468,7 +553,33 @@ impl StaffTaskRepository for PgStaffTasks<'_> {
         actor: &'a StaffTaskActor,
         project_id: Option<&'a str>,
     ) -> StaffTaskFuture<'a, Vec<TaskRow>, Self::Error> {
-        Box::pin(async move { list_tasks(self.connection, actor, project_id, now_millis()).await })
+        Box::pin(async move {
+            list_tasks(
+                self.connection,
+                actor,
+                project_id,
+                now_millis(),
+                self.project_history,
+            )
+            .await
+        })
+    }
+
+    fn inbox<'a>(
+        &'a mut self,
+        actor: &'a StaffTaskActor,
+        project_id: Option<&'a str>,
+    ) -> StaffTaskFuture<'a, Vec<TaskRow>, Self::Error> {
+        Box::pin(async move {
+            inbox_tasks(
+                self.connection,
+                actor,
+                project_id,
+                now_millis(),
+                self.project_history,
+            )
+            .await
+        })
     }
 
     fn delegation<'a>(
@@ -535,6 +646,58 @@ impl StaffTaskRepository for PgStaffTasks<'_> {
                 });
             }
             Ok(history)
+        })
+    }
+
+    fn timeline<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        task_id: &'a str,
+    ) -> StaffTaskFuture<'a, Vec<TaskTimelineRow>, Self::Error> {
+        Box::pin(async move {
+            let rows = sqlx::query(
+                "SELECT a.action,a.actor_id,a.record_version,a.created_at,r.request_hash,r.result_json \
+                 FROM audit_events a \
+                 JOIN command_receipts r ON r.command_id=a.command_id \
+                 WHERE a.record_type='task' AND a.record_id=$2 AND r.record_id=$2 \
+                   AND r.operation=a.action \
+                   AND r.authority_json::jsonb->>'companyId'=$1 \
+                 ORDER BY a.created_at ASC,a.record_version ASC,a.id ASC LIMIT $3",
+            )
+            .bind(company_id)
+            .bind(task_id)
+            .bind((MAX_TIMELINE + 1) as i64)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            if rows.len() > MAX_TIMELINE {
+                return Err(unavailable(
+                    "TASK_TIMELINE_LIMIT",
+                    "The Staff Work task timeline exceeds its bounded read.",
+                )
+                .into());
+            }
+            let mut timeline = Vec::with_capacity(rows.len());
+            for row in rows {
+                let result: String = row.try_get("result_json")?;
+                let state = timeline_state(&result).ok_or_else(|| {
+                    unavailable(
+                        "TASK_TIMELINE_INVALID",
+                        "The Staff Work task timeline could not be read.",
+                    )
+                })?;
+                let actor_user_id: String = row.try_get("actor_id")?;
+                let request_hash: String = row.try_get("request_hash")?;
+                timeline.push(TaskTimelineRow {
+                    action: row.try_get("action")?,
+                    actor_user_id: actor_user_id.clone(),
+                    actor_name: actor_user_id,
+                    state,
+                    version: row.try_get("record_version")?,
+                    note: timeline_note(&request_hash),
+                    created_at: row.try_get("created_at")?,
+                });
+            }
+            Ok(timeline)
         })
     }
 
@@ -913,6 +1076,207 @@ impl StaffTaskRepository for PgStaffTasks<'_> {
         })
     }
 
+    fn reopen<'a>(
+        &'a mut self,
+        plan: ReopenTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        Box::pin(async move {
+            require_serializable(self.connection).await?;
+            let updated = sqlx::query(
+                "UPDATE staff_tasks SET state=$1,blocked_reason=NULL,version=version+1,\
+                 updated_at=$2 WHERE id=$3 AND company_id=$4 AND version=$5 AND state='completed'",
+            )
+            .bind(&plan.state)
+            .bind(plan.now)
+            .bind(&plan.task_id)
+            .bind(&plan.company_id)
+            .bind(plan.version - 1)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected();
+            if updated != 1 {
+                return Err(changed());
+            }
+            notify(
+                self.connection,
+                plan.key.as_str(),
+                &plan.company_id,
+                &plan.assignee_user_id,
+                &plan.task_id,
+                plan.version,
+                "Task reopened",
+                plan.now,
+            )
+            .await?;
+            let authority = authority_json(
+                &plan.company_id,
+                plan.branch_id.as_deref(),
+                plan.department_id.as_deref(),
+                &plan.actor_id,
+                &plan.assignment_id,
+            );
+            write_ledger(
+                self.connection,
+                plan.key.as_str(),
+                &plan.operation,
+                &plan.actor_id,
+                &plan.assignment_id,
+                &plan.record_id,
+                "task",
+                plan.version,
+                &plan.request_fingerprint,
+                &plan.receipt,
+                &authority,
+                plan.now,
+            )
+            .await?;
+            readback_task(
+                self.connection,
+                &plan.company_id,
+                &plan.task_id,
+                &plan.state,
+                plan.version,
+            )
+            .await?;
+            Ok(plan.receipt)
+        })
+    }
+
+    fn reassign<'a>(
+        &'a mut self,
+        plan: ReassignTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        Box::pin(async move {
+            require_serializable(self.connection).await?;
+            let updated = sqlx::query(
+                "UPDATE staff_tasks SET assignee_user_id=$1,version=version+1,updated_at=$2 \
+                 WHERE id=$3 AND company_id=$4 AND version=$5",
+            )
+            .bind(&plan.assignee_user_id)
+            .bind(plan.now)
+            .bind(&plan.task_id)
+            .bind(&plan.company_id)
+            .bind(plan.version - 1)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected();
+            if updated != 1 {
+                return Err(changed());
+            }
+            notify(
+                self.connection,
+                plan.key.as_str(),
+                &plan.company_id,
+                &plan.assignee_user_id,
+                &plan.task_id,
+                plan.version,
+                "Task reassigned to you",
+                plan.now,
+            )
+            .await?;
+            let authority = authority_json(
+                &plan.company_id,
+                plan.branch_id.as_deref(),
+                plan.department_id.as_deref(),
+                &plan.actor_id,
+                &plan.assignment_id,
+            );
+            write_ledger(
+                self.connection,
+                plan.key.as_str(),
+                &plan.operation,
+                &plan.actor_id,
+                &plan.assignment_id,
+                &plan.record_id,
+                "task",
+                plan.version,
+                &plan.request_fingerprint,
+                &plan.receipt,
+                &authority,
+                plan.now,
+            )
+            .await?;
+            readback_task(
+                self.connection,
+                &plan.company_id,
+                &plan.task_id,
+                &plan.state,
+                plan.version,
+            )
+            .await?;
+            Ok(plan.receipt)
+        })
+    }
+
+    fn set_project<'a>(
+        &'a mut self,
+        plan: SetProjectTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        Box::pin(async move {
+            require_serializable(self.connection).await?;
+            let updated = sqlx::query(
+                "UPDATE staff_tasks SET project_id=$1,version=version+1,updated_at=$2 \
+                 WHERE id=$3 AND company_id=$4 AND version=$5",
+            )
+            .bind(&plan.project_id)
+            .bind(plan.now)
+            .bind(&plan.task_id)
+            .bind(&plan.company_id)
+            .bind(plan.version - 1)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected();
+            if updated != 1 {
+                return Err(changed());
+            }
+            notify(
+                self.connection,
+                plan.key.as_str(),
+                &plan.company_id,
+                &plan.assignee_user_id,
+                &plan.task_id,
+                plan.version,
+                "Task project updated",
+                plan.now,
+            )
+            .await?;
+            let authority = authority_json(
+                &plan.company_id,
+                plan.branch_id.as_deref(),
+                plan.department_id.as_deref(),
+                &plan.actor_id,
+                &plan.assignment_id,
+            );
+            write_ledger(
+                self.connection,
+                plan.key.as_str(),
+                &plan.operation,
+                &plan.actor_id,
+                &plan.assignment_id,
+                &plan.record_id,
+                "task",
+                plan.version,
+                &plan.request_fingerprint,
+                &plan.receipt,
+                &authority,
+                plan.now,
+            )
+            .await?;
+            readback_task(
+                self.connection,
+                &plan.company_id,
+                &plan.task_id,
+                &plan.state,
+                plan.version,
+            )
+            .await?;
+            Ok(plan.receipt)
+        })
+    }
+
     fn alert_rows<'a>(
         &'a mut self,
         now: i64,
@@ -963,6 +1327,72 @@ impl StaffTaskRepository for PgStaffTasks<'_> {
         })
     }
 
+    fn unblock<'a>(
+        &'a mut self,
+        plan: UnblockTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        Box::pin(async move {
+            require_serializable(self.connection).await?;
+            let updated = sqlx::query(
+                "UPDATE staff_tasks SET blocked_reason=NULL,version=version+1,\
+                 updated_at=$1 WHERE id=$2 AND company_id=$3 AND version=$4 AND blocked_reason IS NOT NULL",
+            )
+            .bind(plan.now)
+            .bind(&plan.task_id)
+            .bind(&plan.company_id)
+            .bind(plan.version - 1)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected();
+            if updated != 1 {
+                return Err(changed());
+            }
+            notify(
+                self.connection,
+                plan.key.as_str(),
+                &plan.company_id,
+                &plan.assignee_user_id,
+                &plan.task_id,
+                plan.version,
+                "Task blocker resolved",
+                plan.now,
+            )
+            .await?;
+            let authority = authority_json(
+                &plan.company_id,
+                plan.branch_id.as_deref(),
+                plan.department_id.as_deref(),
+                &plan.actor_id,
+                &plan.assignment_id,
+            );
+            write_ledger(
+                self.connection,
+                plan.key.as_str(),
+                &plan.operation,
+                &plan.actor_id,
+                &plan.assignment_id,
+                &plan.record_id,
+                "task",
+                plan.version,
+                &plan.request_fingerprint,
+                &plan.receipt,
+                &authority,
+                plan.now,
+            )
+            .await?;
+            readback_task(
+                self.connection,
+                &plan.company_id,
+                &plan.task_id,
+                &plan.state,
+                plan.version,
+            )
+            .await?;
+            Ok(plan.receipt)
+        })
+    }
+
     fn stage_alert<'a>(&'a mut self, plan: AlertPlan) -> StaffTaskFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let inserted = sqlx::query(
@@ -984,6 +1414,73 @@ impl StaffTaskRepository for PgStaffTasks<'_> {
             .await?
             .rows_affected();
             Ok(inserted == 1)
+        })
+    }
+
+    fn reschedule<'a>(
+        &'a mut self,
+        plan: RescheduleTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        Box::pin(async move {
+            require_serializable(self.connection).await?;
+            let updated = sqlx::query(
+                "UPDATE staff_tasks SET due_at=$1,version=version+1,updated_at=$2 \
+                 WHERE id=$3 AND company_id=$4 AND version=$5",
+            )
+            .bind(plan.due_at)
+            .bind(plan.now)
+            .bind(&plan.task_id)
+            .bind(&plan.company_id)
+            .bind(plan.version - 1)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected();
+            if updated != 1 {
+                return Err(changed());
+            }
+            notify(
+                self.connection,
+                plan.key.as_str(),
+                &plan.company_id,
+                &plan.assignee_user_id,
+                &plan.task_id,
+                plan.version,
+                "Task due date updated",
+                plan.now,
+            )
+            .await?;
+            let authority = authority_json(
+                &plan.company_id,
+                plan.branch_id.as_deref(),
+                plan.department_id.as_deref(),
+                &plan.actor_id,
+                &plan.assignment_id,
+            );
+            write_ledger(
+                self.connection,
+                plan.key.as_str(),
+                &plan.operation,
+                &plan.actor_id,
+                &plan.assignment_id,
+                &plan.record_id,
+                "task",
+                plan.version,
+                &plan.request_fingerprint,
+                &plan.receipt,
+                &authority,
+                plan.now,
+            )
+            .await?;
+            readback_task(
+                self.connection,
+                &plan.company_id,
+                &plan.task_id,
+                &plan.state,
+                plan.version,
+            )
+            .await?;
+            Ok(plan.receipt)
         })
     }
 }
@@ -1054,4 +1551,56 @@ pub async fn read_staff_task_record_origin(
         template_id: source.template_id,
         post_id: source.origin_post_id,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gated_list_query_filters_project_rows_before_limit() {
+        let sql = list_query(false);
+        let gate = sql.find("AND t.project_id IS NULL").expect("project gate");
+        let subquery_order = sql
+            .find("ORDER BY sd.created_at DESC,sd.id DESC LIMIT 1")
+            .expect("delegation subquery order by");
+        let outer = format!("ORDER BY t.updated_at DESC,t.id LIMIT {}", MAX_LIST + 1);
+        let outer_order = sql.find(&outer).expect("outer order by/limit");
+        let outer_limit = sql
+            .find(&format!("LIMIT {}", MAX_LIST + 1))
+            .expect("outer limit");
+        assert!(subquery_order < gate);
+        assert!(gate < outer_order);
+        assert!(gate < outer_limit);
+        assert!(sql.contains("($2::text IS NULL OR t.project_id=$2)"));
+    }
+
+    #[test]
+    fn ungated_list_query_preserves_project_rows() {
+        assert!(!list_query(true).contains("AND t.project_id IS NULL"));
+    }
+
+    #[test]
+    fn inbox_query_scopes_to_assignee_or_active_delegate_before_limit() {
+        let sql = inbox_query(false);
+        let assignee = sql
+            .find("iam_same_person($6,t.assignee_user_id,t.company_id)")
+            .expect("assignee predicate");
+        let delegate = sql
+            .find("iam_same_person($6,sd.delegate_user_id,sd.company_id)")
+            .expect("delegate predicate");
+        let gate = sql.find("AND t.project_id IS NULL").expect("project gate");
+        let outer = format!("ORDER BY t.updated_at DESC,t.id LIMIT {}", MAX_LIST + 1);
+        let outer_order = sql.find(&outer).expect("outer order by/limit");
+        assert!(assignee < delegate);
+        assert!(delegate < gate);
+        assert!(gate < outer_order);
+        assert!(sql.contains("sd.status='active'"));
+        assert!(sql.contains("($2::text IS NULL OR t.project_id=$2)"));
+    }
+
+    #[test]
+    fn ungated_inbox_query_preserves_project_rows() {
+        assert!(!inbox_query(true).contains("AND t.project_id IS NULL"));
+    }
 }

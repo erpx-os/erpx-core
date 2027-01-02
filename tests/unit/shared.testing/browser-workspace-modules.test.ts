@@ -28,6 +28,7 @@ it('refuses product visibility fixtures outside their declared disposable databa
  await expect(attempt(owned,['apps'],{...cohort,run:'bbbbbbbbbbbb'})).rejects.toThrow('DISPOSABLE_PRODUCT_WORKSPACE_FIXTURE_REQUIRED');
  await expect(attempt(owned,['apps'],{...cohort,companies:{}})).rejects.toThrow('DISPOSABLE_PRODUCT_WORKSPACE_FIXTURE_REQUIRED');
  expect(transaction).not.toHaveBeenCalled();
+ await expect(attempt(owned,['service'])).resolves.toBeUndefined();
 });
 
 async function fixture(){

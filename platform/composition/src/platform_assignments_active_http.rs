@@ -12,7 +12,8 @@ use erpx_identity_access_server::public::{
     erpx_manage_authority::{ManageErpxRequest, ManageHeaders},
     platform_assignments_active::{
         PlatformAssignmentsActivePort, PlatformSelectFuture, PlatformSelectInput,
-        PlatformSelectedFuture, read_platform_assignment_selected, select_platform_assignment,
+        PlatformSelectRequest, PlatformSelectedFuture, read_platform_assignment_selected,
+        select_platform_assignment,
     },
     work_context::HoldingWorkContextInspector,
 };
@@ -108,7 +109,7 @@ pub struct PlatformAssignmentsActiveBackend {
     control: DatabasePool,
     holding: DatabasePool,
     inspector: Arc<HoldingWorkContextInspector>,
-    preferences: crate::native_account_preferences::NativeAccountPreferenceService<SharedClock>,
+    preferences: crate::workspace_preferences::NativeAccountPreferenceService<SharedClock>,
     clock: Arc<dyn Clock + Send + Sync>,
     is_admin_host: bool,
 }
@@ -123,7 +124,7 @@ impl PlatformAssignmentsActiveBackend {
         clock: Arc<dyn Clock + Send + Sync>,
         is_admin_host: bool,
     ) -> Self {
-        let preferences = crate::native_account_preferences::NativeAccountPreferenceService {
+        let preferences = crate::workspace_preferences::NativeAccountPreferenceService {
             control: control.clone(),
             inspector: inspector.clone(),
             policy: policy.clone(),
@@ -189,7 +190,7 @@ impl PlatformAssignmentsActiveBackend {
         if let Some(front) =
             header_value(headers, "x-erpx-front-company").filter(|value| !value.is_empty())
         {
-            let companies = crate::native_work_roles::companies(
+            let companies = crate::work_roles::companies(
                 &self.inspector,
                 host,
                 proof,
@@ -215,7 +216,7 @@ impl PlatformAssignmentsActiveBackend {
         if let Some(company) = preferences.company {
             return Ok(company.company_id);
         }
-        let companies = crate::native_work_roles::companies(
+        let companies = crate::work_roles::companies(
             &self.inspector,
             host,
             proof,
@@ -315,11 +316,13 @@ impl PlatformAssignmentsActivePort for PlatformAssignmentsActiveBackend {
                                             control,
                                             &mut *holding,
                                             &input,
-                                            &body,
-                                            origin.as_deref(),
-                                            &expected_origin,
-                                            &key,
-                                            now,
+                                            PlatformSelectRequest {
+                                                body: &body,
+                                                origin: origin.as_deref(),
+                                                expected_origin: &expected_origin,
+                                                idempotency_key: &key,
+                                                now,
+                                            },
                                         )
                                         .await
                                         .map_err(PgTransactionError::Business)

@@ -1,7 +1,7 @@
 //! Native Finance planning (plans) commands.
 pub use crate::adapters::finance_plan_command::{
     BudgetCsvImportInput, BudgetEditionInput, BudgetLineInput, CashFlowClassInput,
-    CashFlowInput, CashFlowResult, CashFlowTraceRow, DecidedPlanResult,
+    CashFlowInput, CashFlowResult, CashFlowTraceRow, DecidedPlanResult, DecidePlan,
     FinancePlanCommandActor, FinancePlanCommandFacts, FinancialReportInput,
     ForecastEditionInput, ForecastLineInput, PlanDecisionInput, PreparedPlanResult,
     ReportRowInput, ReportSnapshotInput, ReportValueRow, SnapshotResult, decide_finance_plan,

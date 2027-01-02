@@ -58,7 +58,7 @@ pub fn pay_access_required() -> BusinessError {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -103,7 +103,7 @@ impl DefaultPayInput {
     /// Parity with `positionPayInput` in the retained domain schema.
     pub fn validate(&self) -> Result<(), BusinessError> {
         if !valid_id(&self.pay_group_id)
-            || self.currency.len() != 3
+            || self.currency.chars().count() != 3
             || !(0..=MAX_SAFE).contains(&self.monthly_amount)
             || self.expected_version < 0
             || self.expected_version > MAX_SAFE

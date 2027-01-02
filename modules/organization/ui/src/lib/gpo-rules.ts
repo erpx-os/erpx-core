@@ -28,7 +28,7 @@ export type GpoRulePreview = {
 export type GpoRulesOverview = {
   rules: GpoRule[];
   effectiveByPosition: Record<string, EffectiveGpoRule[]>;
-  tasks: { positionId: string; positionName: string; version: number; status: "pending" | "blocked" | "completed" | "not_required"; reason: string | null; mappingCount: number; verifiedCount: number }[];
+  tasks: { positionId: string; positionName: string; version: number; policyVersion: number; status: "pending" | "blocked" | "completed" | "not_required"; reason: string | null; mappingCount: number; verifiedCount: number }[];
   jobs: { id: string; rule_id: string | null; position_id: string; person_id: string; engagement_id: string | null; account_id: string | null; connection_id: string; revision: number; desired_action: "add" | "remove"; status: string; version: number; last_error: string | null; directory_observed_at: number | null; endpoint_observed_at: number | null }[];
   canManage: boolean;
 };

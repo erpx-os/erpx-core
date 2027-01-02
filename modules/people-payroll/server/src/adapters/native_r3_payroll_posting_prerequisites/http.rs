@@ -242,14 +242,14 @@ fn pair(state: &PostingState, headers: &HeaderMap, slug: &str) -> Result<Pair, B
 }
 
 fn check_origin(pair: &Pair, headers: &HeaderMap) -> Result<(), BusinessError> {
-    if let Some(origin) = unique_header(headers, ORIGIN_HEADER)? {
-        if origin != pair.target.origin {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ORIGIN_FORBIDDEN",
-                "Use the application origin for this action.",
-            ));
-        }
+    if let Some(origin) = unique_header(headers, ORIGIN_HEADER)?
+        && origin != pair.target.origin
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "ORIGIN_FORBIDDEN",
+            "Use the application origin for this action.",
+        ));
     }
     Ok(())
 }
@@ -634,17 +634,17 @@ fn percent_decode(value: &str) -> String {
 /// then the strict selection schema applies.
 fn selection_from_query(request: &Request) -> Result<Option<String>, BusinessError> {
     let mut object = serde_json::Map::new();
-    if let Some(query) = request.uri().query() {
-        if !query.is_empty() {
-            let mut seen = std::collections::BTreeSet::new();
-            for pair in query.split('&') {
-                let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
-                let key = percent_decode(raw_key);
-                if !seen.insert(key.clone()) {
-                    return Err(invalid("VALIDATION_FAILED", "Select one Payroll group."));
-                }
-                object.insert(key, Value::String(percent_decode(raw_value)));
+    if let Some(query) = request.uri().query()
+        && !query.is_empty()
+    {
+        let mut seen = std::collections::BTreeSet::new();
+        for pair in query.split('&') {
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode(raw_key);
+            if !seen.insert(key.clone()) {
+                return Err(invalid("VALIDATION_FAILED", "Select one Payroll group."));
             }
+            object.insert(key, Value::String(percent_decode(raw_value)));
         }
     }
     parse_prerequisite_selection(&Value::Object(object))

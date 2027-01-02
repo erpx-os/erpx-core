@@ -198,6 +198,33 @@ async fn composed_target(
     .await
 }
 
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate =
+                WorkflowInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
 fn visible(
     pool: DatabasePool,
     user_id: &str,
@@ -828,6 +855,229 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revocation_hides_same_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "user-2", "staff_task_alert", "t-1")
+            .await
+            .expect("assignee resolves their task alert");
+        assert_eq!(target.href.as_deref(), Some("/staff-tasks/t-1"));
+        sqlx::query("UPDATE staff_tasks SET assignee_user_id='user-9' WHERE id='t-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-2",
+                    "staff_task_alert",
+                    "t-1",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            ),
+            ("TASK_NOT_FOUND", "Task not found.")
+        );
+        let target = visible(pool.clone(), "user-1", "staff_task_alert", "t-1")
+            .await
+            .expect("creator still resolves the same task alert");
+        assert_eq!(target.href.as_deref(), Some("/staff-tasks/t-1"));
+        let target = visible(pool.clone(), "user-1", "maintenance_work", "wo-1")
+            .await
+            .expect("scoped work order resolves");
+        assert_eq!(target.href.as_deref(), Some("/maintenance/wo-1"));
+        sqlx::query("UPDATE assignments SET role='no_read' WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "maintenance_work",
+                    "wo-1",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        let target = visible(pool.clone(), "user-1", "staff_task_alert", "t-1")
+            .await
+            .expect("creator resolves the task alert after the role change");
+        assert_eq!(target.href.as_deref(), Some("/staff-tasks/t-1"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','wf_reader','[\"maintenance\",\"projects\",\"collaboration\"]','co',0,9007199254740991,2,'holding'), \
+             ('grant-2x','user-2','no_read','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let scoped = [
+            ("maintenance_work", "wo-1", "/maintenance/wo-1"),
+            (
+                "maintenance_plan",
+                "plan-1",
+                "/maintenance/plans/plan-1",
+            ),
+            (
+                "project_handoff",
+                "hand-1",
+                "/projects/proj-1#project-structure",
+            ),
+            (
+                "supplier_batch",
+                "batch-1",
+                "/finance/supplier-batches/batch-1",
+            ),
+        ];
+        for (source_type, source_id, href) in scoped {
+            let target = pinned_target(
+                pool.clone(),
+                "user-2",
+                source_type,
+                source_id,
+                Some("grant-2"),
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("pinned {source_type} must resolve"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        let target = pinned_target(pool.clone(), "user-2", "handbook", "art-1", Some("grant-2"))
+            .await
+            .unwrap()
+            .expect("pinned handbook resolves");
+        assert_eq!(target.href.as_deref(), Some("/handbook/art-1"));
+        for (source_type, source_id, _) in scoped {
+            let denied_code = if source_type == "supplier_batch" {
+                (
+                    "COMPANY_TREASURY_REQUIRED",
+                    "Use a Company finance assignment for supplier bank batches.",
+                )
+            } else {
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission.",
+                )
+            };
+            assert_eq!(
+                denied(
+                    &composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-2",
+                        source_type,
+                        source_id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await
+                ),
+                denied_code,
+                "{source_type}"
+            );
+        }
+        for (source_type, source_id, href) in scoped {
+            let target = pinned_target(
+                pool.clone(),
+                "user-1",
+                source_type,
+                source_id,
+                Some("grant-1"),
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("pinned {source_type} must resolve"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        let target = pinned_target(pool.clone(), "user-1", "handbook", "art-1", Some("grant-1"))
+            .await
+            .unwrap()
+            .expect("pinned handbook resolves");
+        assert_eq!(target.href.as_deref(), Some("/handbook/art-1?edit=1"));
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id, _) in scoped {
+            assert!(
+                pinned_target(
+                    pool.clone(),
+                    "user-1",
+                    source_type,
+                    source_id,
+                    Some("grant-1"),
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "revoked pin drops {source_type} despite grant-1b"
+            );
+        }
+        assert!(
+            pinned_target(pool.clone(), "user-1", "handbook", "art-1", Some("grant-1"))
+                .await
+                .unwrap()
+                .is_none(),
+            "revoked pin drops handbook despite grant-1b"
+        );
+        for (source_type, source_id, href) in scoped {
+            let target = composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("unpinned {source_type} must resolve"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        let target = visible(pool.clone(), "user-1", "handbook", "art-1")
+            .await
+            .expect("unpinned handbook resolves through grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/handbook/art-1?edit=1"));
     })
     .await;
 }

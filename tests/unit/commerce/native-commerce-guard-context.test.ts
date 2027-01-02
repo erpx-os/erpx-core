@@ -56,9 +56,13 @@ vi.mock('@erpx/collaboration-server/adapters/native-owner-write', () => ({
 vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () => ({
   nativeCollaborationCommand: async () => ({}),
 }));
+vi.mock('../../../modules/commerce/server/src/adapters/native-owner-write', () => ({
+  nativeCommerceCommand: async () => ({}),
+}));
 
 import { nativeCommerceGuard, nativeCommerceWriteStatement } from '../../../modules/commerce/server/src/adapters/native-commerce-read';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
+import { nativeCommerceCommandCommit } from '../../../modules/commerce/server/src/adapters/native-commerce-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
 // Owner-planned statements returned by the stubbed native transport.
@@ -243,6 +247,51 @@ describe('nativeCommerceGuard through the Collaboration guard flush', () => {
     const effects = [foreign.prepare('foreign-sql'), guard(captured)] as unknown as SqlStatement[];
     await expect(nativeCollaborationCommit(asDb(caller), actor, 'flush-key', 'guard.flush', {}, 'record-1', 1, {}, effects)).rejects.toThrow('CROSS_DATABASE_TRANSACTION');
     expect(workflow.calls).toHaveLength(0);
+  });
+});
+
+type MarkerContext = { companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number };
+function marker(label: string, guardOnly = false) {
+  let context: MarkerContext | undefined;
+  const descriptor = {
+    ...(guardOnly ? { __nativeGuard: true as const } : { __nativeWrite: true as const }),
+    kind: label,
+    values: [] as unknown[],
+    get context() { return context; },
+    withContext(next: MarkerContext) { context = next; return descriptor; },
+    bind() { return descriptor; },
+    async run() { return workflow.result; },
+    async first() { await descriptor.run(); return null; },
+    async all() { return descriptor.run(); },
+    async raw() { return [] as unknown[]; },
+  };
+  return descriptor;
+}
+const commerceActor = { companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', role: 'admin', authority: {}, branchId: null, departmentId: null } as unknown as Parameters<typeof nativeCommerceCommandCommit>[1];
+const companyOnlyActor = { companyId: 'company-1', role: 'admin', authority: {}, branchId: null, departmentId: null } as unknown as Parameters<typeof nativeCommerceCommandCommit>[1];
+
+describe('nativeCommerceCommandCommit actor context', () => {
+  it('injects the full actor and key into marked write and guard descriptors', async () => {
+    const caller = fakeDb('caller');
+    const write = marker('commerce-write');
+    const guardMarker = marker('commerce-guard', true);
+    await nativeCommerceCommandCommit(asDb(caller), commerceActor, 'commerce-flush-key-1', 'commerce.guard.flush', {}, 'record-1', 1, {}, [write, guardMarker] as unknown as SqlStatement[]);
+    for (const item of [write, guardMarker]) {
+      expect(item.context).toMatchObject({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'commerce-flush-key-1' });
+      expect(item.context?.db).toBe(asDb(caller));
+      expect(typeof item.context?.now).toBe('number');
+    }
+  });
+
+  it('forwards no fabricated actor fields for a company-only actor', async () => {
+    const caller = fakeDb('caller');
+    const write = marker('commerce-write');
+    await nativeCommerceCommandCommit(asDb(caller), companyOnlyActor, 'commerce-flush-key-1', 'commerce.guard.flush', {}, 'record-1', 1, {}, [write] as unknown as SqlStatement[]);
+    expect(write.context?.companyId).toBe('company-1');
+    expect(write.context?.db).toBe(asDb(caller));
+    expect(write.context?.key).toBe('commerce-flush-key-1');
+    expect(write.context?.userId).toBeUndefined();
+    expect(write.context?.assignmentId).toBeUndefined();
   });
 });
 

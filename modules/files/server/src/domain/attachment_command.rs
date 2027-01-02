@@ -327,11 +327,10 @@ fn is_js_whitespace(value: char) -> bool {
     )
 }
 
-/// Match the TypeScript writer's `reason.trim()` and UTF-16 length policy so a
 /// native retry is byte-for-byte the same audit payload.
 pub fn normalize_withdrawal_reason(raw: &str) -> Result<String, BusinessError> {
     let text = raw.trim_matches(is_js_whitespace);
-    let units = text.encode_utf16().count();
+    let units = text.chars().count();
     if !(MIN_WITHDRAWAL_REASON_UNITS..=MAX_WITHDRAWAL_REASON_UNITS).contains(&units) {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,

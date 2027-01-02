@@ -6,7 +6,7 @@ import {calendarManualSourceReadLocks,requireCalendarReminderRecordAuthority} fr
 import {calendarAppointmentVersion,calendarReminderConfiguration,requireCalendarReminderBinding} from './reminder-authority';
 import {nativeWorkFirst,WP_RD_CALENDAR_OCCURRENCE_EXCEPTION,WP_RD_CALENDAR_REMINDER_SOURCE} from '../native-work-plan';
 import {checkPurchasedCapability, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';

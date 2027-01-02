@@ -60,15 +60,22 @@ describe('Identity access read-tail r18 single-id user attribute family', () => 
     expect(readAbsent('adapters/workflow-command-authority.ts')).toContain("'pc_assignment_share'");
     expect(readAbsent('adapters/product-sso-store.ts')).not.toContain('FOR UPDATE');
     expect(readAbsent('adapters/account_sso_postgres.rs')).toContain('FOR UPDATE');
-    // Earlier-round iam-probe helpers are retired in lane 142 (only the
-    // live revoked-session probe remains in iam-probe-sql.ts).
     for (const h of [
       'roleAllowsSql', 'samePersonSql', 'samePersonQuerySql', 'assignmentActiveQuerySql',
       'memberForShareSql', 'protectedMigrationIdentitySql', 'activeRecipientsSql',
       'idNameByUserIdsSql', 'verifiedUserEmailSql', 'idNameEmailByUserIdsSql', 'publishedRoleSql',
       'grantProbeSql',
     ]) expect((sqlSrc.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length).toBe(0);
-    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    const recordSrc18 = readAbsent('adapters/record-source-authority.ts');
+    expect(recordSrc18).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((recordSrc18.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
+    const port18 = readAbsent('adapters/control_read_plan.rs');
+    expect(port18).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port18).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(port18).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id="');
+    expect(port18).toContain('28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914');
   });
 });
 

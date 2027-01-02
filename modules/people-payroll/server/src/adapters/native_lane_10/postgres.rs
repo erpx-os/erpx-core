@@ -5,6 +5,7 @@
 
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::BusinessError;
+#[cfg(test)]
 use sha2::Digest;
 use sqlx::Row;
 

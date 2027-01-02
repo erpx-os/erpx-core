@@ -20,6 +20,12 @@ pub struct NativeReadStatement {
     pub bind_count: usize,
 }
 
+pub use crate::domain::executive::{
+    RD_DUPLICATE_REVIEWS_PENDING, RD_EXEC_DUPLICATE_READ, RD_EXEC_DUPLICATE_SEARCH,
+    RD_EXEC_IDENTITY_READ, RD_EXEC_IDENTITY_SEARCH, RD_IDENTITY_CHANGE_EVENTS_ACTION,
+    RD_IDENTITY_CHANGE_EVENTS_MONTH,
+};
+
 /// Native successor of the TypeScript `sales-review-counts` read. The owner
 /// plans the literal; the caller binds `[companyId, companyId, companyId,
 /// branchId, branchId, departmentId, departmentId]` on its open unit.
@@ -111,7 +117,6 @@ const READ_ACCESS_IDENTITIES: NativeReadStatement = NativeReadStatement {
 /// caller binds `[companyId]` on its own unit and reuses the exact planned
 /// statement for executive source drill-down. It is a distinct owner-local
 /// count read, not the duplicate review-history event read.
-pub const RD_DUPLICATE_REVIEWS_PENDING: &str = "customer_authority_rd_duplicate_reviews_pending";
 
 const SQL_RD_DUPLICATE_REVIEWS_PENDING: &str = "SELECT 'Pending reviews' label,count(*)::text value FROM customer_duplicate_reviews WHERE company_id=$1 AND status='pending'";
 
@@ -127,10 +132,6 @@ const READ_DUPLICATE_REVIEWS_PENDING: NativeReadStatement = NativeReadStatement 
 /// statement for executive source drill-down. The month/default and action
 /// breakdowns are distinct owner-local fixed statements; no TypeScript mirror
 /// remains for either.
-pub const RD_IDENTITY_CHANGE_EVENTS_MONTH: &str =
-    "customer_authority_rd_identity_change_events_month";
-pub const RD_IDENTITY_CHANGE_EVENTS_ACTION: &str =
-    "customer_authority_rd_identity_change_events_action";
 
 const SQL_RD_IDENTITY_CHANGE_EVENTS_MONTH: &str = concat!(
     "SELECT to_char(to_timestamp(e.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value ",
@@ -582,10 +583,6 @@ const SQL_RD_ACCESS_ROWS: &str = concat!(
 /// limit; point callers bind the Company plus the row identity. Optional filters
 /// are SQL NULLs, so the statement stays fixed while preserving the retired
 /// predicate semantics and result shape.
-pub const RD_EXEC_DUPLICATE_SEARCH: &str = "customer_authority_rd_exec_duplicate_search";
-pub const RD_EXEC_DUPLICATE_READ: &str = "customer_authority_rd_exec_duplicate_read";
-pub const RD_EXEC_IDENTITY_SEARCH: &str = "customer_authority_rd_exec_identity_search";
-pub const RD_EXEC_IDENTITY_READ: &str = "customer_authority_rd_exec_identity_read";
 
 const SQL_RD_EXEC_DUPLICATE_SEARCH: &str = concat!(
     "SELECT r.id,l.name left_name,l.code left_code,q.name right_name,q.code right_code,r.status,r.created_at,r.upda",
@@ -654,7 +651,7 @@ const SQL_RD_EXEC_IDENTITY_READ: &str = concat!(
 pub const RD_PORTAL_RELEASE_ALLOWED: &str = "customer_authority_rd_portal_release_allowed";
 
 const SQL_RD_PORTAL_RELEASE_ALLOWED: &str =
-    concat!("SELECT TRUE allowed FROM (SELECT $1::text company_id) portal_release_gate\n",);
+    "SELECT TRUE allowed FROM (SELECT $1::text company_id) portal_release_gate\n";
 
 /// Native successor of the TypeScript `portal-projection-unit.ts` customer
 /// document projection core. The caller binds `[email, userId, supportInstalled]`
@@ -834,7 +831,7 @@ const SQL_GD_PORTAL_FILE_STAFF_AUTHORITY: &str = concat!(
 );
 
 const SQL_GD_PORTAL_FILE_RELEASE: &str =
-    concat!("(SELECT TRUE FROM (SELECT $1::text company_id) portal_release_gate)\n",);
+    "(SELECT TRUE FROM (SELECT $1::text company_id) portal_release_gate)\n";
 
 const SQL_GD_PORTAL_BINDING_VERSION: &str = concat!(
     "EXISTS(SELECT 1 FROM customer_access_bindings WHERE id=$1 AND company_id=$2 AND version=$3 ",

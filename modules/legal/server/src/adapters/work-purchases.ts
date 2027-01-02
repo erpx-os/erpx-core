@@ -3,7 +3,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
-import {legalPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {legalPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {visibility} from "@erpx/legal-server/adapters/legal/access";
 import {legalReadScope} from "@erpx/legal-server/adapters/purchases";
 import {legalKindCapability} from "@erpx/legal-server/domain/purchases";

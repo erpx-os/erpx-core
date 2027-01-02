@@ -158,7 +158,7 @@ export async function sanitizedAttachmentPreview(
     const expectedMedia = media === "pdf" ? "jpeg" : "webp";
     if (
       response.source_checksum_sha256 !== checksum ||
-      response.libvips !== "8.18.7" ||
+      response.libvips !== "8.19.0" ||
       response.media !== expectedMedia ||
       typeof response.checksum_sha256 !== "string" ||
       (response.width ?? 0) < 1 ||

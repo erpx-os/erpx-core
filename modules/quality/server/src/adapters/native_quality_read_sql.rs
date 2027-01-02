@@ -18,10 +18,8 @@
 /// Allow-listed native Quality read kind: alert id to owning hold id.
 pub const RD_ALERT_HOLD_ID: &str = "quality_rd_alert_hold_id";
 
-/// Allow-listed native Quality read kind: unscoped hold id existence probe.
 pub const RD_HOLD_EXISTS: &str = "quality_rd_hold_exists";
 
-/// Allow-listed native Quality read kind: unscoped spec id existence probe.
 pub const RD_SPEC_EXISTS: &str = "quality_rd_spec_exists";
 
 /// Allow-listed native Quality read kind: spec attachment version CAS guard.
@@ -37,13 +35,13 @@ pub const RD_LEGACY_ATTACHMENT_SCOPE: &str = "quality_rd_legacy_attachment_scope
 pub const RD_ATTACHMENT_SPEC_SCOPE: &str = "quality_rd_attachment_spec_scope";
 
 /// Committed Quality alert lookup used by record purchase controls.
-const SQL_ALERT_HOLD_ID: &str = "SELECT hold_id FROM inventory_quality_alerts WHERE id=?";
+const SQL_ALERT_HOLD_ID: &str = "SELECT a.hold_id FROM inventory_quality_alerts a JOIN inventory_quality_holds h ON h.id=a.hold_id WHERE a.id=? AND h.company_id=?";
 
 /// Exact unaliased hold probe retired from the shared TypeScript id-exists helper.
-const SQL_HOLD_EXISTS: &str = "SELECT 1 FROM inventory_quality_holds WHERE id=?";
+const SQL_HOLD_EXISTS: &str = "SELECT 1 FROM inventory_quality_holds WHERE id=? AND company_id=?";
 
 /// Exact unaliased spec probe retired from the shared TypeScript id-exists helper.
-const SQL_SPEC_EXISTS: &str = "SELECT 1 FROM inventory_quality_specs WHERE id=?";
+const SQL_SPEC_EXISTS: &str = "SELECT 1 FROM inventory_quality_specs WHERE id=? AND company_id=?";
 
 /// Exact three-bind CAS wrapper retired from the operational attachment facts.
 const SQL_ATTACH_SPEC_CAS: &str =
@@ -631,28 +629,28 @@ const SQL_SUPPLY_PACKAGE_OBLIGATIONS: &str = r#"WITH scope AS(SELECT ?::text com
 
 /// Attachment-read current-scope probe retired from attachment-read (plain assignment).
 pub const RD_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN: &str = "quality_rd_attachment_read_current_scope_plain";
-const SQL_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
 
 /// Attachment-read current-scope probe retired from attachment-read (work-context authority).
 pub const RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY: &str = "quality_rd_attachment_read_current_scope_authority";
-const SQL_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#;
 
 /// Attachment-read current-scope probe retired from attachment-read (HR seat version).
 pub const RD_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT: &str = "quality_rd_attachment_read_current_scope_hrseat";
-const SQL_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
 
 /// Attachment-read current-scope probe retired from attachment-read (authority + HR seat).
 pub const RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT: &str = "quality_rd_attachment_read_current_scope_authority_hrseat";
-const SQL_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+const SQL_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT: &str = r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#;
@@ -916,19 +914,19 @@ pub struct QualityReadStatement {
 const READ_ALERT_HOLD_ID: QualityReadStatement = QualityReadStatement {
     kind: RD_ALERT_HOLD_ID,
     sql: SQL_ALERT_HOLD_ID,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 const READ_HOLD_EXISTS: QualityReadStatement = QualityReadStatement {
     kind: RD_HOLD_EXISTS,
     sql: SQL_HOLD_EXISTS,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 const READ_SPEC_EXISTS: QualityReadStatement = QualityReadStatement {
     kind: RD_SPEC_EXISTS,
     sql: SQL_SPEC_EXISTS,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 const READ_ATTACH_SPEC_CAS: QualityReadStatement = QualityReadStatement {
@@ -1340,6 +1338,23 @@ pub fn plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
     }
 }
 
+pub fn read_plan_statement(kind: &str) -> Option<&'static QualityReadStatement> {
+    if matches!(
+        kind,
+        RD_RECORD_SOURCE_RELEVANT_RECORDS
+            | RD_RECORD_SOURCE_RELEVANT_STAFF
+            | RD_RECORD_SOURCE_RELEVANT_INBOX
+    ) {
+        return None;
+    }
+    let statement = plan_statement(kind)?;
+    let head = statement.sql.trim_start().to_ascii_uppercase();
+    if head.starts_with("INSERT") || head.starts_with("UPDATE") || head.starts_with("DELETE") {
+        return None;
+    }
+    Some(statement)
+}
+
 /// Resolve one committed data kind. The owner executes the returned statement
 /// on the registered Holding pool and returns the typed rows; the statement
 /// text never reaches a TypeScript caller.
@@ -1382,21 +1397,57 @@ mod tests {
 
     #[test]
     fn committed_alert_hold_id_read_is_exact() {
-        committed(RD_ALERT_HOLD_ID, SQL_ALERT_HOLD_ID, 1);
-        assert!(SQL_ALERT_HOLD_ID.starts_with("SELECT "));
-        assert!(!SQL_ALERT_HOLD_ID.contains("company_id"));
+        committed(RD_ALERT_HOLD_ID, SQL_ALERT_HOLD_ID, 2);
+        assert!(SQL_ALERT_HOLD_ID.starts_with("SELECT a.hold_id FROM "));
+        assert!(SQL_ALERT_HOLD_ID.contains("h.company_id=?"));
         assert!(!SQL_ALERT_HOLD_ID.contains("branch_id"));
     }
 
     #[test]
     fn hold_and_spec_existence_read_plans_are_exact() {
-        committed(RD_HOLD_EXISTS, SQL_HOLD_EXISTS, 1);
-        committed(RD_SPEC_EXISTS, SQL_SPEC_EXISTS, 1);
+        committed(RD_HOLD_EXISTS, SQL_HOLD_EXISTS, 2);
+        committed(RD_SPEC_EXISTS, SQL_SPEC_EXISTS, 2);
         for sql in [SQL_HOLD_EXISTS, SQL_SPEC_EXISTS] {
             assert!(sql.starts_with("SELECT 1 FROM "));
-            assert!(!sql.contains("company_id"));
+            assert!(sql.contains("company_id=?"));
             assert!(!sql.contains("branch_id"));
             assert!(!sql.contains(" IN ("));
+        }
+    }
+
+    #[test]
+    fn read_plan_surface_excludes_writes_fragments_and_data_kinds() {
+        for kind in [
+            RD_ATTACHMENT_SPEC_VERSION_STEP,
+            RD_CUSTOMER_RETURN_HOLD_SPEC_GUARD,
+            RD_CUSTOMER_RETURN_HOLD_INSERT,
+            RD_CUSTOMER_RETURN_HOLD_NOTIFICATION,
+            RD_RECORD_SOURCE_RELEVANT_RECORDS,
+            RD_RECORD_SOURCE_RELEVANT_STAFF,
+            RD_RECORD_SOURCE_RELEVANT_INBOX,
+            RD_ALERT_HOLD_ID,
+            RD_HOLD_EXISTS,
+            RD_SPEC_EXISTS,
+        ] {
+            assert!(read_plan_statement(kind).is_none(), "{kind}");
+            assert!(plan_statement(kind).is_some() || data_statement(kind).is_some(), "{kind}");
+        }
+        assert!(read_plan_statement("quality_rd_missing").is_none());
+        for kind in [
+            RD_ATTACH_SPEC_CAS,
+            RD_ATTACHMENT_DESCRIPTOR,
+            RD_LEGACY_ATTACHMENT_SCOPE,
+            RD_HOLD_SOURCE,
+            RD_CURRENT_SCOPE,
+            RD_ALERTS,
+            RD_CUSTOMER_RETURN_ACTIVE_SPEC,
+        ] {
+            let statement = read_plan_statement(kind).expect("read surface kind");
+            assert_eq!(statement.kind, kind);
+            let head = statement.sql.trim_start().to_ascii_uppercase();
+            assert!(!head.starts_with("INSERT"), "{kind}");
+            assert!(!head.starts_with("UPDATE"), "{kind}");
+            assert!(!head.starts_with("DELETE"), "{kind}");
         }
     }
 
@@ -1577,10 +1628,10 @@ mod tests {
         use sha2::{Digest, Sha256};
         let cases = [
             (RD_SUPPLY_PACKAGE_OBLIGATIONS, 2, "64542736679ae3e82a214d67cf3154e369808fae4ad1724e316719351a6ea53f"),
-            (RD_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN, 19, "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb"),
-            (RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY, 25, "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291"),
-            (RD_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT, 23, "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8"),
-            (RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT, 29, "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149"),
+            (RD_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN, 19, "c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6"),
+            (RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY, 25, "9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25"),
+            (RD_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT, 23, "9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b"),
+            (RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT, 29, "e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147"),
         ];
         for (kind, binds, hash) in cases {
             let plan = plan_statement(kind).expect("registered plan kind");

@@ -508,14 +508,13 @@ pub fn plan_money_carry(
         return Err(carry_source_invalid());
     }
     let offset = allocation_offset_units.map(BigInt::from);
-    if let Some(offset) = &offset {
-        if offset + &amount > source_amount {
+    if let Some(offset) = &offset
+        && offset + &amount > source_amount {
             return Err(BusinessError::invalid(
                 "MONEY_CARRY_ALLOCATION_EXCEEDS_SOURCE",
                 "The handoff allocation exceeds its original monetary source.",
             ));
         }
-    }
     let half = &source_amount / BigInt::from(2);
     let rounded = |value: &BigInt| (source_usd.clone() * value + &half) / &source_amount;
     let usd = match &offset {

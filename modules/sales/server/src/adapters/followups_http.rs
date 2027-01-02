@@ -10,7 +10,7 @@ use crate::domain::followups::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    body::to_bytes, get, header, post, serde_json,
+    body::to_bytes, header, post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, RecordId};
 use serde_json::Value;
@@ -119,9 +119,10 @@ fn workspace_unavailable() -> BusinessError {
     )
 }
 
+#[cfg(test)]
 fn valid_order_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .chars()
             .any(|char| char.is_control() || matches!(char, '/' | '\\' | '?' | '#'))
@@ -129,6 +130,7 @@ fn valid_order_id(value: &str) -> bool {
 
 /// Workspace view shape the TS route forwarder accepts: exact key subset,
 /// required view keys, array/boolean/object types (its `purchase` is optional).
+#[cfg(test)]
 fn valid_workspace(value: &Value) -> bool {
     value.as_object().is_some_and(|object| {
         object.keys().all(|key| {
@@ -162,7 +164,7 @@ fn valid_workspace(value: &Value) -> bool {
             && object
                 .get("userId")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+                .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && object.get("purchase").map_or(true, Value::is_object)
     })
 }
@@ -287,7 +289,7 @@ fn valid_receipt(value: &Value) -> bool {
             && object
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty() && value.len() <= 200)
+                .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && object
                 .get("version")
                 .and_then(Value::as_i64)
@@ -338,7 +340,7 @@ impl FollowupHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -398,7 +400,7 @@ impl FollowupHttpState {
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
         let key = CommandKey::new(raw)?;
-        if key.as_str().len() > COMMAND_KEY_MAX {
+        if key.as_str().chars().count() > COMMAND_KEY_MAX {
             return Err(request_invalid());
         }
         Ok(key.as_str().to_owned())
@@ -506,6 +508,7 @@ impl FollowupHttpState {
         Ok(response.value())
     }
 
+    #[cfg(test)]
     pub async fn workspace(
         &self,
         headers: &HeaderMap,
@@ -518,6 +521,7 @@ impl FollowupHttpState {
         }
     }
 
+    #[cfg(test)]
     async fn workspace_inner(
         &self,
         headers: &HeaderMap,

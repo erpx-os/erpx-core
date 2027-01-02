@@ -366,11 +366,11 @@ pub fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction
-            .is_some_and(|f| f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|f| f.is_empty() || f.chars().count() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid_quantity());
     }
@@ -380,7 +380,7 @@ pub fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
         0
     } else {
         fraction.parse::<i64>().map_err(|_| invalid_quantity())?
-            * 10_i64.pow(3 - fraction.len() as u32)
+            * 10_i64.pow(3 - fraction.chars().count() as u32)
     };
     let quantity = safe(whole * 1_000 + fraction)?;
     if quantity <= 0 || quantity > MAX_SAFE_UNITS {
@@ -391,7 +391,7 @@ pub fn positive_quantity(value: &str) -> Result<i64, BusinessError> {
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     if !bytes
@@ -1090,6 +1090,40 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{barred}");
+        }
+    }
+
+    #[test]
+    fn reject_by_independent_actor_is_allowed_and_preparer_separation_holds() {
+        let plan = plan_transition(
+            &transit_source(),
+            &post_input(),
+            TransferAction::Reject,
+            "approver",
+        )
+        .unwrap();
+        assert_eq!(plan.status, "rejected");
+        for barred in ["preparer", "creator"] {
+            let error = plan_transition(
+                &transit_source(),
+                &post_input(),
+                TransferAction::Reject,
+                barred,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{barred}");
+        }
+    }
+
+    #[test]
+    fn submit_and_cancel_require_the_preparer() {
+        let mut draft = transit_source();
+        draft.transfer.status = "draft".into();
+        for action in [TransferAction::Submit, TransferAction::Cancel] {
+            let plan = plan_transition(&draft, &post_input(), action, "preparer").unwrap();
+            assert_eq!(plan.status, action.status());
+            let error = plan_transition(&draft, &post_input(), action, "approver").unwrap_err();
+            assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{action:?}");
         }
     }
 }

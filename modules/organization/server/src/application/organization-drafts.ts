@@ -19,7 +19,7 @@ async function prepare(ports:OrganizationDraftPorts, actor: WorkContext, definit
   const data = await ports.data(actor), projected = projectOrganization(data, definition);
   const diff = organizationDraftDiff(data, definition), blockers = [...diff.flatMap(d => d.blockers.map(b => `${d.label}: ${b}`)), ...draftGraphBlockers(data, definition)];
   if (!definition.items.length) blockers.push("Add at least one change.");
-  if (definition.reason.trim().length < 3) blockers.push("Enter a reason of at least three characters.");
+  if ([...definition.reason.trim()].length < 3) blockers.push("Enter a reason of at least three characters.");
   const keys = relevant(data, definition), people = changedPeople(data, projected);
   if(people.some(person=>data.people.filter(other=>other.person_id===person.person_id).length!==1))blockers.push("Each affected person must have one current engagement.");
   const options = Object.keys(definition.managers).concat(Object.keys(definition.leave));

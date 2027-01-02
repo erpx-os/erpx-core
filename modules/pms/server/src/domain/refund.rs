@@ -772,20 +772,6 @@ pub fn require_finance_scope(
     actor.require_action("finance.read", now)
 }
 
-/// An approval must be independent of the requester and needs Property scope.
-pub fn require_independent_approval(
-    actor_id: &str,
-    requested_by: &str,
-) -> Result<(), BusinessError> {
-    if actor_id == requested_by {
-        return Err(forbidden(
-            "PMS_INDEPENDENT_REFUND_APPROVAL",
-            "A different PMS manager must approve the refund",
-        ));
-    }
-    Ok(())
-}
-
 /// The retained approval gate: Finance must have approved the online liability
 /// accounts before a refund may leave PMS.
 pub fn require_online_accounting(config_json: &str) -> Result<(), BusinessError> {
@@ -872,6 +858,7 @@ pub fn require_verified_receipt(
 }
 
 /// The provider refund result must match the approved request exactly.
+#[cfg(test)]
 pub fn require_provider_refund(
     amount: i64,
     status: &str,

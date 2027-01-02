@@ -124,6 +124,7 @@ fn provider_snapshot_wire_shape_is_exact() {
         settings_version: 5,
         model: "model".to_owned(),
         kind: AiProviderKind::Text,
+        funding_source: AiProviderFunding::Byok,
         deployment_digest: None,
     };
     let value: Value = serde_json::to_value(&snapshot).unwrap();
@@ -136,6 +137,7 @@ fn provider_snapshot_wire_shape_is_exact() {
             "settingsVersion": 5,
             "model": "model",
             "kind": "text",
+            "fundingSource": "byok",
         })
     );
 }

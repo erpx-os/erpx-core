@@ -66,23 +66,26 @@ where
         .await
 }
 
-async fn composed_target(
+async fn pinned_target(
     pool: DatabasePool,
     company_id: &str,
     user_id: &str,
     source_type: &str,
     source_id: &str,
+    assignment_id: Option<&str>,
 ) -> Option<InboxTarget> {
-    let (company_id, user_id, source_type, source_id) = (
+    let (company_id, user_id, source_type, source_id, assignment_id) = (
         company_id.to_owned(),
         user_id.to_owned(),
         source_type.to_owned(),
         source_id.to_owned(),
+        assignment_id.map(str::to_owned),
     );
     run(pool, move |connection| {
         Box::pin(async move {
             let mut targets =
-                PgInboxTargets::with_delegate(None, None, CalendarInboxTargets::new());
+                PgInboxTargets::with_delegate(None, None, CalendarInboxTargets::new())
+                    .assignment(assignment_id.as_deref());
             targets
                 .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
                 .await
@@ -90,6 +93,16 @@ async fn composed_target(
     })
     .await
     .unwrap()
+}
+
+async fn composed_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+) -> Option<InboxTarget> {
+    pinned_target(pool, company_id, user_id, source_type, source_id, None).await
 }
 
 #[tokio::test]
@@ -209,6 +222,60 @@ async fn uninvited_reader_and_foreign_company_see_nothing() {
 }
 
 #[tokio::test]
+async fn attendee_revocation_hides_same_appointment_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let visible = composed_target(
+            pool.clone(),
+            "co-1",
+            "user-1",
+            "calendar_appointment",
+            "seg/one two",
+        )
+        .await
+        .expect("attendee-only appointment must resolve before revocation");
+        assert_eq!(
+            visible.href.as_deref(),
+            Some("/calendar?event=appointment:seg%2Fone%20two")
+        );
+        let revoked = sqlx::query(
+            "DELETE FROM calendar_attendees WHERE appointment_id=$1 AND company_id=$2 AND user_id=$3",
+        )
+        .bind("seg/one two")
+        .bind("co-1")
+        .bind("user-1")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        assert!(
+            composed_target(
+                pool.clone(),
+                "co-1",
+                "user-1",
+                "calendar_appointment",
+                "seg/one two",
+            )
+            .await
+            .is_none(),
+            "revoked attendee must lose the same appointment delivery"
+        );
+        let removed = composed_target(
+            pool.clone(),
+            "co-1",
+            "user-1",
+            "calendar_removed",
+            "seg/one two",
+        )
+        .await
+        .expect("removed preview must survive attendee revocation");
+        assert_eq!(removed.href, None);
+        assert_eq!(removed.source, None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn removed_appointment_is_visible_without_href_or_source() {
     fixture::with_database(2, |pool| async move {
         seed(&pool).await;
@@ -317,6 +384,109 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
                 .await
                 .unwrap();
         assert_eq!((appointments, attendees), (3, 2));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_revocation_hides_calendar_targets() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','calendar_reader','Calendar reader',false,1,'active'); \
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','calendar_reader',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0); \
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1','user-1','calendar_reader','[]','co-1',0,9007199254740991,1,'holding'), \
+             ('grant-1b','user-1','calendar_reader','[]','co-1',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target = pinned_target(
+            pool.clone(),
+            "co-1",
+            "user-1",
+            "calendar_appointment",
+            "appt-1",
+            Some("grant-1"),
+        )
+        .await
+        .expect("pinned assignment must resolve the appointment before revocation");
+        assert_eq!(
+            target.href.as_deref(),
+            Some("/calendar?event=appointment:appt-1")
+        );
+        let removed = pinned_target(
+            pool.clone(),
+            "co-1",
+            "user-1",
+            "calendar_removed",
+            "appt-1",
+            Some("grant-1"),
+        )
+        .await
+        .expect("pinned assignment must resolve the removed preview before revocation");
+        assert_eq!(removed.href, None);
+        assert_eq!(removed.source, None);
+        let revoked = sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "co-1",
+                "user-1",
+                "calendar_appointment",
+                "appt-1",
+                Some("grant-1"),
+            )
+            .await
+            .is_none(),
+            "revoked pinned assignment must lose the appointment despite grant-1b"
+        );
+        assert!(
+            pinned_target(
+                pool.clone(),
+                "co-1",
+                "user-1",
+                "calendar_removed",
+                "appt-1",
+                Some("grant-1"),
+            )
+            .await
+            .is_none(),
+            "revoked pinned assignment must lose the removed preview despite grant-1b"
+        );
+        let target = composed_target(
+            pool.clone(),
+            "co-1",
+            "user-1",
+            "calendar_appointment",
+            "appt-1",
+        )
+        .await
+        .expect("unpinned resolution must still resolve the appointment");
+        assert_eq!(
+            target.href.as_deref(),
+            Some("/calendar?event=appointment:appt-1")
+        );
+        let removed = composed_target(
+            pool.clone(),
+            "co-1",
+            "user-1",
+            "calendar_removed",
+            "appt-1",
+        )
+        .await
+        .expect("unpinned resolution must still resolve the removed preview");
+        assert_eq!(removed.href, None);
+        assert_eq!(removed.source, None);
     })
     .await;
 }

@@ -40,6 +40,14 @@ pub fn configuration_invalid() -> BusinessError {
     )
 }
 
+pub fn unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_RECORDS_REQUEST_PAGE_UNAVAILABLE",
+        "The native Records request-page options read is unavailable.",
+    )
+}
+
 /// The current, composition-resolved actor facts the options read needs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RequestPageActor {

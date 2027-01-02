@@ -70,7 +70,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingWave2Backend<C> {
         Self { holding, clock }
     }
 
-    fn header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<&'a str, BusinessError> {
+    fn header(headers: &HeaderMap, name: HeaderName) -> Result<&str, BusinessError> {
         let mut values = headers.get_all(name).iter();
         let first = values.next();
         if values.next().is_some() {

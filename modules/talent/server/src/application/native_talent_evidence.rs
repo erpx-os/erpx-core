@@ -39,6 +39,9 @@ pub struct EvidenceQuery {
     pub branch_id: Option<String>,
     pub department_id: Option<String>,
     pub range: Option<EvidenceRange>,
+    pub actor_id: Option<String>,
+    pub assignment_id: Option<String>,
+    pub role: Option<String>,
 }
 
 impl EvidenceQuery {
@@ -60,10 +63,8 @@ impl EvidenceQuery {
         if metric.requires_range() && range.is_none() {
             return Err(range_required());
         }
-        if let Some(value) = range {
-            if value.from < 0 || value.to_exclusive < value.from {
-                return Err(invalid());
-            }
+        if range.is_some_and(|value| value.from < 0 || value.to_exclusive < value.from) {
+            return Err(invalid());
         }
         Ok(Self {
             metric,
@@ -72,7 +73,42 @@ impl EvidenceQuery {
             branch_id: branch_id.map(str::to_owned),
             department_id: department_id.map(str::to_owned),
             range,
+            actor_id: None,
+            assignment_id: None,
+            role: None,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_actor(
+        metric: EvidenceMetric,
+        record_id: &str,
+        company_id: &str,
+        branch_id: Option<&str>,
+        department_id: Option<&str>,
+        range: Option<EvidenceRange>,
+        actor_id: &str,
+        assignment_id: &str,
+        role: &str,
+    ) -> Result<Self, BusinessError> {
+        let mut query = Self::new(
+            metric,
+            record_id,
+            company_id,
+            branch_id,
+            department_id,
+            range,
+        )?;
+        validate_id(actor_id)?;
+        validate_optional_scope(Some(assignment_id))?;
+        validate_optional_scope(Some(role))?;
+        if assignment_id.is_empty() || role.is_empty() {
+            return Err(invalid());
+        }
+        query.actor_id = Some(actor_id.to_owned());
+        query.assignment_id = Some(assignment_id.to_owned());
+        query.role = Some(role.to_owned());
+        Ok(query)
     }
 }
 
@@ -127,61 +163,79 @@ mod tests {
 
     #[test]
     fn query_validates_every_wire_fact_before_reaching_the_owner() {
-        let range = Some(EvidenceRange { from: 1, to_exclusive: 2 });
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::OpenRequisitions,
-            "req-1",
-            "company-1",
-            None,
-            None,
-            None,
-        )
-        .is_ok());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::ApplicationStageCounts,
-            "app-1",
-            "company-1",
-            Some("branch-1"),
-            None,
-            range,
-        )
-        .is_ok());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::ApplicationStageCounts,
-            "app-1",
-            "company-1",
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::OpenRequisitions,
-            "bad id!",
-            "company-1",
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::OpenRequisitions,
-            "req-1",
-            "",
-            None,
-            None,
-            None,
-        )
-        .is_err());
-        assert!(EvidenceQuery::new(
-            EvidenceMetric::ApplicationStageCounts,
-            "app-1",
-            "company-1",
-            None,
-            None,
-            Some(EvidenceRange { from: 2, to_exclusive: 1 }),
-        )
-        .is_err());
+        let range = Some(EvidenceRange {
+            from: 1,
+            to_exclusive: 2,
+        });
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::OpenRequisitions,
+                "req-1",
+                "company-1",
+                None,
+                None,
+                None,
+            )
+            .is_ok()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::ApplicationStageCounts,
+                "app-1",
+                "company-1",
+                Some("branch-1"),
+                None,
+                range,
+            )
+            .is_ok()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::ApplicationStageCounts,
+                "app-1",
+                "company-1",
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::OpenRequisitions,
+                "bad id!",
+                "company-1",
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::OpenRequisitions,
+                "req-1",
+                "",
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            EvidenceQuery::new(
+                EvidenceMetric::ApplicationStageCounts,
+                "app-1",
+                "company-1",
+                None,
+                None,
+                Some(EvidenceRange {
+                    from: 2,
+                    to_exclusive: 1
+                }),
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -214,7 +268,10 @@ mod tests {
             "company-1",
             None,
             None,
-            Some(EvidenceRange { from: 1, to_exclusive: 2 }),
+            Some(EvidenceRange {
+                from: 1,
+                to_exclusive: 2,
+            }),
         )
         .unwrap();
         assert!(handler.handle(query).await.unwrap().is_none());

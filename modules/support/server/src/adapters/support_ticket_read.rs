@@ -42,6 +42,11 @@ pub struct SupportTicketWorkspaceRow {
     pub updated_at: i64,
     pub source_kind: String,
     pub source_record_json: Option<String>,
+    pub issue: Option<String>,
+    pub resolution: Option<String>,
+    pub owner_name: Option<String>,
+    pub customer_name: Option<String>,
+    pub order_number: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +84,7 @@ pub fn parse_source_link(raw: &str) -> Option<SupportSourceReference> {
     let id = value["id"].as_str()?;
     if kind.is_empty()
         || id.is_empty()
-        || id.encode_utf16().count() > 180
+        || id.chars().count() > 180
         || id.contains('\0')
     {
         return None;
@@ -137,20 +142,25 @@ fn reviewer_count() -> &'static str {
     "(SELECT COUNT(DISTINCT m.user_id) FROM assignments m WHERE m.company_id=t.company_id AND m.user_id<>t.owner_id AND m.user_id IS DISTINCT FROM t.resolved_by AND iam_assignment_active(m.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(m.role,m.company_id,'support.manage') AND (m.scope_kind='holding' OR (m.scope_kind='branch' AND m.scope_node_id=t.branch_id) OR (m.scope_kind='department' AND m.scope_node_id=t.department_id)) AND EXISTS(SELECT 1 FROM assignments a JOIN hr_people p ON p.user_id=a.user_id AND p.company_id=a.company_id JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id WHERE a.company_id=t.company_id AND a.user_id=m.user_id AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,'support.work') AND iam_role_allows(a.role,a.company_id,'support.read') AND (a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=t.branch_id) OR (a.scope_kind='department' AND a.scope_node_id=t.department_id)) AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' AND e.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (e.end_date IS NULL OR e.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))))"
 }
 
-/// Bounded ticket list in the selected Company/branch/department scope.
+fn ticket_workspace_sql(permission: &str) -> String {
+    format!(
+        "SELECT t.id,t.title,t.issue,t.status,t.due_date,t.owner_id,t.version,t.updated_at,t.source_kind,t.source_record_json,t.resolution,o.number order_number,p.name customer_name,(SELECT legal_name FROM hr_people WHERE company_id=t.company_id AND user_id=t.owner_id AND merged_into_id IS NULL LIMIT 1) owner_name
+         FROM support_tickets t
+         LEFT JOIN commerce_orders o ON o.id=t.order_id AND o.company_id=t.company_id
+         LEFT JOIN finance_parties p ON p.id=t.customer_id AND p.company_id=t.company_id
+         WHERE t.company_id=$1 AND ($2::text IS NULL OR t.branch_id=$2) AND ($3::text IS NULL OR t.department_id=$3)
+           AND {permission}
+         ORDER BY t.updated_at DESC,t.id LIMIT 200"
+    )
+}
+
 pub async fn read_ticket_workspace(
     c: &mut PgConnection,
     scope: &SupportReadScope,
 ) -> Result<Vec<SupportTicketWorkspaceRow>, Error> {
     require_serializable(c).await?;
     let permission = read_predicate("$4", "$5", "$6");
-    let sql = format!(
-        "SELECT t.id,t.title,t.status,t.due_date,t.owner_id,t.version,t.updated_at,t.source_kind,t.source_record_json
-         FROM support_tickets t
-         WHERE t.company_id=$1 AND ($2::text IS NULL OR t.branch_id=$2) AND ($3::text IS NULL OR t.department_id=$3)
-           AND {permission}
-         ORDER BY t.updated_at DESC,t.id LIMIT 200"
-    );
+    let sql = ticket_workspace_sql(&permission);
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(scope.company_id.as_str())
         .bind(scope.branch_id.as_deref())
@@ -172,6 +182,11 @@ pub async fn read_ticket_workspace(
                 updated_at: row.try_get("updated_at")?,
                 source_kind: row.try_get("source_kind")?,
                 source_record_json: row.try_get("source_record_json")?,
+                issue: row.try_get("issue")?,
+                resolution: row.try_get("resolution")?,
+                owner_name: row.try_get("owner_name")?,
+                customer_name: row.try_get("customer_name")?,
+                order_number: row.try_get("order_number")?,
             })
         })
         .collect()
@@ -1124,8 +1139,9 @@ pub async fn authorize_support_ticket_attachment_read(
 #[cfg(test)]
 mod tests {
     use super::{
-        SupportTicketAttachmentReadFacts, SupportReadScope, authorize_support_ticket_attachment_purpose,
-        parse_source_link, SupportSourceReference, session_snapshot_from_workspace_row,
+        SupportReadScope, SupportSourceReference, SupportTicketAttachmentReadFacts,
+        SupportTicketWorkspaceRow, authorize_support_ticket_attachment_purpose, parse_source_link,
+        session_snapshot_from_workspace_row, ticket_workspace_sql,
     };
     use crate::domain::session::{SessionSnapshot, SessionStatus};
     use erpx_platform_shared_server::public::{CompanyId, FailureKind};
@@ -1347,5 +1363,79 @@ mod tests {
         assert_eq!(partial.branch_id, None);
         assert_eq!(partial.ticket_version, 0);
         assert_eq!(partial.expires_at, 0);
+    }
+
+    #[test]
+    fn ticket_workspace_sql_returns_the_full_ticket_record() {
+        let sql = ticket_workspace_sql("PERMISSION");
+        for fragment in [
+            "t.issue",
+            "t.resolution",
+            "o.number order_number",
+            "p.name customer_name",
+            "owner_name",
+            "LEFT JOIN commerce_orders o ON o.id=t.order_id AND o.company_id=t.company_id",
+            "LEFT JOIN finance_parties p ON p.id=t.customer_id AND p.company_id=t.company_id",
+            "t.company_id=$1",
+            "AND PERMISSION",
+            "ORDER BY t.updated_at DESC,t.id LIMIT 200",
+        ] {
+            assert!(sql.contains(fragment), "{fragment}");
+        }
+    }
+
+    #[test]
+    fn source_link_id_bounds_count_unicode_scalars() {
+        let wide = format!(
+            "{{\"kind\":\"sales_order\",\"id\":\"{}\",\"version\":2}}",
+            "😀".repeat(180)
+        );
+        assert!(parse_source_link(&wide).is_some());
+        let wider = format!(
+            "{{\"kind\":\"sales_order\",\"id\":\"{}\",\"version\":2}}",
+            "😀".repeat(181)
+        );
+        assert!(parse_source_link(&wider).is_none());
+    }
+
+    #[test]
+    fn ticket_workspace_row_serializes_every_dioxus_ticket_field() {
+        let row = SupportTicketWorkspaceRow {
+            id: "ticket-1".into(),
+            title: "Printer offline".into(),
+            status: "open".into(),
+            due_date: None,
+            owner_id: Some("agent-1".into()),
+            version: 3,
+            updated_at: 42,
+            source_kind: "sales_order".into(),
+            source_record_json: None,
+            issue: Some("Printer is offline".into()),
+            resolution: None,
+            owner_name: Some("Agent One".into()),
+            customer_name: Some("Acme".into()),
+            order_number: Some("SO-1".into()),
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        for key in [
+            "id",
+            "title",
+            "issue",
+            "status",
+            "due_date",
+            "owner_id",
+            "owner_name",
+            "customer_name",
+            "order_number",
+            "resolution",
+            "source_kind",
+            "version",
+        ] {
+            assert!(value.get(key).is_some(), "{key}");
+        }
+        assert_eq!(value["issue"], "Printer is offline");
+        assert_eq!(value["owner_name"], "Agent One");
+        assert_eq!(value["customer_name"], "Acme");
+        assert_eq!(value["order_number"], "SO-1");
     }
 }

@@ -3,6 +3,7 @@
 //! target/backend contract and router builder so composition can mount the
 //! exact Holding-target route without importing adapter internals.
 pub use crate::adapters::native_command_http::{
-    NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest, NativeReadPlanScope,
-    NativeReadPlanTarget, native_manufacturing_read_router, plan,
+    NativePlanExecuteFuture, NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest,
+    NativeReadPlanScope, NativeReadPlanTarget, native_manufacturing_read_router, plan,
 };
+pub use crate::adapters::native_plan_execute::PgNativePlanExecutor;

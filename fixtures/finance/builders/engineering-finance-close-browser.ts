@@ -127,7 +127,7 @@ export async function seedFinanceCloseCompany(db: SqlDatabase, files: FileStore,
 
 function exactDatabase(db: PostgresDatabase, run: string, binding: string) {
   const url = new URL(String(db.pool.options.connectionString));
-  if (url.hostname !== "127.0.0.1" || url.port !== "5432" || url.username !== "erpx_test_admin" || url.pathname !== `/erpx_browser_${run}_${binding}`) {
+  if (url.hostname !== "127.0.0.1" || !["5432","49152"].includes(url.port) || url.username !== "erpx_test_admin" || url.pathname !== `/erpx_browser_${run}_${binding}`) {
     throw new Error("EXACT_FINANCE_CLOSE_BROWSER_DATABASE_REQUIRED");
   }
 }

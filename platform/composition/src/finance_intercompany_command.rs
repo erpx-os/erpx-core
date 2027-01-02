@@ -28,19 +28,21 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::company_money::company_currency_scale;
 use erpx_finance_server::public::intercompany_command::{
-    IntercompanyCommandActor, IntercompanyCommandFacts, create_group_entity, create_intercompany,
-    decide_intercompany, decide_intercompany_pair, lock_intercompany_command_sources,
-    prepare_intercompany_pair,
+    IntercompanyCommandActor, IntercompanyCommandFacts, IntercompanyDecideParams,
+    IntercompanyPairDecideParams, create_group_entity, create_intercompany, decide_intercompany,
+    decide_intercompany_pair, lock_intercompany_command_sources, prepare_intercompany_pair,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -136,30 +138,38 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct InspectAllowed<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    c: &mut PgConnection,
+    args: &InspectAllowed<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if args.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
+    let inspection = PgCompanyPurchaseReader::new(
+        args.holding.clone(),
+        args.company.clone(),
+        &mut *c,
+        args.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![args.capability.to_owned()],
+            purpose: args.purpose,
+            mode: args.mode,
+        },
+        args.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -207,7 +217,7 @@ impl FinanceIntercompanyCommandBackend {
     fn session(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, Option<String>, Option<String>, CompanyId), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation, CompanyId), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -216,12 +226,8 @@ impl FinanceIntercompanyCommandBackend {
         let company = unique_request_header(headers, "x-erpx-context-company")?
             .filter(|value| !value.is_empty() && value.len() <= 200)
             .ok_or_else(scope)?;
-        Ok((
-            inbound.into_proof(),
-            branch,
-            department,
-            CompanyId::new(company)?,
-        ))
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        Ok((inbound.into_proof(), captured, CompanyId::new(company)?))
     }
 }
 
@@ -240,44 +246,51 @@ fn dedup_companies(companies: &[String]) -> Vec<String> {
 /// `groupCompanyPurchases` scopes), returning each side's purchase
 /// fact and the witnesses to revalidate after the owner command.
 /// Adapted from `finance_group_edition_command.rs`.
-#[allow(clippy::too_many_arguments)]
-async fn inspect_group_scopes(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    actor_company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct GroupScopes<'a> {
+    holding: &'a HoldingId,
+    actor_company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
     purpose: CapabilityPurpose,
-    source_companies: &[String],
+    source_companies: &'a [String],
     now: TimestampMillis,
+}
+
+async fn inspect_group_scopes(
+    c: &mut PgConnection,
+    args: &GroupScopes<'_>,
 ) -> Result<(bool, bool, Vec<(CompanyId, PurchaseWitness)>), Error> {
     let (advanced_purchased, advanced_witness) = inspect_allowed(
         c,
-        holding,
-        actor_company,
-        catalogue,
-        mode,
-        "finance.advanced",
-        purpose,
-        now,
+        &InspectAllowed {
+            holding: args.holding,
+            company: args.actor_company,
+            catalogue: args.catalogue,
+            mode: args.mode,
+            capability: "finance.advanced",
+            purpose: args.purpose,
+            now: args.now,
+        },
     )
     .await?;
     let mut witnesses = Vec::new();
     if let Some(witness) = advanced_witness {
-        witnesses.push((actor_company.clone(), witness));
+        witnesses.push((args.actor_company.clone(), witness));
     }
     let mut history_purchased = true;
-    for company in source_companies {
+    for company in args.source_companies {
         let company_id = CompanyId::new(company.clone())?;
         let (source_purchased, witness) = inspect_allowed(
             c,
-            holding,
-            &company_id,
-            catalogue,
-            mode,
-            "finance.accounting",
-            CapabilityPurpose::History,
-            now,
+            &InspectAllowed {
+                holding: args.holding,
+                company: &company_id,
+                catalogue: args.catalogue,
+                mode: args.mode,
+                capability: "finance.accounting",
+                purpose: CapabilityPurpose::History,
+                now: args.now,
+            },
         )
         .await?;
         history_purchased = history_purchased && source_purchased;
@@ -361,11 +374,8 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
         request: erpx_finance_server::public::intercompany_command_http::FinanceGroupEntityCreateRequest<'a>,
     ) -> erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCommandHttpFuture<'a, erpx_finance_server::public::intercompany_command::GroupEntityCommandResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -377,18 +387,11 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.write").into(),
@@ -412,30 +415,32 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
-                            let source_companies = dedup_companies(&[input.company_id.clone()]);
+                            let source_companies = dedup_companies(std::slice::from_ref(&input.company_id));
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::NewWork,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::NewWork,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -465,11 +470,8 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
         request: erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCreateRequest<'a>,
     ) -> erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCommandHttpFuture<'a, erpx_finance_server::public::intercompany_command::IntercompanyCommandResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -481,18 +483,11 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.write").into(),
@@ -516,7 +511,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = dedup_companies(&[
@@ -526,23 +521,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::NewWork,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::NewWork,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -572,11 +569,8 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
         request: erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyDecideRequest<'a>,
     ) -> erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCommandHttpFuture<'a, erpx_finance_server::public::intercompany_command::IntercompanyCommandResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -595,18 +589,11 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: (permission).into(),
@@ -631,7 +618,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies =
@@ -639,23 +626,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::SettleExisting,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -663,13 +652,15 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             };
                             let result = decide_intercompany(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &transaction_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                IntercompanyDecideParams {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    transaction_id: &transaction_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now())
@@ -687,11 +678,8 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
         request: erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyPairPrepareRequest<'a>,
     ) -> erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCommandHttpFuture<'a, erpx_finance_server::public::intercompany_command::IntercompanyPairCommandResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -703,18 +691,11 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.write").into(),
@@ -738,7 +719,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = dedup_companies(&[
@@ -748,23 +729,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::SettleExisting,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -799,11 +782,8 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
         request: erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyPairDecideRequest<'a>,
     ) -> erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCommandHttpFuture<'a, erpx_finance_server::public::intercompany_command::IntercompanyPairCommandResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -817,18 +797,11 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.approve").into(),
@@ -853,7 +826,7 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies =
@@ -861,23 +834,25 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             let (advanced_purchased, history_purchased, witnesses) =
                                 inspect_group_scopes(
                                     c,
-                                    &holding,
-                                    &company,
-                                    &catalogue,
-                                    mode,
-                                    CapabilityPurpose::SettleExisting,
-                                    &source_companies,
-                                    clock.now(),
+                                    &GroupScopes {
+                                        holding: &holding,
+                                        actor_company: &company,
+                                        catalogue: &catalogue,
+                                        mode,
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        source_companies: &source_companies,
+                                        now: clock.now(),
+                                    },
                                 )
                                 .await?;
                             let purchased = advanced_purchased && history_purchased;
                             lock_intercompany_command_sources(c, history_enforced).await?;
-                            let actor = intercompany_actor(&current);
+                            let actor = intercompany_actor(current);
                             let facts = IntercompanyCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 has_pay_permission: current.has_permission("finance.pay"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
@@ -888,13 +863,15 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                             };
                             let result = decide_intercompany_pair(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &pair_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                IntercompanyPairDecideParams {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    pair_id: &pair_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now())
@@ -906,5 +883,79 @@ impl erpx_finance_server::public::intercompany_command_http::FinanceIntercompany
                 .await
                 .map_err(business_intercompany)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    #[test]
+    fn mutation_resolves_complete_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve()
+            .unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.company_id, CompanyId::new("co-a").unwrap());
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_without_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_with_partial_stamps_fails_closed() {
+        let partial = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = CapturedHoldingMutation::capture(&partial, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_carries_captured_branch_and_department() {
+        let request = CapturedHoldingMutation::capture(
+            &complete(),
+            Some("br-a".to_owned()),
+            Some("de-a".to_owned()),
+        )
+        .resolve()
+        .unwrap();
+        assert_eq!(request.branch_slug.as_deref(), Some("br-a"));
+        assert_eq!(request.department_slug.as_deref(), Some("de-a"));
     }
 }

@@ -11,7 +11,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase,type SqlStatement} from '@er
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {readPurchasedAccesses, checkPurchasedCapability, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {financePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {financePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {replayCommand} from '@erpx/workflow-server/public/commands';
 import {financeSourceDocumentReadLeases} from '@erpx/finance-server/adapters/document-purchases';

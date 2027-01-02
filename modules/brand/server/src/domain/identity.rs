@@ -9,19 +9,18 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-pub const MAX_SHORT_NAME_UNITS: usize = 40;
-pub const MAX_TAGLINE_UNITS: usize = 160;
-pub const MIN_REASON_UNITS: usize = 3;
-pub const MAX_REASON_UNITS: usize = 4000;
+pub const MAX_SHORT_NAME_LEN: usize = 40;
+pub const MAX_TAGLINE_LEN: usize = 160;
+pub const MIN_REASON_LEN: usize = 3;
+pub const MAX_REASON_LEN: usize = 4000;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 fn validation(message: &'static str) -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", message)
 }
 
-/// ECMAScript string length used by the retained Zod bounds.
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn cp_len(value: &str) -> usize {
+    value.chars().count()
 }
 
 fn exact_object<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> {
@@ -87,11 +86,11 @@ impl BrandIdentity {
             .get("shortName")
             .ok_or_else(|| validation("Provide a Brand short name."))?;
         let short_name = text(short_name, "Provide a Brand short name.")?.trim();
-        let short_name_units = js_len(short_name);
-        if short_name_units == 0 {
+        let short_name_len = cp_len(short_name);
+        if short_name_len == 0 {
             return Err(validation("Provide a Brand short name."));
         }
-        if short_name_units > MAX_SHORT_NAME_UNITS {
+        if short_name_len > MAX_SHORT_NAME_LEN {
             return Err(validation(
                 "Use a Brand short name of at most 40 characters.",
             ));
@@ -100,7 +99,7 @@ impl BrandIdentity {
             None => "",
             Some(value) => text(value, "Provide a Brand tagline.")?.trim(),
         };
-        if js_len(tagline) > MAX_TAGLINE_UNITS {
+        if cp_len(tagline) > MAX_TAGLINE_LEN {
             return Err(validation("Use a Brand tagline of at most 160 characters."));
         }
         let visual = root
@@ -117,7 +116,7 @@ impl BrandIdentity {
             .get("accentColor")
             .ok_or_else(|| validation("Provide a Brand accent color."))?;
         let accent_color = text(accent_color, "Provide a Brand accent color.")?;
-        if accent_color.len() != 7
+        if cp_len(accent_color) != 7
             || !accent_color.starts_with('#')
             || !accent_color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
         {
@@ -200,11 +199,11 @@ impl BrandCategory {
 fn reason(value: Option<&Value>) -> Result<String, BusinessError> {
     let value = value.ok_or_else(|| validation("Provide a change reason."))?;
     let value = text(value, "Provide a change reason.")?.trim();
-    let units = js_len(value);
-    if units < MIN_REASON_UNITS {
+    let len = cp_len(value);
+    if len < MIN_REASON_LEN {
         return Err(validation("Use a reason of at least 3 characters."));
     }
-    if units > MAX_REASON_UNITS {
+    if len > MAX_REASON_LEN {
         return Err(validation(
             "Use a reason of at most 4000 characters.",
         ));
@@ -532,4 +531,63 @@ pub struct BrandIdentityWorkspace {
     pub actor_id: String,
     pub can_manage: bool,
     pub can_lock: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(short_name: &str, tagline: &str) -> Result<BrandIdentity, BusinessError> {
+        BrandIdentity::parse(&json!({
+            "identity": {"shortName": short_name, "tagline": tagline},
+            "visual": {"accentColor": "#224488", "logoPublicationId": null}
+        }))
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(identity(&"ก".repeat(40), &"ก".repeat(160)).is_ok());
+        assert!(identity(&"😀".repeat(40), &"😀".repeat(160)).is_ok());
+        assert_eq!(
+            identity(&"ก".repeat(41), "").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            identity("Acme", &"😀".repeat(161)).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        let draft = |reason: &str| {
+            BrandDraftInput::parse(&json!({
+                "expectedPublishedVersion": 0,
+                "identity": {
+                    "identity": {"shortName": "Acme", "tagline": ""},
+                    "visual": {"accentColor": "#224488", "logoPublicationId": null}
+                },
+                "reason": reason
+            }))
+        };
+        assert!(draft(&"ก".repeat(3)).is_ok());
+        assert!(draft(&"😀".repeat(4000)).is_ok());
+        assert!(draft(&"ก".repeat(4001)).is_err());
+    }
+
+    #[test]
+    fn accent_bound_counts_unicode_scalars() {
+        let with_accent = |accent: &str| {
+            BrandIdentity::parse(&json!({
+                "identity": {"shortName": "Acme", "tagline": ""},
+                "visual": {"accentColor": accent, "logoPublicationId": null}
+            }))
+        };
+        assert!(with_accent("#224488").is_ok());
+        assert_eq!(
+            with_accent("#22448ก").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            with_accent("#😀😀😀😀😀😀").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert!(with_accent("#2244880").is_err());
+    }
 }

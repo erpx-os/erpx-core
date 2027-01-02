@@ -1,6 +1,6 @@
 //! Native Finance revenue-recognition run commands.
 pub use crate::adapters::finance_recognition_command::{
-    DecidedRecognitionResult, FinanceRecognitionCommandActor,
+    DecidedRecognitionResult, DecideRecognitionRun, FinanceRecognitionCommandActor,
     FinanceRecognitionCommandFacts, PreparedRecognitionResult,
     RecognitionPrepareInput, RecognitionReversalInput, ReversedRecognitionResult,
     decide_recognition_run, lock_finance_recognition_command_sources,

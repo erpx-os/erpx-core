@@ -410,7 +410,7 @@ async fn step_block(
             now,
         )
         .await?;
-        if !eligible_now.iter().any(|id| *id == approver_principal) {
+        if !eligible_now.contains(&approver_principal) {
             return Ok(Some(MSG_AUTHORITY.to_owned()));
         }
         if step.authority == "hr_admin"
@@ -686,7 +686,7 @@ pub(crate) async fn approval_view(
                     actor,
                     &workflow_role_for_step(&step.authority, step.required_role.as_deref()),
                 );
-            permitted && eligible.iter().any(|id| *id == actor.user_id)
+            permitted && eligible.contains(&actor.user_id)
         }
         _ => false,
     };
@@ -724,10 +724,8 @@ pub(crate) struct LeaveDecisionPreview {
     pub instance_id: String,
     pub instance_version: i64,
     pub final_decision: bool,
-    pub can_decide: bool,
     pub can_override: bool,
     pub current_approver_user_id: String,
-    pub blocked_reason: Option<String>,
 }
 
 pub(crate) async fn leave_decision_preview(
@@ -839,10 +837,8 @@ pub(crate) async fn leave_decision_preview(
         instance_id: instance.id,
         instance_version: instance.version,
         final_decision,
-        can_decide: view.can_decide,
         can_override: view.can_override,
         current_approver_user_id,
-        blocked_reason: view.blocked_reason,
     })
 }
 
@@ -860,11 +856,10 @@ fn full_facts(
 ) -> LeaveApprovalFacts {
     let own = row.created_by == actor.user_id;
     let mut actions: Vec<String> = Vec::new();
-    if let Some(cancellation) = cancellation {
-        if cancellation.can_decide {
-            actions.push("approve_cancellation".into());
-            actions.push("reject_cancellation".into());
-        }
+    if let Some(cancellation) = cancellation
+        && cancellation.can_decide {
+        actions.push("approve_cancellation".into());
+        actions.push("reject_cancellation".into());
     }
     if own && matches!(row.state.as_str(), "draft" | "rejected") {
         actions.push("save".into());

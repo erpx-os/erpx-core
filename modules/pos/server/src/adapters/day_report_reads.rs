@@ -11,6 +11,18 @@
 //! `readPosDayCloses2` (`FOR UPDATE`) and the PMS point-lookup `readPmsSources1`
 //! are deliberately not part of this family and stay inline.
 
+use crate::application::day_report::PosDayPmsSaleFact;
+use crate::domain::commands::source_invalid;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    LegacySharedDatabase,
+    OwnerIsolated,
+}
+
+pub const SALES_OWNER_ISOLATED: &str = "SELECT s.*,rr.reversal_entry_id FROM pos_sales s LEFT JOIN pos_room_charge_reversals rr ON rr.sale_id=s.id WHERE s.company_id=? AND s.branch_id=? AND s.business_date=? ORDER BY s.id";
+
 pub const DAY_CLOSES: &str = "pos_day_report_day_closes";
 pub const SALES: &str = "pos_day_report_sales";
 pub const SHIFTS: &str = "pos_day_report_shifts";
@@ -39,6 +51,57 @@ pub const KINDS: &[&str] = &[
 
 pub fn supported(kind: &str) -> bool {
     KINDS.contains(&kind)
+}
+
+pub fn sql_in_mode(kind: &str, mode: Mode) -> Option<&'static str> {
+    match mode {
+        Mode::LegacySharedDatabase => sql(kind),
+        Mode::OwnerIsolated if kind == SALES => Some(SALES_OWNER_ISOLATED),
+        Mode::OwnerIsolated if kind == STOCK_MOVES => None,
+        Mode::OwnerIsolated => sql(kind),
+    }
+}
+
+pub fn pms_sale_source_key(sale_id: &str) -> String {
+    format!("pos:{sale_id}:{sale_id}")
+}
+
+pub fn resolve_room_charge_ids(
+    sale_ids: &[String],
+    facts: &[PosDayPmsSaleFact],
+) -> Result<Vec<Option<String>>, BusinessError> {
+    for fact in facts {
+        if fact.sale_id.is_empty()
+            || fact.room_charge_ids.iter().any(|id| id.is_empty())
+            || facts.iter().filter(|seen| seen.sale_id == fact.sale_id).count() > 1
+        {
+            return Err(source_invalid());
+        }
+    }
+    let mut used = vec![false; facts.len()];
+    let mut out = Vec::with_capacity(sale_ids.len());
+    for id in sale_ids {
+        let Some(index) = facts.iter().position(|fact| fact.sale_id == *id) else {
+            return Err(source_invalid());
+        };
+        if used[index] {
+            return Err(source_invalid());
+        }
+        used[index] = true;
+        let ids = &facts[index].room_charge_ids;
+        if ids.len() > 1 {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_DAY_SOURCE_AMBIGUOUS",
+                "Room charge sources need deterministic legacy ordering.",
+            ));
+        }
+        out.push(ids.first().cloned());
+    }
+    if used.contains(&false) {
+        return Err(source_invalid());
+    }
+    Ok(out)
 }
 
 /// Authoritative SQL for the eleven day-report list kinds, byte-identical to the
@@ -155,5 +218,58 @@ mod tests {
     fn unknown_day_report_kind_fails_closed() {
         assert!(!supported("pos_day_report_unlisted"));
         assert!(sql("pos_day_report_unlisted").is_none());
+        assert!(sql_in_mode("pos_day_report_unlisted", Mode::LegacySharedDatabase).is_none());
+        assert!(sql_in_mode("pos_day_report_unlisted", Mode::OwnerIsolated).is_none());
+    }
+
+    #[test]
+    fn legacy_mode_preserves_current_api() {
+        for kind in KINDS {
+            assert_eq!(sql_in_mode(kind, Mode::LegacySharedDatabase), sql(kind));
+        }
+        assert!(sql(SALES).unwrap().contains("pms_sources"));
+    }
+
+    #[test]
+    fn isolated_sales_sql_is_pos_owned_only() {
+        let stmt = sql_in_mode(SALES, Mode::OwnerIsolated).unwrap();
+        assert_eq!(stmt, SALES_OWNER_ISOLATED);
+        assert_eq!(stmt.matches('?').count(), 3);
+        assert!(stmt.starts_with("SELECT "));
+        assert!(!stmt.contains("pms_sources"));
+        assert!(!stmt.contains("room_charge_id"));
+    }
+
+    #[test]
+    fn isolated_mode_fails_closed_for_foreign_stock_moves() {
+        assert!(sql_in_mode(STOCK_MOVES, Mode::OwnerIsolated).is_none());
+        assert_eq!(
+            sql_in_mode(SHIFTS, Mode::OwnerIsolated),
+            sql_in_mode(SHIFTS, Mode::LegacySharedDatabase)
+        );
+    }
+
+    fn fact(sale_id: &str, ids: &[&str]) -> PosDayPmsSaleFact {
+        PosDayPmsSaleFact {
+            sale_id: sale_id.to_owned(),
+            room_charge_ids: ids.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn room_charge_resolution_requires_exact_witness_per_sale() {
+        let sales = ["sale-1".to_string(), "sale-2".to_string()];
+        let facts = [fact("sale-2", &[]), fact("sale-1", &["entry-1"])];
+        assert_eq!(
+            resolve_room_charge_ids(&sales, &facts).unwrap(),
+            [Some("entry-1".to_string()), None]
+        );
+        assert_eq!(pms_sale_source_key("sale-1"), "pos:sale-1:sale-1");
+        assert!(resolve_room_charge_ids(&sales, &facts[..1]).is_err());
+        assert!(resolve_room_charge_ids(&sales[..1], &facts).is_err());
+        assert!(resolve_room_charge_ids(&sales, &[fact("sale-1", &[]), fact("sale-1", &[]), fact("sale-2", &[])]).is_err());
+        assert!(resolve_room_charge_ids(&sales, &[fact("sale-1", &["a", "b"]), fact("sale-2", &[])]).is_err());
+        assert!(resolve_room_charge_ids(&sales, &[fact("sale-1", &[""]), fact("sale-2", &[])]).is_err());
+        assert!(resolve_room_charge_ids(&["sale-1".to_string(), "sale-1".to_string()], &facts).is_err());
     }
 }

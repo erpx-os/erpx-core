@@ -1,0 +1,173 @@
+name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}
+x-runtime-image: &runtime-image erpx-operator-runtime-${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}:local
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-app-volumes: &app-volumes
+  - ../../..:/workspace/erpx
+  - runtime-data:/workspace/erpx/.runtime/operator
+  - node-modules:/workspace/erpx/node_modules
+  - cargo-target:/workspace/erpx/target
+  - cargo-registry:/usr/local/cargo/registry
+  - cargo-git:/usr/local/cargo/git
+  - sccache-cache:/sccache
+  - bun-cache:/root/.bun
+  - scanner-socket:/run/erpx-scanner
+  - scanner-definitions:/run/erpx-clamav-definitions:ro
+x-app-env: &app-env
+  ERPX_OPERATOR_KEY: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}
+  ERPX_ENVIRONMENT: operator
+  ERPX_DATA_DIR: /workspace/erpx/.runtime/operator
+  ERPX_DATABASE_HOST: 127.0.0.1
+  ERPX_DATABASE_PORT: "5432"
+  ERPX_DATABASE_MANIFEST: /workspace/erpx/.runtime/operator/config/databases.json
+  ERPX_CLAMD_SOCKET: /run/erpx-scanner/clamd.sock
+  ERPX_CLAMAV_DATABASE_DIR: /run/erpx-clamav-definitions
+  ERPX_GATEWAY_LISTEN: 127.0.0.1:13300
+  ERPX_PRIVATE_API_LISTEN: 127.0.0.1:13397
+  ERPX_NODE_BIN: /usr/local/bin/node
+  ERPX_BUN_BIN: /usr/local/bin/bun
+services:
+  workspace:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: *runtime-image
+    networks: [operator]
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sleep", "infinity"]
+    environment:
+      ERPX_OPERATOR_KEY: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}
+      ERPX_NODE_BIN: /usr/local/bin/node
+      ERPX_BUN_BIN: /usr/local/bin/bun
+      SCCACHE_DIR: /sccache
+      CARGO_INCREMENTAL: "0"
+    volumes: *app-volumes
+    logging: *logging
+  postgres:
+    image: postgres:18.6-trixie@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
+    network_mode: service:workspace
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/erpx-secrets/postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - operator-secrets:/run/erpx-secrets:ro
+    depends_on:
+      workspace: {condition: service_started}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    logging: *logging
+  scanner:
+    image: clamav/clamav:1.5.4-debian13-slim@sha256:cce3e1a43ae2bb40e11335c52c0e1e98273b12fa3d587e617f63a6907cc4b70b
+    network_mode: service:workspace
+    volumes:
+      - scanner-socket:/tmp
+      - scanner-definitions:/var/lib/clamav
+    depends_on:
+      workspace: {condition: service_started}
+    logging: *logging
+  gateway:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "ops/docker/erpx-operator/placeholder.sh", "gateway"]
+    environment: *app-env
+    volumes: *app-volumes
+    depends_on:
+      workspace: {condition: service_started}
+      postgres: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+  private-api:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "ops/docker/erpx-operator/placeholder.sh", "private-api"]
+    environment: *app-env
+    volumes: *app-volumes
+    depends_on:
+      workspace: {condition: service_started}
+      postgres: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+  jobs:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    working_dir: /workspace/erpx
+    init: true
+    command: ["sh", "ops/docker/erpx-operator/placeholder.sh", "jobs"]
+    environment: *app-env
+    volumes: *app-volumes
+    depends_on:
+      workspace: {condition: service_started}
+      postgres: {condition: service_started}
+      scanner: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+  relay-in:
+    profiles: ["full"]
+    image: *runtime-image
+    network_mode: service:workspace
+    init: true
+    command: ["sh", "-c", "socat TCP-LISTEN:13400,reuseaddr,fork TCP:127.0.0.1:13300 & socat TCP-LISTEN:13497,reuseaddr,fork TCP:127.0.0.1:13397 & wait"]
+    depends_on:
+      workspace: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+  relay:
+    profiles: ["full"]
+    image: *runtime-image
+    networks: [operator]
+    init: true
+    command: ["sh", "-c", "socat TCP-LISTEN:13400,reuseaddr,fork TCP:workspace:13400 & socat TCP-LISTEN:13497,reuseaddr,fork TCP:workspace:13497 & wait"]
+    ports:
+      - "127.0.0.1:13400:13400"
+      - "127.0.0.1:13497:13497"
+    depends_on:
+      workspace: {condition: service_started}
+      relay-in: {condition: service_started}
+    stop_grace_period: 10s
+    logging: *logging
+volumes:
+  postgres-data:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-postgres-data
+  operator-secrets:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-secrets
+  runtime-data:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-runtime
+  node-modules:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-node26.11.1-bun1.4.3-modules
+  scanner-socket:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-scanner-socket
+  scanner-definitions:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-scanner-definitions
+  cargo-target:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-rust1.99.1-target
+  cargo-registry:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-rust1.99.1-registry
+  cargo-git:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-rust1.99.1-git
+  sccache-cache:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-rust1.99.1-sccache
+  bun-cache:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}-bun1.4.3-cache
+networks:
+  operator:
+    name: ${ERPX_OPERATOR_KEY:?Set ERPX_OPERATOR_KEY to erpx-3595247530-arm64-operator}_default
+    driver: bridge

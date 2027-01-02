@@ -51,6 +51,26 @@ impl PortalItemWire {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QuickAccessHeaders(pub Vec<(String, Vec<u8>)>);
+
+impl QuickAccessHeaders {
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.0
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+    }
+
+    pub fn get_all(&self, name: &str) -> Vec<&[u8]> {
+        self.0
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+            .collect()
+    }
+}
+
 /// Strict retired `{pinnedIds, expectedVersion}` body. Unknown fields, a
 /// negative version, more than six pins, empty or overlong pins and duplicate
 /// pins are all rejected before any store runs.
@@ -72,7 +92,7 @@ pub fn valid_body(body: &QuickAccessBody) -> bool {
             ids.len() <= MAX_PINS
                 && ids.iter().all(|id| {
                     !id.is_empty()
-                        && id.encode_utf16().count() <= MAX_PIN_ID_UNITS
+                        && id.chars().count() <= MAX_PIN_ID_UNITS
                         && seen.insert(id.as_str())
                 })
         }
@@ -93,7 +113,7 @@ pub fn valid_reply(wire: &QuickAccessPreferenceWire) -> bool {
             ids.len() <= MAX_PINS
                 && ids.iter().all(|id| {
                     !id.is_empty()
-                        && id.encode_utf16().count() <= MAX_REPLY_PIN_ID_UNITS
+                        && id.chars().count() <= MAX_REPLY_PIN_ID_UNITS
                         && seen.insert(id.as_str())
                 })
         }
@@ -102,14 +122,14 @@ pub fn valid_reply(wire: &QuickAccessPreferenceWire) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_SLUG
+        && value.chars().count() <= MAX_SLUG
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn valid_key(value: &str) -> bool {
-    !value.is_empty() && value.encode_utf16().count() <= MAX_KEY_UNITS
+    !value.is_empty() && value.chars().count() <= MAX_KEY_UNITS
 }
 
 #[cfg(test)]
@@ -164,6 +184,24 @@ mod tests {
     }
 
     #[test]
+    fn pin_bounds_count_unicode_scalars() {
+        let body_with = |pin: String| QuickAccessBody {
+            pinned_ids: Some(vec![pin]),
+            expected_version: 0,
+        };
+        assert!(valid_body(&body_with("😀".repeat(240))));
+        assert!(!valid_body(&body_with("😀".repeat(241))));
+        let wire = |pin: String| QuickAccessPreferenceWire {
+            pinned_ids: Some(vec![pin]),
+            version: 0,
+        };
+        assert!(valid_reply(&wire("😀".repeat(200))));
+        assert!(!valid_reply(&wire("😀".repeat(201))));
+        assert!(valid_reply(&wire("é".repeat(200))));
+        assert!(!valid_reply(&wire("é".repeat(201))));
+    }
+
+    #[test]
     fn pin_id_is_the_order_scoped_binding() {
         let item = PortalItemWire {
             binding_id: "b-1".into(),
@@ -171,5 +209,19 @@ mod tests {
         };
         assert_eq!(item.pin_id(), "order:b-1");
         assert_eq!(QUICK_ACCESS_SURFACE, "customer_portal");
+    }
+
+    #[test]
+    fn headers_snapshot_preserves_duplicates_and_non_utf8_values() {
+        let headers = QuickAccessHeaders(vec![
+            ("X-Test".into(), vec![0xff, 0xfe]),
+            ("x-test".into(), b"second".to_vec()),
+        ]);
+        assert_eq!(headers.get("X-TEST"), Some(&[0xff, 0xfe][..]));
+        assert_eq!(
+            headers.get_all("x-test"),
+            vec![&[0xff, 0xfe][..], &b"second"[..]]
+        );
+        assert_eq!(headers.get("missing"), None);
     }
 }

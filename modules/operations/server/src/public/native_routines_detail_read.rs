@@ -13,7 +13,8 @@ pub use crate::application::routine_template_detail_read::{
 pub use crate::application::routine_template_read::{
     TemplateScope, TemplateScopeFragment, TrustedTemplateScope,
 };
-pub use crate::domain::routine_template_detail_read::{
-    render_detail_sql, validate_template_id, DEFAULT_SCOPE, TEMPLATE_DETAIL_SQL,
+pub use crate::adapters::native_routines_detail_read::{
+    DEFAULT_SCOPE, TEMPLATE_DETAIL_SQL, render_detail_sql,
 };
+pub use crate::domain::routine_template_detail_read::validate_template_id;
 pub use crate::domain::routine_template_read::{MAX_ID_BYTES, TemplateActor, TemplateRow};

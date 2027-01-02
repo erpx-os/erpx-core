@@ -278,6 +278,79 @@ async fn reads_company_chart_cursor_payments_and_selected_transaction() {
     .await;
 }
 
+#[tokio::test]
+async fn detail_rejects_other_company_account_with_reused_reference() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        seed(&p).await;
+        let pool = &p.system.holdings[0];
+        sqlx::raw_sql(
+            "INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,source_hash,version,imported_by,created_at)\
+             VALUES('cross-stmt','company','foreign-bank','ST-FOREIGN','2026-01-31',0,0,'ws-hash-cross',1,'fixture-a',0);\
+             INSERT INTO finance_bank_transactions(id,statement_id,company_id,transaction_date,external_id,description,amount_minor,currency,match_status,version)\
+             VALUES('cross-txn','cross-stmt','company','2026-01-31','EXT-FOREIGN','Cross-company account movement',100,'THB','unmatched',1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let listed = owner_read(
+            &p,
+            &BankWorkspaceQuery {
+                print: Some("1".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(!ids(listed["statements"].as_array().unwrap()).contains("cross-stmt"));
+        assert!(!ids(listed["transactions"].as_array().unwrap()).contains("cross-txn"));
+        for movement in ["cross-txn", "foreign-txn"] {
+            let mut tx = pool.raw().begin().await.unwrap();
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let detail = read_bank_workspace(
+                &mut tx,
+                "company",
+                &BankWorkspaceQuery {
+                    matched_transaction_id: Some(movement.into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            match detail {
+                Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    error,
+                )) => assert_eq!(error.code, "BANK_TRANSACTION_NOT_FOUND", "{movement}"),
+                Err(other) => {
+                    panic!("expected BANK_TRANSACTION_NOT_FOUND for {movement}, got {other:?}")
+                }
+                Ok(_) => panic!("expected BANK_TRANSACTION_NOT_FOUND for {movement}, got success"),
+            }
+        }
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let own = read_bank_workspace(
+            &mut tx,
+            "foreign",
+            &BankWorkspaceQuery {
+                matched_transaction_id: Some("foreign-txn".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let selected = own.selected_transaction.unwrap();
+        assert_eq!(selected["id"], "foreign-txn");
+        assert_eq!(selected["bank_account"], "foreign-bank");
+        assert_eq!(selected["statement_number"], "ST-FOREIGN");
+    })
+    .await;
+}
+
 fn service(p: &review::Prepared) -> FinanceBankWorkspaceService<review::TestClock> {
     FinanceBankWorkspaceService::new(
         p.authorizer.clone(),

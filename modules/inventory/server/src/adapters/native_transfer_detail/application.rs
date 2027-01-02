@@ -35,14 +35,6 @@ pub fn not_found() -> BusinessError {
     )
 }
 
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "INVENTORY_TRANSFER_DETAIL_UNAVAILABLE",
-        "The native Inventory transfer reader is unavailable.",
-    )
-}
-
 /// Validate the request, delegate execution to the owner reader and wrap the
 /// complete projected row in the fixed response envelope. A missing row becomes
 /// the same not-found error the retired TypeScript adapter raised.
@@ -71,7 +63,11 @@ mod tests {
                 if ok {
                     Ok(Some(json!({"id":"transfer-1","company_id":"company-1"})))
                 } else {
-                    Err(unavailable())
+                    Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "INVENTORY_TRANSFER_DETAIL_UNAVAILABLE",
+                        "The native Inventory transfer reader is unavailable.",
+                    ))
                 }
             })
         }

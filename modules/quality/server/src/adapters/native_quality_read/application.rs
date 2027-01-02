@@ -5,12 +5,39 @@
 //! typed rows. There is no command, no receipt ledger, no caller-unit plan and
 //! no TypeScript fallback on this path.
 use super::domain::{self, QualityReadQuery};
+use crate::application::quality::QualityActor;
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
 
 pub type QualityReadFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+pub type QualityReadActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<QualityActor, BusinessError>> + Send + 'a>>;
+
+pub trait QualityReadActorPort: Send + Sync {
+    fn actor<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        host: &'a str,
+        holding_slug: &'a str,
+    ) -> QualityReadActorFuture<'a>;
+}
+
+pub struct FailClosedQualityReadActorPort;
+
+impl QualityReadActorPort for FailClosedQualityReadActorPort {
+    fn actor<'a>(
+        &'a self,
+        _headers: &'a HeaderMap,
+        _host: &'a str,
+        _holding_slug: &'a str,
+    ) -> QualityReadActorFuture<'a> {
+        Box::pin(async { Err(domain::unavailable()) })
+    }
+}
 
 /// A committed owner read port. The owner resolves the allow-listed kind,
 /// executes the statement on its Holding pool and returns the typed rows.
@@ -80,13 +107,13 @@ mod tests {
         let stub = Stub::default();
         let query = QualityReadQuery {
             kind: RD_HOLD_EXISTS.to_owned(),
-            values: vec![json!("hold-1")],
+            values: vec![json!("hold-1"), json!("company")],
         };
         let rows = block_on(read_rows(&stub, &query));
         assert_eq!(rows.expect("rows"), vec![json!({"hold_id": "hold-1"})]);
         assert_eq!(
             stub.calls.lock().expect("calls").clone(),
-            vec![(RD_HOLD_EXISTS.to_owned(), vec![json!("hold-1")])]
+            vec![(RD_HOLD_EXISTS.to_owned(), vec![json!("hold-1"), json!("company")])]
         );
     }
 
@@ -95,7 +122,7 @@ mod tests {
         let stub = Stub::default();
         let query = QualityReadQuery {
             kind: RD_SPEC_EXISTS.to_owned(),
-            values: vec![json!("spec-1"), json!("extra")],
+            values: vec![json!("spec-1"), json!("company"), json!("extra")],
         };
         let rows = block_on(read_rows(&stub, &query));
         assert_eq!(rows.unwrap_err().code, "QUALITY_NATIVE_READ_INVALID");

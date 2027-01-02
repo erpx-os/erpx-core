@@ -10,11 +10,11 @@
 //! engine behind composition ports; the four People-owned statements
 //! execute in `postgres`. There is no TypeScript SQL or fallback here.
 
-use super::application::{WorkerStartupEnginePort, WorkerStartupStorePort};
+use super::application::{WorkerStartupEnginePort, WorkerStartupFuture, WorkerStartupStorePort};
 use super::domain::{
     MAX_BODY, MAX_KEY, WorkerStartupActor, WorkerStartupSelection, WorkerStartupTarget,
-    configuration_invalid, invalid, not_found, origin_forbidden, valid_cancel, valid_id,
-    valid_origin, valid_placement, valid_prepare, valid_slug,
+    configuration_invalid, invalid, not_found, origin_forbidden, unavailable, valid_cancel,
+    valid_id, valid_origin, valid_placement, valid_prepare, valid_slug,
 };
 use super::postgres::PgWorkerStartupStore;
 use erpx_platform_runtime_server::public::http_support::{
@@ -30,10 +30,6 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
-const CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
-const CONTEXT_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
-const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 const ORIGIN_HEADER: HeaderName = HeaderName::from_static("origin");
 const KEY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 
@@ -53,8 +49,39 @@ impl WorkerStartupPorts {
     }
 }
 
+pub struct WorkerStartupAuthorityRequest {
+    pub host: String,
+    pub holding_slug: String,
+    pub headers: HeaderMap,
+}
+
+pub trait WorkerStartupAuthority: Send + Sync {
+    fn authorize<'a>(
+        &'a self,
+        request: &'a WorkerStartupAuthorityRequest,
+    ) -> WorkerStartupFuture<'a, WorkerStartupActor>;
+}
+
+pub struct UnconfiguredWorkerStartupAuthority;
+
+impl WorkerStartupAuthority for UnconfiguredWorkerStartupAuthority {
+    fn authorize<'a>(
+        &'a self,
+        _request: &'a WorkerStartupAuthorityRequest,
+    ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+        Box::pin(async move { Err(unavailable()) })
+    }
+}
+
+type TargetEntry = (
+    WorkerStartupTarget,
+    Arc<WorkerStartupPorts>,
+    Arc<dyn WorkerStartupAuthority>,
+);
+type Targets = BTreeMap<(String, String), TargetEntry>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -91,45 +118,31 @@ fn unique(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, Busines
         .transpose()
 }
 
-fn required(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
-    let value = unique(headers, name)?
-        .filter(|v| valid_id(v))
-        .ok_or_else(|| invalid("VALIDATION_FAILED", "Missing context header."))?;
-    Ok(value.to_owned())
-}
-
-fn actor(headers: &HeaderMap) -> Result<WorkerStartupActor, BusinessError> {
-    let permissions = unique(headers, CONTEXT_PERMISSIONS)?
-        .map(|raw| {
-            raw.split(',')
-                .map(|p| p.trim().to_owned())
-                .filter(|p| !p.is_empty())
-                .collect()
+async fn verified_actor(
+    authority: &Arc<dyn WorkerStartupAuthority>,
+    host: &str,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<WorkerStartupActor, BusinessError> {
+    authority
+        .authorize(&WorkerStartupAuthorityRequest {
+            host: host.to_owned(),
+            holding_slug: slug.to_owned(),
+            headers: headers.clone(),
         })
-        .unwrap_or_default();
-    Ok(WorkerStartupActor {
-        company_id: required(headers, CONTEXT_COMPANY)?,
-        user_id: required(headers, CONTEXT_USER)?,
-        assignment_id: required(headers, CONTEXT_ASSIGNMENT)?,
-        permissions,
-    })
+        .await
 }
 
-fn configure(
-    entries: impl IntoIterator<Item = (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
-) -> Result<BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>, BusinessError>
-{
+fn configure(entries: impl IntoIterator<Item = TargetEntry>) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
-    for (target, ports) in entries {
+    for entry in entries {
+        let target = &entry.0;
         if target.host.is_empty()
             || target.host.len() > 253
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    (target, ports),
-                )
+                .insert((target.host.clone(), target.holding_slug.clone()), entry)
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -141,18 +154,26 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(
-    targets: BTreeMap<(String, String), (WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
-) -> Router {
+fn finish(targets: Targets) -> Router {
     let base = "/api/v1/holdings/{holding_slug}/people/project-worker-startup";
     Router::new()
         .route(base, get(workspace_get))
         .route(base, post(post_missing))
         .route(&format!("{base}/accounts"), get(accounts_get))
+        .route(&format!("{base}/accounts"), post(post_missing))
+        .route(&format!("{base}/prepare"), get(get_missing))
         .route(&format!("{base}/prepare"), post(prepare))
         .route(
             &format!("{base}/{{person_id}}/placement/preview"),
+            get(get_missing),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placement/preview"),
             post(preview),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placement/submit"),
+            get(get_missing),
         )
         .route(
             &format!("{base}/{{person_id}}/placement/submit"),
@@ -160,8 +181,23 @@ fn finish(
         )
         .route(
             &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
+            get(get_missing),
+        )
+        .route(
+            &format!("{base}/{{person_id}}/placements/{{case_id}}/cancel"),
             post(cancel),
         )
+        .route(&format!("{base}/{{person_id}}"), get(get_missing))
+        .route(&format!("{base}/{{person_id}}"), post(post_missing_rest))
+        .route(&format!("{base}/{{person_id}}/"), get(get_missing))
+        .route(&format!("{base}/{{person_id}}/"), post(post_missing_rest))
+        .route(&format!("{base}/{{person_id}}/{{*rest}}"), get(get_missing))
+        .route(
+            &format!("{base}/{{person_id}}/{{*rest}}"),
+            post(post_missing_tail),
+        )
+        .route(&format!("{base}/"), get(get_missing))
+        .route(&format!("{base}/"), post(post_missing))
         .with_state(Arc::new(AppState { targets }))
 }
 
@@ -170,28 +206,50 @@ fn finish(
 pub fn router(
     targets: Vec<(WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish(configure(targets)?))
+    router_with_ports(targets)
 }
 
 /// Reader-injection path used by owner-local contract tests.
 pub fn router_with_ports(
     targets: Vec<(WorkerStartupTarget, Arc<WorkerStartupPorts>)>,
 ) -> Result<Router, BusinessError> {
-    router(targets)
+    router_with_authority(
+        targets
+            .into_iter()
+            .map(|(target, ports)| {
+                (
+                    target,
+                    ports,
+                    Arc::new(UnconfiguredWorkerStartupAuthority) as Arc<dyn WorkerStartupAuthority>,
+                )
+            })
+            .collect(),
+    )
+}
+
+pub fn router_with_authority(
+    targets: Vec<(
+        WorkerStartupTarget,
+        Arc<WorkerStartupPorts>,
+        Arc<dyn WorkerStartupAuthority>,
+    )>,
+) -> Result<Router, BusinessError> {
+    Ok(finish(configure(targets)?))
 }
 
 fn ports_for<'a>(
     state: &'a AppState,
-    headers: &HeaderMap,
+    headers: &'a HeaderMap,
     slug: &str,
-) -> Result<&'a (WorkerStartupTarget, Arc<WorkerStartupPorts>), BusinessError> {
+) -> Result<(&'a TargetEntry, &'a str), BusinessError> {
     let host = unique(headers, header::HOST)?
         .filter(|host| !host.is_empty() && host.len() <= 253)
         .ok_or_else(not_found)?;
-    state
+    let entry = state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(not_found)
+        .ok_or_else(not_found)?;
+    Ok((entry, host))
 }
 
 fn respond(code: StatusCode, data: Value) -> Response {
@@ -209,10 +267,9 @@ fn respond(code: StatusCode, data: Value) -> Response {
 }
 
 fn check_origin(headers: &HeaderMap, expected: &str) -> Result<(), BusinessError> {
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != expected {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)?
+        && origin != expected {
+        return Err(origin_forbidden());
     }
     Ok(())
 }
@@ -355,9 +412,9 @@ async fn workspace_get(
 ) -> Response {
     let result = async move {
         let headers = request.headers().clone();
-        let (_target, ports) = ports_for(&state, &headers, &slug)?;
+        let ((_target, ports, authority), host) = ports_for(&state, &headers, &slug)?;
         let selection = selection_from(request.uri().query())?;
-        let who = actor(&headers)?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
         ports.engine.workspace(&who, &selection).await
     }
     .await;
@@ -374,9 +431,9 @@ async fn accounts_get(
 ) -> Response {
     let result = async move {
         let headers = request.headers().clone();
-        let (_target, ports) = ports_for(&state, &headers, &slug)?;
+        let ((_target, ports, authority), host) = ports_for(&state, &headers, &slug)?;
         let query = accounts_query(request.uri().query())?;
-        let who = actor(&headers)?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
         ports.engine.accounts(&who, &query).await
     }
     .await;
@@ -393,10 +450,10 @@ async fn prepare(
 ) -> Response {
     let result = async move {
         let headers = request.headers().clone();
-        let (target, ports) = ports_for(&state, &headers, &slug)?;
+        let ((target, ports, authority), host) = ports_for(&state, &headers, &slug)?;
         check_origin(&headers, &target.origin)?;
         no_post_query(&request)?;
-        let who = actor(&headers)?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
         let key = command_key(&headers)?;
         let body = body_value(request).await?;
         if !valid_prepare(&body) {
@@ -418,11 +475,11 @@ async fn preview(
 ) -> Response {
     let result = async move {
         let headers = request.headers().clone();
-        let (target, ports) = ports_for(&state, &headers, &slug)?;
+        let ((target, ports, authority), host) = ports_for(&state, &headers, &slug)?;
         check_origin(&headers, &target.origin)?;
         no_post_query(&request)?;
         person_allowed(&person_id)?;
-        let who = actor(&headers)?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
         let body = body_value(request).await?;
         if !valid_id(&person_id) || !valid_placement(&body, false) {
             return Err(invalid("VALIDATION_FAILED", "Invalid placement preview."));
@@ -443,11 +500,11 @@ async fn submit(
 ) -> Response {
     let result = async move {
         let headers = request.headers().clone();
-        let (target, ports) = ports_for(&state, &headers, &slug)?;
+        let ((target, ports, authority), host) = ports_for(&state, &headers, &slug)?;
         check_origin(&headers, &target.origin)?;
         no_post_query(&request)?;
         person_allowed(&person_id)?;
-        let who = actor(&headers)?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
         let key = command_key(&headers)?;
         let body = body_value(request).await?;
         if !valid_id(&person_id) || !valid_placement(&body, true) {
@@ -472,11 +529,11 @@ async fn cancel(
 ) -> Response {
     let result = async move {
         let headers = request.headers().clone();
-        let (target, ports) = ports_for(&state, &headers, &slug)?;
+        let ((target, ports, authority), host) = ports_for(&state, &headers, &slug)?;
         check_origin(&headers, &target.origin)?;
         no_post_query(&request)?;
         person_allowed(&person_id)?;
-        let who = actor(&headers)?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
         let key = command_key(&headers)?;
         let body = body_value(request).await?;
         if !valid_id(&person_id) || !valid_id(&case_id) || !valid_cancel(&body) {
@@ -497,10 +554,51 @@ async fn cancel(
     }
 }
 
-// The retired route answers POST on the bare collection with NOT_FOUND;
-// an explicit POST arm keeps that (instead of axum 405) before
-// composition mounts any sibling POST.
-async fn post_missing() -> Response {
+// The retired catch-all answers a mismatched GET/POST pair with
+// NOT_FOUND (POST keeps its Origin-first 403); explicit arms keep
+// that instead of axum's bare 405.
+fn post_missing_response(state: &AppState, slug: &str, headers: &HeaderMap) -> Response {
+    let expected = match ports_for(state, headers, slug) {
+        Ok(((target, _, _), _)) => target.origin.clone(),
+        Err(_) => match unique(headers, header::HOST) {
+            Ok(Some(host)) if !host.is_empty() && host.len() <= 253 => format!("https://{host}"),
+            _ => return error_response(not_found()),
+        },
+    };
+    if let Err(error) = check_origin(headers, &expected) {
+        return error_response(error);
+    }
+    error_response(not_found())
+}
+
+async fn post_missing(
+    State(state): State<Arc<AppState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    post_missing_response(&state, &slug, &headers)
+}
+
+async fn post_missing_rest(
+    State(state): State<Arc<AppState>>,
+    Path((slug, _segment)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    post_missing_response(&state, &slug, &headers)
+}
+
+async fn post_missing_tail(
+    State(state): State<Arc<AppState>>,
+    Path((slug, _segment, _rest)): Path<(String, String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    post_missing_response(&state, &slug, &headers)
+}
+
+async fn get_missing() -> Response {
     error_response(not_found())
 }
 
@@ -526,8 +624,10 @@ mod tests {
             let selection = selection.clone();
             Box::pin(async move {
                 seen.lock().unwrap().push(format!(
-                    "workspace:{}:{}:{}",
+                    "workspace:{}:{}:{}:{}:{}",
                     actor.company_id,
+                    actor.user_id,
+                    actor.permissions.join("+"),
                     selection.account_id.as_deref().unwrap_or("-"),
                     selection.person_id.as_deref().unwrap_or("-")
                 ));
@@ -640,13 +740,106 @@ mod tests {
     }
 
     fn ports(down: bool) -> Arc<WorkerStartupPorts> {
+        ports_seen(down, Arc::new(std::sync::Mutex::new(Vec::new())))
+    }
+
+    fn ports_seen(down: bool, seen: Arc<std::sync::Mutex<Vec<String>>>) -> Arc<WorkerStartupPorts> {
         Arc::new(WorkerStartupPorts {
-            engine: Arc::new(FakeEngine {
-                down,
-                seen: Arc::new(std::sync::Mutex::new(Vec::new())),
-            }),
+            engine: Arc::new(FakeEngine { down, seen }),
             writes: Arc::new(FakeWrites),
         })
+    }
+
+    struct HeaderAuthority;
+
+    impl WorkerStartupAuthority for HeaderAuthority {
+        fn authorize<'a>(
+            &'a self,
+            request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            let headers = request.headers.clone();
+            Box::pin(async move {
+                let permissions: Vec<String> = unique(
+                    &headers,
+                    HeaderName::from_static("x-erpx-context-permissions"),
+                )?
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|p| p.trim().to_owned())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+                let required = |name: &'static str| {
+                    unique(&headers, HeaderName::from_static(name))?
+                        .filter(|v| valid_id(v))
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("VALIDATION_FAILED", "Missing context header."))
+                };
+                Ok(WorkerStartupActor {
+                    company_id: required("x-erpx-context-company")?,
+                    user_id: required("x-erpx-context-user")?,
+                    assignment_id: required("x-erpx-context-assignment")?,
+                    iam: json!({"permissions": permissions.clone()}),
+                    permissions,
+                    role: String::new(),
+                    branch_id: None,
+                    department_id: None,
+                    authority: None,
+                    assignment_scope_kind: String::new(),
+                    assignment_scope_node_id: None,
+                })
+            })
+        }
+    }
+
+    struct FixedAuthority(WorkerStartupActor);
+
+    impl WorkerStartupAuthority for FixedAuthority {
+        fn authorize<'a>(
+            &'a self,
+            _request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    struct DenyAuthority;
+
+    impl WorkerStartupAuthority for DenyAuthority {
+        fn authorize<'a>(
+            &'a self,
+            _request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "PERMISSION_REQUIRED",
+                    "Denied.",
+                ))
+            })
+        }
+    }
+
+    fn fixed_actor() -> WorkerStartupActor {
+        WorkerStartupActor {
+            company_id: "verified-co".into(),
+            user_id: "verified-user".into(),
+            assignment_id: "verified-assignment".into(),
+            permissions: vec!["people.manage".into()],
+            role: "hr_admin".into(),
+            branch_id: None,
+            department_id: None,
+            authority: Some(crate::adapters::native_r3_learning_worker_startup::SealedWorkAuthority {
+                session_id: "verified-session".into(),
+                revision: 1,
+                assignment_version: 1,
+            }),
+            iam: json!({"permissions": ["people.manage"], "personId": null}),
+            assignment_scope_kind: "holding".into(),
+            assignment_scope_node_id: None,
+        }
     }
 
     fn target() -> WorkerStartupTarget {
@@ -675,7 +868,20 @@ mod tests {
     }
 
     async fn serve(ports: Arc<WorkerStartupPorts>, raw: String) -> (u16, Value) {
-        let router = router_with_ports(vec![(target(), ports)]).unwrap();
+        serve_with_authority(
+            ports,
+            Arc::new(HeaderAuthority) as Arc<dyn WorkerStartupAuthority>,
+            raw,
+        )
+        .await
+    }
+
+    async fn serve_with_authority(
+        ports: Arc<WorkerStartupPorts>,
+        authority: Arc<dyn WorkerStartupAuthority>,
+        raw: String,
+    ) -> (u16, Value) {
+        let router = router_with_authority(vec![(target(), ports, authority)]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -925,5 +1131,199 @@ mod tests {
             body["error"]["code"],
             json!("PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE")
         );
+    }
+
+    #[tokio::test]
+    async fn method_mismatches_are_not_found_not_405() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mismatch = |code: u16, body: &Value| {
+            assert_eq!(code, 404);
+            assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        };
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(&format!("{base}/accounts"), "{}", "Idempotency-Key: k0\r\n"),
+        )
+        .await;
+        mismatch(code, &body);
+        for path in [
+            "/prepare",
+            "/p-1/placement/preview",
+            "/p-1/placement/submit",
+            "/p-1/placements/lifecycle-k2/cancel",
+        ] {
+            let (code, body) =
+                serve(ports_seen(false, seen.clone()), get(&format!("{base}{path}"))).await;
+            mismatch(code, &body);
+        }
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                base,
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/accounts"),
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                base,
+                "{}",
+                "Origin: https://acme.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        mismatch(code, &body);
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_subpaths_are_json_not_found_with_origin_first() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for path in [
+            "/unknown",
+            "/unknown/deep",
+            "/p-1/unknown",
+            "/accounts/extra",
+            "/prepare/extra",
+            "/p-1/placement/unknown",
+            "/p-1/placements/lifecycle-k2/extra",
+            "/",
+            "/p-1/",
+        ] {
+            let (code, body) =
+                serve(ports_seen(false, seen.clone()), get(&format!("{base}{path}"))).await;
+            assert_eq!(code, 404);
+            assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        }
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/p-1/unknown"),
+                "{}",
+                "Idempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        let (code, body) = serve(
+            ports_seen(false, seen.clone()),
+            post(
+                &format!("{base}/p-1/unknown"),
+                "{}",
+                "Origin: https://evil.test\r\nIdempotency-Key: k0\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let raw = format!(
+            "POST {base}/accounts HTTP/1.1\r\nHost: other.test\r\nOrigin: https://evil.test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (code, body) = serve(ports_seen(false, seen.clone()), raw).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let raw = format!(
+            "POST {base}/accounts HTTP/1.1\r\nHost: other.test\r\nOrigin: https://other.test\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        let (code, body) = serve(ports_seen(false, seen.clone()), raw).await;
+        assert_eq!(code, 404);
+        assert_eq!(body["error"]["code"], json!("NOT_FOUND"));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unconfigured_authority_fails_closed_before_engine() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let router = router_with_ports(vec![(target(), ports_seen(false, seen.clone()))]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let (code, body) = http(addr, get(base)).await;
+        assert_eq!(code, 503);
+        assert_eq!(
+            body["error"]["code"],
+            json!("PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE")
+        );
+        let (code, _) = http(
+            addr,
+            post(
+                &format!("{base}/prepare"),
+                &prepare_body(),
+                "Idempotency-Key: k1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 503);
+        assert!(seen.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn verified_actor_replaces_browser_user_and_permissions() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let forged = "Host: acme.test\r\nx-erpx-context-company: forged-co\r\nx-erpx-context-user: forged-user\r\nx-erpx-context-assignment: forged-assignment\r\nx-erpx-context-permissions: people.manage,organization.manage\r\n".to_owned();
+        let raw = format!("GET {base} HTTP/1.1\r\n{forged}Connection: close\r\n\r\n");
+        let (code, _) = serve_with_authority(
+            ports_seen(false, seen.clone()),
+            Arc::new(FixedAuthority(fixed_actor())) as Arc<dyn WorkerStartupAuthority>,
+            raw,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec!["workspace:verified-co:verified-user:people.manage:-:-".to_owned()]
+        );
+        let bare = format!("GET {base} HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\r\n");
+        let (code, _) = serve_with_authority(
+            ports_seen(false, seen.clone()),
+            Arc::new(FixedAuthority(fixed_actor())) as Arc<dyn WorkerStartupAuthority>,
+            bare,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn denied_authority_blocks_engine_and_writes() {
+        let base = "/api/v1/holdings/acme/people/project-worker-startup";
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (code, body) = serve_with_authority(
+            ports_seen(false, seen.clone()),
+            Arc::new(DenyAuthority) as Arc<dyn WorkerStartupAuthority>,
+            post(
+                &format!("{base}/prepare"),
+                &prepare_body(),
+                "Idempotency-Key: k1\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("PERMISSION_REQUIRED"));
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

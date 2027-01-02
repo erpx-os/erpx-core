@@ -188,3 +188,88 @@ async fn finance_journal_list_http_route_accepts_real_session_and_rendered_conte
     })
     .await;
 }
+
+#[tokio::test]
+async fn finance_journal_list_excludes_foreign_company_rows_and_denies_foreign_selection() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("isolation-own", false).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at)VALUES('foreign-chart','other-company','Foreign Primary','THB','fixture-a',0,0);\
+             INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at)VALUES('foreign-period','other-company','Foreign January','2026-01-01','2026-01-31',0);\
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,status,created_by,created_at,updated_at)VALUES('journal-isolation-foreign','other-company','chart','period','J-isolation-foreign','2026-01-01','THB','manual','draft','fixture-a',4102444800000,4102444800000);",
+        )
+        .execute(p.pool.raw())
+        .await
+        .unwrap();
+        let sel = selection(&p);
+        let result = service(&p)
+            .list(
+                "acme.example.test",
+                p.reviewer.clone(),
+                move || Ok(sel.clone()),
+                Some("chart".into()),
+                "all".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let ids: Vec<&str> = result
+            .data
+            .journals
+            .iter()
+            .filter_map(|row| row.get("id").and_then(serde_json::Value::as_str))
+            .collect();
+        assert_eq!(ids, vec!["journal-isolation-own"]);
+        assert!(
+            result
+                .data
+                .journals
+                .iter()
+                .all(|row| row.get("company_id").and_then(serde_json::Value::as_str)
+                    == Some("company"))
+        );
+        assert!(
+            result
+                .data
+                .charts
+                .iter()
+                .all(|row| row.get("company_id").and_then(serde_json::Value::as_str)
+                    == Some("company"))
+        );
+        let before: (String, i64) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT status,version FROM finance_journals WHERE id='journal-isolation-foreign'",
+        )
+        .fetch_one(p.pool.raw())
+        .await
+        .unwrap();
+        let mut foreign = selection(&p);
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        let denied = service(&p)
+            .list(
+                "acme.example.test",
+                p.reviewer.clone(),
+                move || Ok(foreign.clone()),
+                Some("chart".into()),
+                "all".into(),
+                None,
+            )
+            .await;
+        facts::business(denied, "JOURNAL_NOT_FOUND");
+        let after: (String, i64) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT status,version FROM finance_journals WHERE id='journal-isolation-foreign'",
+        )
+        .fetch_one(p.pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(before, after);
+        let foreign_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE company_id='other-company'",
+        )
+        .fetch_one(p.pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_count, 1);
+    })
+    .await;
+}

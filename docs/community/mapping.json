@@ -1,0 +1,399 @@
+{
+  "version": 1,
+  "repository": "erpx-os/erpx-core",
+  "project": {
+    "owner": "erpx-os",
+    "number": 1,
+    "title": "ERPX Community Roadmap"
+  },
+  "milestones": [
+    {
+      "id": "M00",
+      "title": "M00 Handoff and merge baseline",
+      "description": "Baseline integration on codex/erpx-dioxus-foundation. The six current-tree merge tasks record handoff, reference SHAs, candidate simulation, verification, merge and remote comparison. Full plan: docs/community/plan.md#m00---foundation-baseline-merge.",
+      "due_on": null
+    },
+    {
+      "id": "P00",
+      "title": "P00 Discovery and recovery",
+      "description": "Post-merge discovery from the recorded base SHA: feature survey, pending-work ownership and the rollback base. Full plan: docs/community/plan.md#p00---discovery-baseline.",
+      "due_on": null
+    },
+    {
+      "id": "P01",
+      "title": "P01 Architecture and vocabulary",
+      "description": "Single Cargo workspace layout, business vocabulary, branch integration rule, Community and Enterprise scope split, and the JSON task register. Full plan: docs/community/plan.md#p01---project-structure-and-boundaries.",
+      "due_on": null
+    },
+    {
+      "id": "P02",
+      "title": "P02 Contracts",
+      "description": "Shared contracts for apps, access, data sharing, transactions, UI, extensions and AI, operations and testing. Full plan: docs/community/plan.md#p02---contracts.",
+      "due_on": null
+    },
+    {
+      "id": "P03",
+      "title": "P03 Runtime foundation",
+      "description": "Rust and Dioxus runtime base, Dev Container measurement, first rendered page, add-a-product proof and the quality gate. Full plan: docs/community/plan.md#p03---runtime-transition.",
+      "due_on": null
+    },
+    {
+      "id": "P04",
+      "title": "P04 Shell readiness (P04-READY)",
+      "description": "First administrator, role-based Shell start page, macOS Local, Server and LAN modes, and certification of the shared base for per-app teams. Full plan: docs/community/plan.md#p04---shared-base-ready.",
+      "due_on": null
+    },
+    {
+      "id": "P05",
+      "title": "P05 Product delivery",
+      "description": "Eighteen product families delivered in order from scope to release review, plus the Next.js exit track. Full plan: docs/community/plan.md#p05---product-families-and-nextjs-exit.",
+      "due_on": null
+    },
+    {
+      "id": "P06",
+      "title": "P06 Federation and separation",
+      "description": "Company pairing, offline branch operation, transaction rollback and cross-server verification, revocation, and permanent-separation rehearsals. Full plan: docs/community/plan.md#p06---cross-server-operation.",
+      "due_on": null
+    },
+    {
+      "id": "P07",
+      "title": "P07 AI extensions and licensing",
+      "description": "AI-built menus and forms under impact-based approval, BYOK, local AI and ERPX AI billing checks, and the Enterprise boundary. Full plan: docs/community/plan.md#p07---extensions-and-ai.",
+      "due_on": null
+    },
+    {
+      "id": "P08",
+      "title": "P08 Release readiness",
+      "description": "Per-product readiness matrix, install and N and N-1 upgrade rehearsals, release notes, and release approval kept separate from development completion. Full plan: docs/community/plan.md#p08---release-readiness.",
+      "due_on": null
+    },
+    {
+      "id": "P00-COMMUNITY",
+      "title": "P00-COMMUNITY Open source project management",
+      "description": "Public Community preparation: governance, licensing and provenance, open-source gates, and this milestone and issue conversion. Creates no GitHub resource by itself. Full plan: docs/community/plan.md#p00-community---community-publication-preparation.",
+      "due_on": null
+    }
+  ],
+  "issues": [
+    {
+      "task_id": "M00",
+      "title": "M00 - Foundation baseline merge",
+      "body": "Baseline merge tasks. Source of truth: docs/status/foundation/queue.json and the M00 and P00-BASE evidence table in docs/status/foundation/README.md.\n\nFoundation tasks covered: 6 (done=5, waived=1). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `M00-HANDOFF` (done) - Take handoff from the migration coordinator; inspect completion evidence, active writers, task reservations, and pending work. Evidence: `README.md`\n- [x] `M00-REFS` (done) - Compare local and remote branches; record the agreed source and target SHAs; check permissions and merge rules. Evidence: `README.md`\n- [x] `M00-CANDIDATE` (done) - Simulate the merge from the pinned SHA; assign conflict resolution by owner; record the merge result for verification. Evidence: `README.md`\n- [ ] `M00-CHECK` (waived) - Verify the merged Rust code and existing API consumers; repeat high-risk cases; prepare rollback. Evidence: `README.md`\n- [x] `M00-MERGE` (done) - Codex re-reviews the base, checks CI results and repo-required approvals, then merges into `development` within its permissions. Evidence: `README.md`\n- [x] `M00-VERIFY` (done) - Compare the remote result with the verified result; retest; record the SHA and evidence for P00-BASE. Evidence: `README.md`\n",
+      "labels": [
+        "foundation",
+        "phase-m00"
+      ],
+      "milestone": "M00",
+      "state": "open"
+    },
+    {
+      "task_id": "P00",
+      "title": "P00 - Discovery baseline",
+      "body": "Discovery tasks from the post-merge base. Source of truth: docs/status/foundation/queue.json; survey evidence in docs/status/foundation/trace/README.md.\n\nFoundation tasks covered: 4 (done=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P00-BASE` (done) - Record merged SHA R from M00-VERIFY and trace it back to the Rust migration evidence. Evidence: `README.md`\n- [x] `P00-MAP` (done) - Survey pages, API routes, and background jobs from the post-merge base; map each feature to its user goal and service owner. Evidence: `trace/README.md`\n- [x] `P00-WIP` (done) - Identify pending work, occupied resources, and contracts that must not be changed unilaterally. Evidence: `delivery/handoff.md`\n- [x] `P00-RECOVERY` (done) - Define the rollback base and the scope that must be preserved. Evidence: `delivery/recovery.md`\n",
+      "labels": [
+        "foundation",
+        "phase-p00"
+      ],
+      "milestone": "P00",
+      "state": "open"
+    },
+    {
+      "task_id": "P01",
+      "title": "P01 - Project structure and boundaries",
+      "body": "Workspace structure, vocabulary, branch and scope-split tasks. Source of truth: docs/status/foundation/queue.json.\n\nFoundation tasks covered: 6 (done=6). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P01-INDEX` (done) - Organize README, the contributor guide, and docs/TOC.md to lead readers to the actual work. Evidence: `README.md`\n- [x] `P01-OWN` (done) - Design a single Cargo workspace for Rust and Dioxus; organize apps, products, modules, and platform by DDD; specify each context's data writer, ports, and adapters, with a crate migration and consolidation plan. Evidence: `delivery/boundaries.md`\n- [x] `P01-WORDS` (done) - Organize business vocabulary, data ownership boundaries, and decision rationale records. Evidence: `delivery/words.md`\n- [x] `P01-BRANCH` (done) - Define the Foundation base and how per-app work is integrated. Evidence: `delivery/branches.md`\n- [x] `P01-OPEN` (done) - Separate Community and Enterprise scope; lay out the public Community roadmap for every phase; define what must be permission-checked before publication. Evidence: `delivery/community.md`\n- [x] `P01-QUEUE` (done) - Place the JSON register in Git and specify in `AGENTS.md` that Muse CLI reuses existing code, reduces duplication, adds no comments in source or tests, and returns concise results for Codex to manage the queue and sync Markdown with GitHub Projects. Evidence: `delivery/handoff.md`\n",
+      "labels": [
+        "foundation",
+        "phase-p01"
+      ],
+      "milestone": "P01",
+      "state": "open"
+    },
+    {
+      "task_id": "P02",
+      "title": "P02 - Contracts",
+      "body": "Contract design tasks. Source of truth: docs/status/foundation/contracts/ and docs/status/foundation/queue.json.\n\nFoundation tasks covered: 8 (done=8). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P02-APP` (done) - Define the app manifest, installation, opening in the Shell, and removal. Evidence: `contracts/app.md`\n- [x] `P02-AUTH` (done) - Build a permission matrix for persons, companies, branches, roles, and windows, separating authority by app, module, and field. Evidence: `contracts/access.md`\n- [x] `P02-DATA` (done) - Separate permissions to send, retain, stop sharing, and reuse data, with per-field exceptions when a branch separates. Evidence: `contracts/data.md`\n- [x] `P02-TX` (done) - Specify the transaction-result owner and automated verification contracts using existing codes; include Inbox delivery conditions; separate Command and Query per CQRS; test repeated state reads without creating new transactions. Evidence: `contracts/transactions.md`\n- [x] `P02-UI` (done) - Provide stunning-grade Horizon + Pulse standard examples for Core and every service; design Dioxus around user tasks; choose layout by available space and device. Evidence: `contracts/ui.md`\n- [x] `P02-AI` (done) - Define the scope of additional menus, permissions, and charging. Evidence: `contracts/extensions.md`\n- [x] `P02-OPS` (done) - Design a small shared Dev Container base; separate optional tools; specify how to measure size and cache, with plans for macOS, LAN, and upgrades. Evidence: `contracts/operations.md`\n- [x] `P02-TEST` (done) - Link every feature's purpose, permissions, and business outcome to test cases; measure ease of new flows and check visual and motion quality. Evidence: `contracts/testing.md`\n",
+      "labels": [
+        "foundation",
+        "phase-p02"
+      ],
+      "milestone": "P02",
+      "state": "open"
+    },
+    {
+      "task_id": "P03",
+      "title": "P03 - Runtime transition",
+      "body": "Runtime-base tasks. Source of truth: docs/status/foundation/delivery/p03.md, docs/status/foundation/delivery/p03-quality.md and docs/status/foundation/queue.json.\n\nFoundation tasks covered: 5 (done=2, review=1, in_progress=1, blocked=1). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P03-CUT` (done) - Establish the Rust and Dioxus base from the confirmed commit; migrate HTTP entry and SSO. Evidence: `delivery/p03.md`\n- [ ] `P03-DEV` (in_progress) - Test the Dev Container from fork on macOS, Linux, and WSL 2; measure cache reuse and compare image size, download volume, and actual disk use per variant on ARM64 and AMD64. Evidence: `delivery/p03.md`\n- [ ] `P03-RENDER` (review) - Test an example page that reads and writes mock data through Rust. Evidence: `delivery/p03.md`\n- [x] `P03-CAT` (done) - Prove that a product outside the Core build set can be added. Evidence: `delivery/p03.md`\n- [ ] `P03-QUALITY` (blocked) - Check code quality, shared Rust reuse, no added comments, caller test results, contracts, documentation, and Markdown sync with GitHub Projects; check dependency direction, adapter swapping, and the change in maintenance points. Evidence: `delivery/p03-quality.md`\n",
+      "labels": [
+        "foundation",
+        "phase-p03"
+      ],
+      "milestone": "P03",
+      "state": "open"
+    },
+    {
+      "task_id": "P04",
+      "title": "P04 - Shared base ready",
+      "body": "Shared-base tasks. Source of truth: docs/status/foundation/delivery/p04-login.md, p04-shell-convergence.md, p04-local.md and docs/status/foundation/queue.json.\n\nFoundation tasks covered: 4 (done=1, review=3). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P04-LOGIN` (done) - Set up the first machine administrator and test branch and organization accounts. Evidence: `delivery/p04-login.md`\n- [ ] `P04-SHELL` (review) - Open Tiles + Inbox as the role-based start page with direct links. Evidence: `delivery/p04-shell-convergence.md`\n- [ ] `P04-LOCAL` (review) - Test macOS Local, Server, and free LAN sharing modes. Evidence: `delivery/p04-local.md`\n- [ ] `P04-READY` (review) - Certify the shared base for per-app teams. Evidence: `delivery/p04-shell-convergence.md`\n",
+      "labels": [
+        "foundation",
+        "phase-p04"
+      ],
+      "milestone": "P04",
+      "state": "open"
+    },
+    {
+      "task_id": "P06",
+      "title": "P06 - Cross-server operation",
+      "body": "Cross-server tasks. Source of truth: docs/status/foundation/delivery/p06-link.md, p06-retry.md and docs/status/foundation/queue.json.\n\nFoundation tasks covered: 5 (review=1, in_progress=3, planned=1). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [ ] `P06-LINK` (in_progress) - Pair companies and define per-app permissions, data types, and fields. Evidence: `delivery/p06-link.md`\n- [ ] `P06-OFF` (planned) - Simulate a branch losing contact with head office while per-field policies change. Evidence: not recorded yet\n- [ ] `P06-RETRY` (review) - Test single-database transaction rollback and automated cross-server result verification. Evidence: `delivery/p06-retry.md`\n- [ ] `P06-REVOKE` (in_progress) - Verify that revoked shared data does not return via stale queues or backup recovery. Evidence: not recorded yet\n- [ ] `P06-EXIT` (in_progress) - Rehearse removing an independent server and migrating a branch from the shared base, with per-field exceptions. Evidence: not recorded yet\n",
+      "labels": [
+        "foundation",
+        "phase-p06"
+      ],
+      "milestone": "P06",
+      "state": "open"
+    },
+    {
+      "task_id": "P07",
+      "title": "P07 - Extensions and AI",
+      "body": "Extension and AI tasks. Source of truth: docs/status/foundation/delivery/p07-menu.md, p07-bill.md, p07-ent.md and docs/status/foundation/queue.json.\n\nFoundation tasks covered: 4 (review=3, in_progress=1). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [ ] `P07-MENU` (review) - Build menus and forms with mock data via BYOK, Local AI, and ERPX AI. Evidence: `delivery/p07-menu.md`\n- [ ] `P07-REVIEW` (in_progress) - Check the impact of editing menus and menu, item, and field permissions. Evidence: not recorded yet\n- [ ] `P07-BILL` (review) - Test ERPX AI charges as auditable cost plus service fee in the mock system. Evidence: `delivery/p07-bill.md`\n- [ ] `P07-ENT` (review) - Check central commands by app, module, and field, separating Enterprise and Community permissions. Evidence: `delivery/p07-ent.md`\n",
+      "labels": [
+        "foundation",
+        "phase-p07"
+      ],
+      "milestone": "P07",
+      "state": "open"
+    },
+    {
+      "task_id": "P08",
+      "title": "P08 - Release readiness",
+      "body": "Release-readiness tasks. Source of truth: docs/status/foundation/delivery/p08-matrix.md, p08-upgrade.md, p08-notes.md and docs/status/foundation/queue.json.\n\nFoundation tasks covered: 4 (review=2, in_progress=1, planned=1). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [ ] `P08-MATRIX` (review) - Build a readiness matrix by app, version, operating system, and install mode. Evidence: `delivery/p08-matrix.md`\n- [ ] `P08-UPGRADE` (in_progress) - Rehearse install, upgrade to N and N−1, restore, and data verification. Evidence: not recorded yet\n- [ ] `P08-NOTES` (review) - Prepare release notes, install guide, known issues, and issue reporting. Evidence: `delivery/p08-notes.md`\n- [ ] `P08-RELEASE` (planned) - Separate release approval from development completion. Evidence: not recorded yet\n",
+      "labels": [
+        "foundation",
+        "phase-p08"
+      ],
+      "milestone": "P08",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-APPS",
+      "title": "P05-APPS - Apps launcher",
+      "body": "Apps launcher family (collaboration and operations owners; apps/launcher identity). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-apps.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-APPS-01` (done) - Define scope. Evidence: `delivery/p05-apps.md`\n- [ ] `P05-APPS-02` (review) - Standalone use. Evidence: `delivery/p05-apps.md`\n- [ ] `P05-APPS-03` (review) - Open in ERPX. Evidence: `delivery/p05-apps.md`\n- [ ] `P05-APPS-04` (review) - Verify correctness. Evidence: `delivery/p05-apps.md`\n- [ ] `P05-APPS-05` (review) - Submit for release review. Evidence: `delivery/p05-apps.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-POS",
+      "title": "P05-POS - Point of Sale",
+      "body": "Point of Sale family (pos owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-pos.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=2, review=3). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-POS-01` (done) - Define scope. Evidence: `delivery/p05-pos.md`\n- [ ] `P05-POS-02` (review) - Standalone use. Evidence: `delivery/p05-pos.md`\n- [ ] `P05-POS-03` (review) - Open in ERPX. Evidence: `delivery/p05-pos.md`\n- [x] `P05-POS-04` (done) - Verify correctness. Evidence: `delivery/p05-pos.md`\n- [ ] `P05-POS-05` (review) - Submit for release review. Evidence: `delivery/p05-pos.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-PMS",
+      "title": "P05-PMS - Property Management (PMS)",
+      "body": "Property Management (PMS) family (pms owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-pms.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-PMS-01` (done) - Define scope. Evidence: `delivery/p05-pms.md`\n- [ ] `P05-PMS-02` (review) - Standalone use. Evidence: `delivery/p05-pms.md`\n- [ ] `P05-PMS-03` (review) - Open in ERPX. Evidence: `delivery/p05-pms.md`\n- [ ] `P05-PMS-04` (review) - Verify correctness. Evidence: `delivery/p05-pms.md`\n- [ ] `P05-PMS-05` (review) - Submit for release review. Evidence: `delivery/p05-pms.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-FINANCE",
+      "title": "P05-FINANCE - Finance",
+      "body": "Finance family (finance owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-finance.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-FINANCE-01` (done) - Define scope. Evidence: `delivery/p05-finance.md`\n- [ ] `P05-FINANCE-02` (review) - Standalone use. Evidence: `delivery/p05-finance.md`\n- [ ] `P05-FINANCE-03` (review) - Open in ERPX. Evidence: `delivery/p05-finance.md`\n- [ ] `P05-FINANCE-04` (review) - Verify correctness. Evidence: `delivery/p05-finance.md`\n- [ ] `P05-FINANCE-05` (review) - Submit for release review. Evidence: `delivery/p05-finance.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-PEOPLE",
+      "title": "P05-PEOPLE - People",
+      "body": "People family (people-payroll and benefits owners). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-people.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=3, review=2). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-PEOPLE-01` (done) - Define scope. Evidence: `delivery/p05-people.md`\n- [ ] `P05-PEOPLE-02` (review) - Standalone use. Evidence: `delivery/p05-people.md`\n- [x] `P05-PEOPLE-03` (done) - Open in ERPX. Evidence: `delivery/p05-people.md`\n- [x] `P05-PEOPLE-04` (done) - Verify correctness. Evidence: `delivery/p05-people.md`\n- [ ] `P05-PEOPLE-05` (review) - Submit for release review. Evidence: `delivery/p05-people.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-SALES",
+      "title": "P05-SALES - Sales",
+      "body": "Sales family (sales, ecommerce and marketing owners). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-sales.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-SALES-01` (done) - Define scope. Evidence: `delivery/p05-sales.md`\n- [ ] `P05-SALES-02` (review) - Standalone use. Evidence: `delivery/p05-sales.md`\n- [ ] `P05-SALES-03` (review) - Open in ERPX. Evidence: `delivery/p05-sales.md`\n- [ ] `P05-SALES-04` (review) - Verify correctness. Evidence: `delivery/p05-sales.md`\n- [ ] `P05-SALES-05` (review) - Submit for release review. Evidence: `delivery/p05-sales.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-SUPPLY",
+      "title": "P05-SUPPLY - Supply",
+      "body": "Supply family (inventory, procurement, quality and commerce owners). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-supply.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-SUPPLY-01` (done) - Define scope. Evidence: `delivery/p05-supply.md`\n- [ ] `P05-SUPPLY-02` (review) - Standalone use. Evidence: `delivery/p05-supply.md`\n- [ ] `P05-SUPPLY-03` (review) - Open in ERPX. Evidence: `delivery/p05-supply.md`\n- [ ] `P05-SUPPLY-04` (review) - Verify correctness. Evidence: `delivery/p05-supply.md`\n- [ ] `P05-SUPPLY-05` (review) - Submit for release review. Evidence: `delivery/p05-supply.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-ASSETS",
+      "title": "P05-ASSETS - Assets",
+      "body": "Assets family (assets and maintenance owners). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-assets.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-ASSETS-01` (done) - Define scope. Evidence: `delivery/p05-assets.md`\n- [ ] `P05-ASSETS-02` (review) - Standalone use. Evidence: `delivery/p05-assets.md`\n- [ ] `P05-ASSETS-03` (review) - Open in ERPX. Evidence: `delivery/p05-assets.md`\n- [ ] `P05-ASSETS-04` (review) - Verify correctness. Evidence: `delivery/p05-assets.md`\n- [ ] `P05-ASSETS-05` (review) - Submit for release review. Evidence: `delivery/p05-assets.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-PROJECTS",
+      "title": "P05-PROJECTS - Projects",
+      "body": "Projects family (projects owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-projects.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-PROJECTS-01` (done) - Define scope. Evidence: `delivery/p05-projects.md`\n- [ ] `P05-PROJECTS-02` (review) - Standalone use. Evidence: `delivery/p05-projects.md`\n- [ ] `P05-PROJECTS-03` (review) - Open in ERPX. Evidence: `delivery/p05-projects.md`\n- [ ] `P05-PROJECTS-04` (review) - Verify correctness. Evidence: `delivery/p05-projects.md`\n- [ ] `P05-PROJECTS-05` (review) - Submit for release review. Evidence: `delivery/p05-projects.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-RECRUIT",
+      "title": "P05-RECRUIT - Recruit",
+      "body": "Recruit family (talent owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-recruit.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-RECRUIT-01` (done) - Define scope. Evidence: `delivery/p05-recruit.md`\n- [ ] `P05-RECRUIT-02` (review) - Standalone use. Evidence: `delivery/p05-recruit.md`\n- [ ] `P05-RECRUIT-03` (review) - Open in ERPX. Evidence: `delivery/p05-recruit.md`\n- [ ] `P05-RECRUIT-04` (review) - Verify correctness. Evidence: `delivery/p05-recruit.md`\n- [ ] `P05-RECRUIT-05` (review) - Submit for release review. Evidence: `delivery/p05-recruit.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-LEARN",
+      "title": "P05-LEARN - Learn",
+      "body": "Learn family (learning owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-learn.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=2, review=3). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-LEARN-01` (done) - Define scope. Evidence: `delivery/p05-learn.md`\n- [x] `P05-LEARN-02` (done) - Standalone use. Evidence: `delivery/p05-learn.md`\n- [ ] `P05-LEARN-03` (review) - Open in ERPX. Evidence: `delivery/p05-learn.md`\n- [ ] `P05-LEARN-04` (review) - Verify correctness. Evidence: `delivery/p05-learn.md`\n- [ ] `P05-LEARN-05` (review) - Submit for release review. Evidence: `delivery/p05-learn.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-SUPPORT",
+      "title": "P05-SUPPORT - Support",
+      "body": "Support family (support owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-support.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=2, review=3). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-SUPPORT-01` (done) - Define scope. Evidence: `delivery/p05-support.md`\n- [x] `P05-SUPPORT-02` (done) - Standalone use. Evidence: `delivery/p05-support.md`\n- [ ] `P05-SUPPORT-03` (review) - Open in ERPX. Evidence: `delivery/p05-support.md`\n- [ ] `P05-SUPPORT-04` (review) - Verify correctness. Evidence: `delivery/p05-support.md`\n- [ ] `P05-SUPPORT-05` (review) - Submit for release review. Evidence: `delivery/p05-support.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-SERVICE",
+      "title": "P05-SERVICE - Service",
+      "body": "Service family (field-service owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-service.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-SERVICE-01` (done) - Define scope. Evidence: `delivery/p05-service.md`\n- [ ] `P05-SERVICE-02` (review) - Standalone use. Evidence: `delivery/p05-service.md`\n- [ ] `P05-SERVICE-03` (review) - Open in ERPX. Evidence: `delivery/p05-service.md`\n- [ ] `P05-SERVICE-04` (review) - Verify correctness. Evidence: `delivery/p05-service.md`\n- [ ] `P05-SERVICE-05` (review) - Submit for release review. Evidence: `delivery/p05-service.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-LEGAL",
+      "title": "P05-LEGAL - Legal",
+      "body": "Legal family (legal owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-legal.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-LEGAL-01` (done) - Define scope. Evidence: `delivery/p05-legal.md`\n- [ ] `P05-LEGAL-02` (review) - Standalone use. Evidence: `delivery/p05-legal.md`\n- [ ] `P05-LEGAL-03` (review) - Open in ERPX. Evidence: `delivery/p05-legal.md`\n- [ ] `P05-LEGAL-04` (review) - Verify correctness. Evidence: `delivery/p05-legal.md`\n- [ ] `P05-LEGAL-05` (review) - Submit for release review. Evidence: `delivery/p05-legal.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-MANUFACTURING",
+      "title": "P05-MANUFACTURING - Manufacturing",
+      "body": "Manufacturing family (manufacturing and planning owners). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-manufacturing.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=2, review=3). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-MANUFACTURING-01` (done) - Define scope. Evidence: `delivery/p05-manufacturing.md`\n- [x] `P05-MANUFACTURING-02` (done) - Standalone use. Evidence: `delivery/p05-manufacturing.md`\n- [ ] `P05-MANUFACTURING-03` (review) - Open in ERPX. Evidence: `delivery/p05-manufacturing.md`\n- [ ] `P05-MANUFACTURING-04` (review) - Verify correctness. Evidence: `delivery/p05-manufacturing.md`\n- [ ] `P05-MANUFACTURING-05` (review) - Submit for release review. Evidence: `delivery/p05-manufacturing.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-IT",
+      "title": "P05-IT - IT administration",
+      "body": "IT administration family (Admin Technology surfaces). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-it.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=2, review=3). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-IT-01` (done) - Define scope. Evidence: `delivery/p05-it.md`\n- [x] `P05-IT-02` (done) - Standalone use. Evidence: `delivery/p05-it.md`\n- [ ] `P05-IT-03` (review) - Open in ERPX. Evidence: `delivery/p05-it.md`\n- [ ] `P05-IT-04` (review) - Verify correctness. Evidence: `delivery/p05-it.md`\n- [ ] `P05-IT-05` (review) - Submit for release review. Evidence: `delivery/p05-it.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-CRM",
+      "title": "P05-CRM - CRM",
+      "body": "CRM family (crm owner). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-crm.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=1, review=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-CRM-01` (done) - Define scope. Evidence: `delivery/p05-crm.md`\n- [ ] `P05-CRM-02` (review) - Standalone use. Evidence: `delivery/p05-crm.md`\n- [ ] `P05-CRM-03` (review) - Open in ERPX. Evidence: `delivery/p05-crm.md`\n- [ ] `P05-CRM-04` (review) - Verify correctness. Evidence: `delivery/p05-crm.md`\n- [ ] `P05-CRM-05` (review) - Submit for release review. Evidence: `delivery/p05-crm.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-CUSTOMER",
+      "title": "P05-CUSTOMER - Customer",
+      "body": "Customer family (customer surfaces). Five Foundation tasks in order: scope, standalone use, Shell integration, correctness, release review. Source of truth: docs/status/foundation/queue.json and docs/status/foundation/delivery/p05-customer.md. A scaffold or screenshot alone cannot close this family.\n\nFoundation tasks covered: 5 (done=3, review=2). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `P05-CUSTOMER-01` (done) - Define scope. Evidence: `delivery/p05-customer.md`\n- [x] `P05-CUSTOMER-02` (done) - Standalone use. Evidence: `delivery/p05-customer.md`\n- [ ] `P05-CUSTOMER-03` (review) - Open in ERPX. Evidence: `delivery/p05-customer.md`\n- [x] `P05-CUSTOMER-04` (done) - Verify correctness. Evidence: `delivery/p05-customer.md`\n- [ ] `P05-CUSTOMER-05` (review) - Submit for release review. Evidence: `delivery/p05-customer.md`\n",
+      "labels": [
+        "foundation",
+        "product"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P05-EXIT-NEXT",
+      "title": "P05-EXIT-NEXT - Next.js exit",
+      "body": "Next.js exit tasks. Source of truth: docs/status/foundation/delivery/p05-exit-next.md and docs/status/foundation/queue.json. Runtime removal starts only after replacements are proven.\n\nFoundation tasks covered: 5 (in_progress=1, planned=4). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [ ] `P05-EXIT-NEXT-MAP` (in_progress) - Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement. Evidence: `delivery/p05-exit-next.md`\n- [ ] `P05-EXIT-NEXT-RUNTIME` (planned) - Remove active Next.js and React runtimes after replacements are proven. Evidence: not recorded yet\n- [ ] `P05-EXIT-NEXT-DEPS` (planned) - Remove legacy TypeScript business runtime dependencies. Evidence: not recorded yet\n- [ ] `P05-EXIT-NEXT-BUILD` (planned) - Remove Next.js build and deployment requirements and stale setup instructions. Evidence: not recorded yet\n- [ ] `P05-EXIT-NEXT-VERIFY` (planned) - Verify clean Web and macOS builds and installation at the final gate. Evidence: not recorded yet\n",
+      "labels": [
+        "foundation",
+        "phase-p05",
+        "nextjs-exit"
+      ],
+      "milestone": "P05",
+      "state": "open"
+    },
+    {
+      "task_id": "P00-COMMUNITY",
+      "title": "P00-COMMUNITY - Community publication preparation",
+      "body": "Community publication preparation. These are repository documents, not Foundation queue tasks; queue.json task coverage is unchanged. No GitHub resource is created by this plan.\n\nFoundation tasks covered: 0 (). Status snapshot from docs/status/foundation/queue.json at b675eaae09ec7dd74534400cbf5582d17b4789d8; queue.json stays authoritative, so re-check it before changing any checkbox. Review means awaiting lead review, not done. A waived task stays visible and never counts as done.\n\n- [x] `COMM-01` (done) - Repository discovery report. Evidence: `docs/community/discovery.md`\n- [ ] `COMM-03` (in_progress) - Milestone and issue conversion plan (this mapping). Evidence: `docs/community/plan.md`\n- [x] `COMMUNITY-GOVERNANCE` (done) - Project governance and maintainer model. Evidence: `docs/community/GOVERNANCE.md`\n- [x] `COMMUNITY-LICENSING` (done) - Licensing scope and provenance register. Evidence: `docs/community/LICENSING.md`\n- [ ] `COMMUNITY-OPEN-SOURCE` (planned) - Open-source preparation and public-release gates. Evidence: `docs/community/open-source.md`\n- [x] `COMMUNITY-HISTORY` (done) - Historical-reference policy. Evidence: `docs/community/historical-references.md`\n- [ ] `COMMUNITY-SYNC` (planned) - Maintainer sync to GitHub (validate, plan, dry-run, then apply). Evidence: `scripts/community/sync.py`\n",
+      "labels": [
+        "foundation",
+        "community"
+      ],
+      "milestone": "P00-COMMUNITY",
+      "state": "open"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { createServer, type RequestListener } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +9,7 @@ import { nativeSupplierBillCreate, nativeSupplierBillEdit, nativeSupplierBillPos
 
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
-const route = () => read('platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts');
+const routePath = 'platform/workplace/src/routes/api/v1/holdings/[holdingSlug]/finance/[...path]/route.ts';
 
 const billId = 'bill-1';
 const key = 'payables-write-key';
@@ -41,29 +41,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('finance catch-all payables writes cutover (row6)', () => {
   it('fails closed with no TypeScript fallback; the shadowed TS payables arms are deleted', () => {
-    // N184 (P1-P4): the native supplier-bill create/edit/post/void arms are
-    // deleted from the catch-all route; the gateway pins own those routes.
-    expect(route()).not.toContain('const response=await nativeSupplierBillCreate(request.clone(),holdingSlug);');
-    expect(route()).not.toContain('const response=await nativeSupplierBillEdit(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).not.toContain('const response=await nativeSupplierBillPost(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).not.toContain('const response=await nativeSupplierBillVoid(request.clone(),holdingSlug,parts[1]);');
-    expect(route()).not.toContain('The native Finance supplier-bill create service is unavailable.');
-    expect(route()).not.toContain('The native Finance supplier-bill edit service is unavailable.');
-    expect(route()).not.toContain('The native Finance supplier-bill post service is unavailable.');
-    expect(route()).not.toContain('The native Finance supplier-bill void service is unavailable.');
-    // Sixth row: the TS payables create/edit/post arms after the native
-    // arms were unreachable — each early native arm returns or throws 503,
-    // and the supplier-bill clients always return a Response. Deleting
-    // them also removes the last postInvoice/invoicePostingSchema uses.
-    expect(route()).not.toContain('kind:"payable"');
-    expect(route()).not.toContain('postInvoice(actor');
-    expect(route()).not.toContain('invoicePostingSchema');
-    // Scope guard: standalone invoices create (2a) stays TS for now.
-    expect(route()).toContain('createInvoice(actor, parsed.data, needCommand(request))');
-    // 2e/2f deleted: reverse/allocate/export fail closed (payments-reverse pin).
-    expect(route()).not.toContain('reversePayment(actor');
-    expect(route()).not.toContain('allocatePayment(actor');
-    expect(route()).not.toContain('exportPaymentFile(actor');
+    expect(existsSync(resolve(root, routePath))).toBe(false);
   });
 
   it('pins the mounted Rust payables write routes, journal-read router and the present gateway template', () => {

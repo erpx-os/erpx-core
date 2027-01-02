@@ -60,7 +60,7 @@ fn digest(value: &[u8]) -> String {
     hex::encode(Sha256::digest(value))
 }
 fn is_hash(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -195,7 +195,7 @@ impl PackageLifecycleReviewSigner {
         input: &GrantBatch,
         now: i64,
     ) -> Result<PackageReviewClaims, BusinessError> {
-        if token.len() > 8192 || !safe(now) {
+        if token.chars().count() > 8192 || !safe(now) {
             return Err(self.invalid());
         }
         let (body, mac) = token.split_once('.').ok_or_else(|| self.invalid())?;
@@ -204,7 +204,7 @@ impl PackageLifecycleReviewSigner {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         };
-        if !alphabet(body) || mac.len() != 43 || !alphabet(mac) {
+        if !alphabet(body) || mac.chars().count() != 43 || !alphabet(mac) {
             return Err(self.invalid());
         }
         let signature = URL_SAFE_NO_PAD.decode(mac).map_err(|_| self.invalid())?;

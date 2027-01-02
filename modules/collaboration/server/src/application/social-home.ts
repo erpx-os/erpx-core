@@ -58,7 +58,7 @@ export interface SocialHomeRepository<Effect> {
     revokeUnusedDraftFiles(now: number, recordId: string, keptAttachmentIds: string[]): Effect;
     expireUnusedDraftUploads(now: number, recordId: string): Effect;
     publishDraft(id: string, companyId: string, userId: string): Promise<PostDraft | null>;
-    publishImages(ids: string[], id: string, companyId: string): Promise<{
+    publishImages(ids: string[], id: string, companyId: string, actor: Pick<WorkContext, 'userId' | 'assignmentId' | 'companyId'>): Promise<{
         results: {
             id: string;
         }[];
@@ -83,7 +83,7 @@ export interface SocialHomeRepository<Effect> {
     comments(allowed: string[], commentLimit: number): Promise<{
         results: CommentRow[];
     }>;
-    images(allowed: string[], allowed2: string[]): Promise<{
+    images(allowed: string[], allowed2: string[], actor: Pick<WorkContext, 'userId' | 'assignmentId' | 'companyId'>): Promise<{
         results: {
             post_id: string;
             id: string;
@@ -168,17 +168,17 @@ export interface SocialHomeRepository<Effect> {
     removeComment(now: number, key: string, commentId: string, id: string, version: number): Effect;
     prepareRevision(value: string, id: string, version: number, action: "edit" | "retract", body: string, content_json: string | null, rich_content_json: string | null, mentions_json: string, userId: string, now: number): Effect;
     retract(now: number, now2: number, id: string, userId: string, version: number): Effect;
-    legacyImages(id: string, companyId: string): Promise<{
+    legacyImages(id: string, companyId: string, actor: Pick<WorkContext, 'userId' | 'assignmentId' | 'companyId'>): Promise<{
         results: {
             id: string;
         }[];
     }>;
-    retainedImages(value: (string | null)[], id: string, id2: string, companyId: string): Promise<{
+    retainedImages(value: (string | null)[], id: string, id2: string, companyId: string, actor: Pick<WorkContext, 'userId' | 'assignmentId' | 'companyId'>): Promise<{
         results: {
             id: string;
         }[];
     }>;
-    uploadedImages(value: (string | null)[], editDraftId: string | undefined, userId: string, companyId: string, id: string, version: number): Promise<{
+    uploadedImages(value: (string | null)[], editDraftId: string | undefined, userId: string, companyId: string, id: string, version: number, actor: Pick<WorkContext, 'userId' | 'assignmentId' | 'companyId'>): Promise<{
         results: {
             id: string;
         }[];
@@ -196,7 +196,7 @@ export interface SocialHomeRepository<Effect> {
     prepareTopic(tag: string, userId: string, now: number): Effect;
     preparePostTopic(id: string, tag: string): Effect;
     prepareEditNotification(value: string, user: string, now: number, id: string, user2: string, now2: number, now3: number): Effect;
-    commentImages(value: (string | null)[], commentDraftId: string, companyId: string): Promise<{
+    commentImages(value: (string | null)[], commentDraftId: string, companyId: string, actor: Pick<WorkContext, 'userId' | 'assignmentId' | 'companyId'>): Promise<{
         results: {
             id: string;
         }[];
@@ -393,7 +393,7 @@ const{socialUploadOwner}=createSocialUploadRead(ports);
             throw new BusinessRuleError(422, "POST_IMAGE_PENDING", "Finish uploading every image before publishing.");
         if (images.length) {
             const ids = images.map((image) => image.attachmentId!);
-            const found = (await r.publishImages(ids, id, actor.companyId)).results;
+            const found = (await r.publishImages(ids, id, actor.companyId, actor)).results;
             if (found.length !== ids.length)
                 throw new BusinessRuleError(422, "POST_IMAGE_UNAVAILABLE", "An image is unavailable. Reattach it before publishing.");
         }
@@ -434,7 +434,7 @@ const{socialUploadOwner}=createSocialUploadRead(ports);
         const allowed = posts.map(p => p.id);
         const [comments, files, counts, origins, replies, sources, aiSettings] = await Promise.all([
             r.comments(allowed, commentLimit),
-            r.images(allowed, allowed),
+            r.images(allowed, allowed, actor),
             r.counts(actor.userId, actor.userId, allowed),
             r.origins(allowed),
             r.replies(allowed),
@@ -680,7 +680,7 @@ const{socialUploadOwner}=createSocialUploadRead(ports);
                 }
                 const currentImageIds = new Set(content
                     ? contentImages(content).flatMap(image => image.attachmentId ? [image.attachmentId] : [])
-                    : (await r.legacyImages(id, actor.companyId)).results.map(image => image.id));
+                    : (await r.legacyImages(id, actor.companyId, actor)).results.map(image => image.id));
                 const retained = editedImages.filter(image => currentImageIds.has(image.attachmentId!));
                 const newlyUploaded = editedImages.filter(image => !currentImageIds.has(image.attachmentId!));
                 if (newlyUploaded.length && !input.editDraftId)
@@ -693,10 +693,10 @@ const{socialUploadOwner}=createSocialUploadRead(ports);
                     if (!newlyUploaded.length)
                         throw new BusinessRuleError(422, "POST_IMAGE_UPLOAD_UNUSED", "Remove the unused image upload and try again.");
                 }
-                const existingFound = retained.length ? (await r.retainedImages(retained.map(image => image.attachmentId), id, id, actor.companyId)).results : [];
+                const existingFound = retained.length ? (await r.retainedImages(retained.map(image => image.attachmentId), id, id, actor.companyId, actor)).results : [];
                 if (existingFound.length !== retained.length)
                     throw new BusinessRuleError(422, "POST_IMAGE_UNAVAILABLE", "An existing image is no longer available.");
-                const uploadedFound = newlyUploaded.length && editDraft ? (await r.uploadedImages(newlyUploaded.map(image => image.attachmentId), input.editDraftId, actor.userId, actor.companyId, id, post.version)).results : [];
+                const uploadedFound = newlyUploaded.length && editDraft ? (await r.uploadedImages(newlyUploaded.map(image => image.attachmentId), input.editDraftId, actor.userId, actor.companyId, id, post.version, actor)).results : [];
                 if (uploadedFound.length !== newlyUploaded.length)
                     throw new BusinessRuleError(422, "POST_IMAGE_UNAVAILABLE", "An uploaded image is unavailable. Upload it again.");
                 const priorMentions = JSON.parse(post.mentions_json ?? "[]") as Mention[];
@@ -740,7 +740,7 @@ const{socialUploadOwner}=createSocialUploadRead(ports);
                 const upload = await socialUploadOwner(actor, input.commentDraftId, true);
                 if (upload.comment_parent_post_id !== id)
                     throw new BusinessRuleError(404, "COMMENT_UPLOAD_UNAVAILABLE", "Comment images belong to another conversation.");
-                const found = images.length ? (await r.commentImages(images.map(image => image.attachmentId), input.commentDraftId, actor.companyId)).results : [];
+                const found = images.length ? (await r.commentImages(images.map(image => image.attachmentId), input.commentDraftId, actor.companyId, actor)).results : [];
                 if (found.length !== images.length)
                     throw new BusinessRuleError(422, "COMMENT_IMAGE_UNAVAILABLE", "An image is unavailable. Upload it again.");
                 steps.push(r.guardCommentUpload(key, "comment-upload", input.commentDraftId, actor.userId, id));

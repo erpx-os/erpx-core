@@ -39,6 +39,7 @@ async fn seed(pool: &DatabasePool) {
          ('co','company','co','Co',NULL,'co',NULL,'active'), \
          ('br','branch','br','Br','co','co',NULL,'active'), \
          ('br-2','branch','br-2','Br2','co','co',NULL,'active'), \
+         ('br-3','branch','br-3','Br3','co','co',NULL,'active'), \
          ('dep-1','department','dep-1','Dep','br','co','br','active'); \
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
          ('*','inventory_reader','Inventory reader',false,1,'active'), \
@@ -52,6 +53,8 @@ async fn seed(pool: &DatabasePool) {
          ('grant-1','user-1','inventory_reader','[]','co',0,9007199254740991,1,'holding'), \
          ('grant-2','user-2','sales_reader','[]','co',0,9007199254740991,1,'holding'), \
          ('grant-3','user-3','no_inventory','[]','co',0,9007199254740991,1,'holding'); \
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+         ('grant-4','user-4','inventory_reader','[]','co',0,9007199254740991,1,'branch','br'); \
          INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
          ('ch-1','co','Chart','THB','maker',0,0); \
          INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,created_at,updated_at) VALUES \
@@ -61,7 +64,8 @@ async fn seed(pool: &DatabasePool) {
          ('cust-1','co','customer','C1','Customer','THB',0,0); \
          INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status,version) VALUES \
          ('wh-1','co','br','W1','Warehouse','active',1), \
-         ('wh-2','co','br-2','W2','Remote','active',1); \
+         ('wh-2','co','br-2','W2','Remote','active',1), \
+         ('wh-3','co','br-3','W3','Remote3','active',1); \
          INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES \
          ('co','ch-1','THB','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1'); \
          INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) VALUES \
@@ -82,10 +86,12 @@ async fn seed(pool: &DatabasePool) {
          ('cost-2','co','br','ful-x','LC-2','2026-11-03','Freight','quantity',100,'THB','acc-1','submitted',1,'maker',1,1); \
          INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,total_value_minor,created_by,prepared_by,created_at,updated_at,delivery_mode) VALUES \
          ('tfr-1','co','wh-1','wh-2','br','br-2',1,1,'T-1','2026-11-02','Restock',0,'maker','maker',1,1,'transit'), \
-         ('tfr-2','co','wh-1','wh-2','br','br-2',1,1,'T-2','2026-11-03','Restock',0,'maker','maker',1,1,'direct'); \
+         ('tfr-2','co','wh-1','wh-2','br','br-2',1,1,'T-2','2026-11-03','Restock',0,'maker','maker',1,1,'direct'), \
+         ('tfr-3','co','wh-3','wh-2','br-3','br-2',1,1,'T-3','2026-11-03','Restock',0,'maker','maker',1,1,'transit'); \
          INSERT INTO inventory_transit(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,transfer_id,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,created_at,updated_at) VALUES \
          ('tr-1','co','wh-1','wh-2','br','br-2','tfr-1','2026-11-10','THB','ch-1','acc-1','maker','maker',1,1), \
-         ('tr-2','co','wh-1','wh-2','br','br-2','tfr-2','2026-11-10','THB','ch-1','acc-1','maker','maker',1,1); \
+         ('tr-2','co','wh-1','wh-2','br','br-2','tfr-2','2026-11-10','THB','ch-1','acc-1','maker','maker',1,1), \
+         ('tr-3','co','wh-3','wh-2','br-3','br-2','tfr-3','2026-11-10','THB','ch-1','acc-1','maker','maker',1,1); \
          INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,created_by,prepared_by,created_at,updated_at) VALUES \
          ('cnt-1','co','br','wh-1','C-1','2026-11-02','Cycle','draft','maker','maker',1,1); \
          INSERT INTO customer_followups(id,company_id,order_id,owner_id,due_date,next_action,status,created_by,created_at,updated_at) VALUES \
@@ -172,15 +178,53 @@ async fn composed_target(
         source_id.to_owned(),
         branch_id.map(str::to_owned),
     );
+    let assignment_id = match user_id.as_str() {
+        "user-1" => Some("grant-1"),
+        "user-2" => Some("grant-2"),
+        "user-3" => Some("grant-3"),
+        "user-4" => Some("grant-4"),
+        _ => None,
+    }
+    .map(str::to_owned);
     run(pool, move |connection| {
         Box::pin(async move {
-            let mut delegate = InventoryInboxTargets::new(branch_id.as_deref(), None);
+            let mut delegate =
+                InventoryInboxTargets::new(branch_id.as_deref(), None).assignment(assignment_id.as_deref());
             if let Some(mode) = mode {
                 delegate = delegate.enforcement_mode(mode);
             }
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
             targets
                 .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, branch_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate = InventoryInboxTargets::new(branch_id.as_deref(), None)
+                .assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
                 .await
         })
     })
@@ -280,6 +324,238 @@ async fn transit_visible_from_either_branch_side() {
             assert_eq!(target.href.as_deref(), Some("/stock-transit/tr-1"));
             assert_eq!(target.source, None);
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn branch_scoped_transit_uses_assignment_scope_with_branch_frame() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for branch in [Some("br")] {
+            let target = framed(
+                pool.clone(),
+                "user-4",
+                "inventory_transit",
+                "tr-1",
+                branch,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("branch transit must resolve under frame {branch:?}"));
+            assert_eq!(target.href.as_deref(), Some("/stock-transit/tr-1"));
+            assert_eq!(target.source, None);
+        }
+        assert_eq!(
+            denied(
+                &framed(pool.clone(), "user-4", "inventory_transit", "tr-1", Some("br-2")).await
+            ),
+            (
+                "TRANSFER_ACCESS_CHANGED",
+                "The original warehouse assignment is no longer current."
+            )
+        );
+        assert_eq!(
+            denied(&framed(pool.clone(), "user-4", "inventory_transit", "tr-3", Some("br")).await),
+            ("TRANSIT_NOT_FOUND", "Transport record not found in this scope.")
+        );
+        seed_grants(&pool, &["supply", "supply-advanced", "sales"]).await;
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-4",
+            "inventory_transit",
+            "tr-1",
+            Some("br"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("branch transit must resolve when enforced"));
+        assert_eq!(target.href.as_deref(), Some("/stock-transit/tr-1"));
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-4",
+                    "inventory_transit",
+                    "tr-3",
+                    Some("br"),
+                    enforced,
+                )
+                .await
+            ),
+            (
+                "TRANSIT_NOT_FOUND",
+                "This warehouse movement is unavailable in the current workspace."
+            )
+        );
+        sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='grant-4'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(&framed(pool.clone(), "user-4", "inventory_transit", "tr-1", Some("br")).await),
+            (
+                "TRANSFER_ACCESS_CHANGED",
+                "Choose a current authorized warehouse assignment."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+             ('grant-4b','user-4','inventory_reader','[]','co',0,9007199254740991,2,'branch','br')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id, href) in [
+            ("landed_cost", "cost-1", "/commerce/orders/ord-p#landed-costs"),
+            ("stock_count", "cnt-1", "/stock-counts/cnt-1"),
+            ("inventory_transit", "tr-1", "/stock-transit/tr-1"),
+            ("customer_followup", "fol-1", "/customer-followups/fol-1"),
+        ] {
+            let target = pinned_target(
+                pool.clone(),
+                "user-4",
+                source_type,
+                source_id,
+                Some("br"),
+                Some("grant-4"),
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-4 must resolve before revocation");
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+            assert_eq!(target.source, None, "{source_type}");
+        }
+        let target = pinned_target(
+            pool.clone(),
+            "user-4",
+            "inventory_transit",
+            "tr-1",
+            Some("br"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution must fall back to grant-4b");
+        assert_eq!(target.href.as_deref(), Some("/stock-transit/tr-1"));
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+             ('grant-4x','user-4','no_inventory','[]','co',0,9007199254740991,3,'branch','br')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (source_type, source_id) in [
+            ("landed_cost", "cost-1"),
+            ("stock_count", "cnt-1"),
+            ("inventory_transit", "tr-1"),
+            ("customer_followup", "fol-1"),
+        ] {
+            let target = pinned_target(
+                pool.clone(),
+                "user-4",
+                source_type,
+                source_id,
+                Some("br"),
+                Some("grant-4"),
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-4 must override the higher-version assignment");
+            assert!(target.href.is_some(), "{source_type}");
+        }
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "user-4",
+                    "inventory_transit",
+                    "tr-1",
+                    Some("br"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "TRANSFER_ACCESS_CHANGED",
+                "Choose a current authorized warehouse assignment."
+            )
+        );
+        let revoked = sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-4'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        for (source_type, source_id) in [
+            ("landed_cost", "cost-1"),
+            ("stock_count", "cnt-1"),
+            ("inventory_transit", "tr-1"),
+            ("customer_followup", "fol-1"),
+        ] {
+            let settled = pinned_target(
+                pool.clone(),
+                "user-4",
+                source_type,
+                source_id,
+                Some("br"),
+                Some("grant-4"),
+            )
+            .await
+            .unwrap();
+            assert!(settled.is_none(), "{source_type}");
+        }
+        for (source_type, source_id, expected) in [
+            ("landed_cost", "cost-1", "PERMISSION_REQUIRED"),
+            ("stock_count", "cnt-1", "INVENTORY_SCOPE_REQUIRED"),
+            ("inventory_transit", "tr-1", "TRANSFER_ACCESS_CHANGED"),
+            ("customer_followup", "fol-1", "FOLLOWUP_ACCESS_CHANGED"),
+        ] {
+            let (owned_type, owned_id) = (source_type.to_owned(), source_id.to_owned());
+            let code = run(pool.clone(), move |connection| {
+                Box::pin(async move {
+                    let mut delegate =
+                        InventoryInboxTargets::new(Some("br"), None).assignment(Some("grant-4"));
+                    let error = delegate
+                        .target(connection, "co", "user-4", &owned_type, &owned_id, 0)
+                        .await
+                        .expect_err("revoked pinned assignment must be denied by the adapter");
+                    Ok(error.code)
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(code, expected, "{source_type}");
+        }
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-4x'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let target = pinned_target(
+            pool.clone(),
+            "user-4",
+            "inventory_transit",
+            "tr-1",
+            Some("br"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution must fall back to grant-4b after revocations");
+        assert_eq!(target.href.as_deref(), Some("/stock-transit/tr-1"));
     })
     .await;
 }
@@ -715,7 +991,7 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .fetch_one(pool.raw())
         .await
         .unwrap();
-        assert_eq!(counts, (2, 1, 2, 3));
+        assert_eq!(counts, (2, 1, 3, 3));
     })
     .await;
 }

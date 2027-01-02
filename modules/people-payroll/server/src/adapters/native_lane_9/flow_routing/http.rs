@@ -18,8 +18,10 @@ use std::sync::Arc;
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_SOURCE: HeaderName = HeaderName::from_static("x-erpx-context-source");
 
+type Readers = BTreeMap<(String, String), Arc<dyn PaymentBatchRead>>;
+
 struct FlowState {
-    targets: BTreeMap<(String, String), Arc<dyn PaymentBatchRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
@@ -108,7 +110,7 @@ fn company(headers: &HeaderMap) -> Result<&str, BusinessError> {
 
 fn configure_readers(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn PaymentBatchRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PaymentBatchRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()

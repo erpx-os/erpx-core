@@ -7,12 +7,16 @@
 
 use crate::adapters::native_documents_postgres::PgDocumentRead;
 use crate::application::native_documents::{
-    DocumentFuture, DocumentQuery, DocumentRead, PostingQuery,
+    DocumentQuery, DocumentRead, PostingQuery,
 };
 use crate::domain::native_documents::{
-    DocumentRow, RelatedPosting, invalid_configuration, invalid_request, unavailable, valid_id,
+    invalid_configuration, invalid_request, unavailable, valid_id,
     valid_slug,
 };
+#[cfg(test)]
+use crate::application::native_documents::DocumentFuture;
+#[cfg(test)]
+use crate::domain::native_documents::{DocumentRow, RelatedPosting};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -24,6 +28,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const CONTEXT_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
 
 const QUERY_LIMIT: usize = 4 * 1024;
 
@@ -34,11 +39,13 @@ pub struct DocumentTarget {
 }
 
 /// Deterministic reader used by unit tests. Production uses the Pg reader.
+#[cfg(test)]
 pub struct ProbeDocumentRead<L, P> {
     load: L,
     postings: P,
 }
 
+#[cfg(test)]
 impl<L, P> ProbeDocumentRead<L, P>
 where
     L: Fn(&str, &DocumentQuery) -> DocumentFuture<'static, Option<DocumentRow>> + Send + Sync,
@@ -51,6 +58,7 @@ where
     }
 }
 
+#[cfg(test)]
 impl<L, P> DocumentRead for ProbeDocumentRead<L, P>
 where
     L: Fn(&str, &DocumentQuery) -> DocumentFuture<'static, Option<DocumentRow>> + Send + Sync,
@@ -75,12 +83,42 @@ where
     }
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn DocumentRead>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn DocumentRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn permissions(headers: &HeaderMap) -> Result<Vec<String>, BusinessError> {
+    match unique_header(headers, CONTEXT_PERMISSIONS)? {
+        Some(value) => Ok(value
+            .split(',')
+            .map(|value| value.trim().to_owned())
+            .collect()),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn held(permissions: &[String], name: &str) -> bool {
+    permissions.iter().any(|permission| permission == name)
+}
+
+fn authorized(permissions: &[String]) -> Result<(), BusinessError> {
+    if !held(permissions, "pms.read") && !held(permissions, "finance.read") {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PMS_NATIVE_DOCUMENTS_FORBIDDEN",
+            "The document read is not permitted.",
+        ));
+    }
+    if !held(permissions, "pms.cashier") && !held(permissions, "pms.reports") {
+        return Err(missing());
+    }
+    Ok(())
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -165,7 +203,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// extractor rejection body leaks onto the wire.
 fn query_param(request: &Request, name: &str) -> Result<String, BusinessError> {
     let raw = request.uri().query().ok_or_else(invalid_request)?;
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(invalid_request());
     }
     let mut found = None;
@@ -187,7 +225,7 @@ fn query_param(request: &Request, name: &str) -> Result<String, BusinessError> {
 
 fn reader_map(
     targets: Vec<(DocumentTarget, Arc<dyn DocumentRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn DocumentRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in targets {
         if target.host.is_empty()
@@ -295,6 +333,7 @@ async fn document(
         if !valid_id(&id) {
             return Err(invalid_request());
         }
+        authorized(&permissions(request.headers())?)?;
         let row = reader.load(company, &DocumentQuery { id }).await?;
         let row = row.map(|row| {
             serde_json::json!({
@@ -337,15 +376,21 @@ async fn postings(
         if !valid_id(&property) || !valid_id(&id) {
             return Err(invalid_request());
         }
-        let rows = reader
-            .postings(
-                company,
-                &PostingQuery {
-                    property,
-                    document: id,
-                },
-            )
-            .await?;
+        let permissions = permissions(request.headers())?;
+        authorized(&permissions)?;
+        let rows = if held(&permissions, "finance.read") {
+            reader
+                .postings(
+                    company,
+                    &PostingQuery {
+                        property,
+                        document: id,
+                    },
+                )
+                .await?
+        } else {
+            None
+        };
         let rows = rows.map(|rows| {
             rows.into_iter()
                 .map(|row| serde_json::json!({"journal_id": row.journal_id}))
@@ -451,7 +496,8 @@ mod tests {
              Host: {host}\r\n\
              Accept: application/json\r\n\
              Connection: close\r\n\
-             x-erpx-context-company: {company}\r\n\r\n"
+             x-erpx-context-company: {company}\r\n\
+             x-erpx-context-permissions: pms.read,pms.cashier\r\n\r\n"
         )
     }
 
@@ -461,7 +507,8 @@ mod tests {
              Host: {host}\r\n\
              Accept: application/json\r\n\
              Connection: close\r\n\
-             x-erpx-context-company: {company}\r\n\r\n"
+             x-erpx-context-company: {company}\r\n\
+             x-erpx-context-permissions: pms.read,pms.cashier,finance.read\r\n\r\n"
         )
     }
 
@@ -808,6 +855,7 @@ mod tests {
     }
 
     const DOC_200: &str = r#"{"document":{"id":"doc-1","property_id":"property-1","guest_account_id":"guest-1","kind":"receipt","finance_id":"finance-1","snapshot_json":"{\"amount\":100}","created_at":99}}"#;
+    const ERR_403: &str = r#"{"error":{"code":"PMS_NATIVE_DOCUMENTS_FORBIDDEN","message":"The document read is not permitted."}}"#;
     const ERR_404: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
     const ERR_422: &str = r#"{"error":{"code":"PMS_NATIVE_DOCUMENTS_REQUEST_INVALID","message":"Use one bounded document read."}}"#;
     const ERR_503: &str = r#"{"error":{"code":"PMS_NATIVE_DOCUMENTS_UNAVAILABLE","message":"The native PMS document read is unavailable."}}"#;
@@ -825,7 +873,8 @@ mod tests {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let head = format!(
             "Host: {HOST}\r\nAccept: application/json\r\nConnection: close\r\n\
-             x-erpx-context-company: company\r\n\r\n"
+             x-erpx-context-company: company\r\n\
+             x-erpx-context-permissions: pms.read,pms.cashier,finance.read\r\n\r\n"
         );
         let resp = raw_http(
             addr,
@@ -970,7 +1019,8 @@ mod tests {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let head = format!(
             "Host: {HOST}\r\nAccept: application/json\r\nConnection: close\r\n\
-             x-erpx-context-company: company\r\n\r\n"
+             x-erpx-context-company: company\r\n\
+             x-erpx-context-permissions: pms.read,pms.cashier\r\n\r\n"
         );
         for raw in [
             format!(
@@ -985,6 +1035,73 @@ mod tests {
             assert_eq!(raw_body(&resp), DOC_200);
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn permissions_gate_document_and_postings() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let postings = Some(vec![RelatedPosting {
+            journal_id: "j-1".to_owned(),
+        }]);
+        let (port, server) = serve_probe(seen.clone(), Some(row()), postings).await;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let document = |permissions: Option<&str>| {
+            let extra = permissions
+                .map(|value| format!("x-erpx-context-permissions: {value}\r\n"))
+                .unwrap_or_default();
+            format!(
+                "GET /api/v1/holdings/acme/pms/native-documents/document?id=doc-1 HTTP/1.1\r\n\
+                 Host: {HOST}\r\nAccept: application/json\r\nConnection: close\r\n\
+                 x-erpx-context-company: company\r\n{extra}\r\n"
+            )
+        };
+        let postings = |permissions: &str| {
+            format!(
+                "GET /api/v1/holdings/acme/pms/native-documents/postings?property=property-1&id=doc-1 HTTP/1.1\r\n\
+                 Host: {HOST}\r\nAccept: application/json\r\nConnection: close\r\n\
+                 x-erpx-context-company: company\r\n\
+                 x-erpx-context-permissions: {permissions}\r\n\r\n"
+            )
+        };
+        let mut resp = raw_http(addr, document(None)).await;
+        assert!(raw_status(&resp).contains(" 403 "), "{resp}");
+        assert_eq!(raw_body(&resp), ERR_403);
+        resp = raw_http(addr, document(Some("pms.cashier"))).await;
+        assert!(raw_status(&resp).contains(" 403 "), "{resp}");
+        assert_eq!(raw_body(&resp), ERR_403);
+        resp = raw_http(addr, document(Some("pms.read"))).await;
+        assert!(raw_status(&resp).contains(" 404 "), "{resp}");
+        assert_eq!(raw_body(&resp), ERR_404);
+        resp = raw_http(addr, document(Some("finance.read,pms.reports"))).await;
+        assert!(raw_status(&resp).contains(" 200 "), "{resp}");
+        assert_eq!(raw_body(&resp), DOC_200);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("company".to_owned(), "doc-1".to_owned())]
+        );
+        seen.lock().unwrap().clear();
+        resp = raw_http(addr, postings("pms.read,pms.cashier")).await;
+        assert!(raw_status(&resp).contains(" 200 "), "{resp}");
+        assert_eq!(raw_body(&resp), r#"{"postings":null}"#);
+        assert!(seen.lock().unwrap().is_empty());
+        resp = raw_http(addr, postings("finance.read,pms.reports")).await;
+        assert!(raw_status(&resp).contains(" 200 "), "{resp}");
+        assert_eq!(raw_body(&resp), r#"{"postings":[{"journal_id":"j-1"}]}"#);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("company".to_owned(), "property-1:doc-1".to_owned())]
+        );
+        let duplicate = format!(
+            "GET /api/v1/holdings/acme/pms/native-documents/document?id=doc-1 HTTP/1.1\r\n\
+             Host: {HOST}\r\nAccept: application/json\r\nConnection: close\r\n\
+             x-erpx-context-company: company\r\n\
+             x-erpx-context-permissions: pms.read,pms.cashier\r\n\
+             x-erpx-context-permissions: pms.read,pms.cashier\r\n\r\n"
+        );
+        resp = raw_http(addr, duplicate).await;
+        server.abort();
+        assert!(raw_status(&resp).contains(" 422 "), "{resp}");
+        assert_eq!(raw_body(&resp), ERR_422);
     }
 
     #[tokio::test]

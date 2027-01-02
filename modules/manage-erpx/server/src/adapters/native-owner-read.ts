@@ -1,17 +1,6 @@
 import 'server-only';
 import { Agent, request as httpRequest } from 'node:http';
-import { executeNativeFirst, executeNativeQuery, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
-import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
-
-/**
- * Strict owner transport for the mounted native Manage ERPX `command-plan`
- * read route. The axum owner plans the exact statement for a registered read
- * kind; this bridge emits no SQL, accepts no SQL from a caller, and executes
- * the returned statement on the caller's already-open unit. Read kinds carry
- * no receipt/audit/outbox ledger. Missing configuration or any failed
- * configured request fails closed with no TypeScript fallback.
- */
 type NativeConfig = Readonly<{
   base: string;
   host: string;
@@ -140,16 +129,11 @@ function post(
   });
 }
 
-type Planned = { sql: string; values: readonly unknown[] };
-
-/** Ask the owner to plan one read; only a registered kind and its bounded
- * positional values cross the wire. The local bind-count map and the owner
- * registry must agree, and exactly one statement is accepted. */
-async function plan(
+async function execute(
   route: 'command-plan' | 'lock-plan' | 'guard-plan',
   kind: string,
   values: readonly unknown[],
-): Promise<Planned> {
+): Promise<Record<string, unknown>> {
   const cfg = configuration();
   const bindCount = BIND_COUNTS.get(kind);
   if (!/^[a-z0-9_]{1,120}$/.test(kind) || bindCount === undefined || values.length !== bindCount)
@@ -178,64 +162,88 @@ async function plan(
   } catch {
     return fail();
   }
-  if (!record(payload) || !record(payload.data) || !Array.isArray(payload.data.statements))
-    return fail();
-  const statements = payload.data.statements;
-  if (statements.length !== 1) return fail();
-  const statement: unknown = statements[0];
   if (
-    !record(statement) ||
-    typeof statement.sql !== 'string' ||
-    !Array.isArray(statement.values) ||
-    statement.values.length !== bindCount
+    !record(payload) ||
+    !record(payload.data) ||
+    payload.data.ok !== true ||
+    payload.data.kind !== kind ||
+    !record(payload.data.result)
   )
     return fail();
-  return { sql: statement.sql, values: statement.values };
+  return payload.data.result;
 }
 
-/** Planned owner read returning a single row (retired `.first()` parity). */
+async function executedRows(
+  kind: string,
+  values: readonly unknown[],
+): Promise<Record<string, unknown>[]> {
+  const result = await execute('command-plan', kind, values);
+  if (!Array.isArray(result.rows) || !result.rows.every(row => record(row))) return fail();
+  return result.rows;
+}
+
+function inertStatement(row: Record<string, unknown> | null): SqlStatement {
+  const descriptor = {
+    __nativeWrite: true as const,
+    bind() {
+      return descriptor;
+    },
+    withContext() {
+      return descriptor;
+    },
+    async run() {
+      return undefined;
+    },
+    async first<T>() {
+      return row as T | null;
+    },
+    async all<T>() {
+      return {
+        results: (row === null ? [] : [row]) as T[],
+        success: true,
+        meta: { changes: 0, duration: 0 },
+      };
+    },
+    async raw<T>() {
+      return (row === null ? [] : [row]) as T[];
+    },
+  };
+  return descriptor as unknown as SqlStatement;
+}
+
 export async function nativeManageOwnerReadFirst<T>(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<T | null> {
-  const statement = await plan('command-plan', kind, values);
-  return executeNativeFirst<T>(db, statement);
+  void db;
+  const rows = await executedRows(kind, values);
+  return (rows[0] ?? null) as T | null;
 }
 
-/** Planned owner read executed through a caller-owned PostgreSQL client so the
- * statement stays inside the caller's already-open transaction unit. */
 export async function nativeManageOwnerReadRow<T>(
   kind: string,
   values: readonly unknown[],
   client: { query(sql: string, values: readonly unknown[]): Promise<{ rows: T[] }> },
 ): Promise<T | null> {
-  const statement = await plan('command-plan', kind, values);
-  const result = await executeNativeQuery(client, statement);
-  return result.rows[0] ?? null;
+  void client;
+  const rows = await executedRows(kind, values);
+  return (rows[0] ?? null) as T | null;
 }
 
-/** Plan one owner lock statement for the caller's already-open batch. The
- * returned statement is executed by the caller in its existing lock order. */
 export async function nativeManageOwnerLockStatement(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
 ): Promise<SqlStatement> {
-  const statement = await plan('lock-plan', kind, values);
-  return nativeStatement(db, statement);
+  void db;
+  const result = await execute('lock-plan', kind, values);
+  if (result.locked !== true) return fail();
+  return inertStatement(null);
 }
 
 type GuardContext = Readonly<{ holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }>;
 
-/** One owner-planned guard predicate delivered as a native effects descriptor.
- * Planning runs at flush time, then the unchanged Workflow assertion writer
- * folds the predicate into its transaction-local `command_assertions` insert on
- * the caller's open unit. No guard SQL is composed in TypeScript. Caller-unit
- * flushes supply `{holdingId, companyId, db, key, now}` through withContext
- * (merged); the merged context is forwarded to the Workflow assertion with
- * creation defaults filled, exactly as this descriptor always forwarded its
- * creation defaults. */
 export function nativeManageGuardAssertion(
   db: SqlDatabase,
   commandId: string,
@@ -243,20 +251,15 @@ export function nativeManageGuardAssertion(
   kind: string,
   values: readonly unknown[],
 ): SqlStatement {
+  void db;
+  void commandId;
+  void step;
   let context: GuardContext = {};
-  const execute = async () => {
-    const predicate = await plan('guard-plan', kind, values);
-    return assertionPlan(context.db ?? db, context.key ?? commandId, step, {
-      sql: predicate.sql,
-      values: predicate.values,
-    })
-      .withContext({
-        ...context,
-        db: context.db ?? db,
-        key: context.key ?? commandId,
-        now: context.now ?? Date.now(),
-      })
-      .run();
+  const executeGuard = async () => {
+    void context;
+    const result = await execute('guard-plan', kind, values);
+    if (result.holds !== true) return fail();
+    return undefined;
   };
   const descriptor = {
     __nativeWrite: true as const,
@@ -268,10 +271,10 @@ export function nativeManageGuardAssertion(
       return descriptor;
     },
     run() {
-      return execute();
+      return executeGuard();
     },
     async first<T>() {
-      await execute();
+      await executeGuard();
       return null as T | null;
     },
     async all<T>() {
@@ -387,25 +390,23 @@ export async function nativeBetaInvitationAcceptedUser(
   return row;
 }
 
-/** Plan the inert one-row placeholder returned after a native owner write.
- * The owner registry owns the fixed statement text; this client only
- * transports the closed kind with no binds and prepares the returned
- * statement on the caller's unit, preserving existing batch shapes. */
 export async function nativeManageOwnerNoopStatement(db: SqlDatabase): Promise<SqlStatement> {
-  return nativeStatement(db, await plan('command-plan', ME_RD_NOOP, []));
+  void db;
+  const rows = await executedRows(ME_RD_NOOP, []);
+  return inertStatement(rows[0] ?? { '?column?': 1 });
 }
 
-/** Native Company provisioning attachment-source image. The owner plans the
- * byte-identical statement; the caller binds the target id and Company id. */
 export async function nativeCompanyProvisioningAttachmentImage(
   db: SqlDatabase,
   id: string,
   companyId: string,
 ): Promise<string | null> {
+  void db;
   if (!identifier(id) || !identifier(companyId)) return fail();
-  const statement = await plan('command-plan', ME_RD_COMPANY_PROVISIONING_ATTACHMENT_IMAGE, [id, companyId]);
-  const image = await executeNativeFirst<string>(db, statement, 'image');
-  if (image === null) return null;
+  const rows = await executedRows(ME_RD_COMPANY_PROVISIONING_ATTACHMENT_IMAGE, [id, companyId]);
+  const row = rows[0] ?? null;
+  if (row === null) return null;
+  const image = row.image;
   if (typeof image !== 'string' || image.length === 0) return fail();
   return image;
 }

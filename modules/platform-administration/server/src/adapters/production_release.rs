@@ -102,7 +102,7 @@ impl<'c> PgProductionReleaseReader<'c> {
         artifact: &'c str,
         catalogue: &'c ProductionReleaseCatalogue,
     ) -> Result<Self, BusinessError> {
-        if artifact.is_empty() || artifact.len() > 200 {
+        if artifact.is_empty() || artifact.chars().count() > 200 {
             return Err(invalid());
         }
         Ok(Self {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { hrSeatExistsSql } from '../../../modules/identity-access/server/src/adapters/read-tail-family-r35';
@@ -165,10 +165,8 @@ describe('Identity access read-tail r35 wiring', () => {
 
   test('locks, session authority, native kinds and r1-r34 helpers stay untouched', () => {
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
-    // Lane 142: iam-probe keeps only the live revoked probe; r34 keeps only
-    // its live member-version head.
-    const probeSql = read('adapters/iam-probe-sql.ts');
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(read('adapters/record-source-authority.ts')).toContain("await identitySourceSql('pc_guard_revoked_session_probe')");
     expect((read('adapters/read-tail-family-r34.ts').match(/export const iamMemberVersionProbeSql =/g) ?? []).length).toBe(1);
     expect(hash('adapters/read-tail-family-r34.ts')).toBe('4af68d05177a504e2297e690314096e97b9b1571266e1be61f81cc2685d6b774');
     expect(read('adapters/workflow-command-authority.ts')).toContain("'pc_workflow_active_context_lock'");
@@ -180,14 +178,14 @@ describe('Identity access read-tail r35 wiring', () => {
   test('post-dedupe files match their pinned byte oracles', () => {
     const pins: [string, string][] = [
       ['adapters/read-tail-family-r35.ts', '79b58280bc96e543266027f7edf58a07654b1607c4f80a80d3634b793191e9fb'],
-      ['adapters/account-authority-snapshot.ts', 'f001a1332e4282c221a44918f5b2db5f410c66cc62be79603db6c52f1d204eeb'],
-      ['adapters/executive-authority-source.ts', '7391449b88631508b4f5c2815d471143fa46320c41c75ee8f8e8999633016177'],
+      ['adapters/account-authority-snapshot.ts', '6a578c86836f6047423ee7280ca1640cac6382f97b260fc79024befe8cbb1ef4'],
+      ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
       ['adapters/workflow-command-authority.ts', '06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79'],
-      ['adapters/record-source-authority.ts', 'f9920ff1680a146435219cd33e1eb5c075d61b3de3dd31f5e651784507743445'],
+      ['adapters/record-source-authority.ts', '99ab2aff908ed915976f47958c03958c8335670118d6c284d656ae4dbf4ba62a'],
       ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
-      ['adapters/iam-service.ts', 'ccc2bf522925d47cbc044259e2d85328c620972b4e01a36865ae086ad54af709'],
-      ['adapters/iam-transactions.ts', '9ae6626f0934002b383639c71879e5976890dfccf06a7914aa557542ccceffd4'],
+      ['adapters/iam-service.ts', '668b71efe8b2137f7367e21ad912a4486f2332352580e9a607f1b6b264f22ce9'],
+      ['adapters/iam-transactions.ts', '865da45442fe22d07c8427e1601eadc16ed434f9d9a7aae617915b946fdf397f'],
     ];
     for (const [rel, sha] of pins) expect(hash(rel), rel).toBe(sha);
   });

@@ -15,6 +15,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_group_edition_workspace::FinanceGroupEditionReadFacts;
+use erpx_finance_server::public::finance_group_edition_workspace_http::FinanceGroupEditionWorkspaceHttpResponse;
 use erpx_identity_access_server::public::work_context::WorkScopeKind;
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -59,6 +60,27 @@ fn business(
     }
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_GROUP_EDITION_WORKSPACE_CONTEXT_INVALID",
+        "The Finance group-edition workspace context is unavailable.",
+    )
+}
+
+fn context(current: &AuthorizedWorkContext) -> Result<Value, BusinessError> {
+    serde_json::to_value(crate::finance_journal_detail::rendered(current)?)
+        .map_err(|_| context_invalid())
+}
+
+fn response(data: Value, context: Value) -> FinanceGroupEditionWorkspaceHttpResponse {
+    FinanceGroupEditionWorkspaceHttpResponse { data, context }
+}
+
+fn purpose() -> CapabilityPurpose {
+    CapabilityPurpose::History
+}
+
 fn holding_scope(current: &AuthorizedWorkContext) -> bool {
     let workspace = current.selection().workspace();
     workspace.branch_id.is_none()
@@ -95,7 +117,7 @@ impl erpx_finance_server::public::finance_group_edition_workspace_http::FinanceG
     fn finance_group_edition_workspace<'a>(
         &'a self,
         request: erpx_finance_server::public::finance_group_edition_workspace_http::FinanceGroupEditionWorkspaceHttpRequest<'a>,
-    ) -> erpx_finance_server::public::finance_group_edition_workspace_http::FinanceGroupEditionWorkspaceHttpFuture<'a, Value> {
+    ) -> erpx_finance_server::public::finance_group_edition_workspace_http::FinanceGroupEditionWorkspaceHttpFuture<'a, FinanceGroupEditionWorkspaceHttpResponse> {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -173,7 +195,7 @@ impl erpx_finance_server::public::finance_group_edition_workspace_http::FinanceG
                                 .inspect(
                                     &PurchaseRequest {
                                         capabilities: vec!["finance.advanced".into()],
-                                        purpose: CapabilityPurpose::SettleExisting,
+                                        purpose: purpose(),
                                         mode,
                                     },
                                     clock.now(),
@@ -191,7 +213,7 @@ impl erpx_finance_server::public::finance_group_edition_workspace_http::FinanceG
                             };
                             let facts = FinanceGroupEditionReadFacts {
                                 read: read_facts,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforced: mode == PackageEnforcementMode::Enforced,
                             };
                             erpx_finance_server::public::finance_group_edition_workspace::lock_finance_group_edition_workspace_sources(c).await?;
@@ -213,12 +235,41 @@ impl erpx_finance_server::public::finance_group_edition_workspace_http::FinanceG
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(response(rows, context(current)?))
                         })
                     },
                 )
                 .await
                 .map_err(|e| business("FINANCE_GROUP_EDITION_WORKSPACE_UNAVAILABLE", e))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_keeps_context_out_of_data() {
+        let out = response(
+            serde_json::json!({"editions": [{"id": "edition-1"}], "pairs": []}),
+            serde_json::json!({
+                "userId": "user-9",
+                "companyId": "co-1",
+                "role": "accountant",
+                "permissions": ["finance.read", "finance.write"]
+            }),
+        );
+        assert!(out.data.get("editions").is_some());
+        assert!(out.data.get("context").is_none());
+        assert_eq!(out.context["userId"], "user-9");
+        assert_eq!(out.context["companyId"], "co-1");
+        assert_eq!(out.context["permissions"][1], "finance.write");
+    }
+
+    #[test]
+    fn workspace_read_uses_history_purpose() {
+        assert_eq!(purpose(), CapabilityPurpose::History);
+        assert_ne!(purpose(), CapabilityPurpose::SettleExisting);
     }
 }

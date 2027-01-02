@@ -47,16 +47,10 @@ fn disabled_mode_builds_no_boundary_and_retained_modes_keep_the_owner_key() {
 
 #[test]
 fn unbounded_keys_and_capabilities_are_rejected_before_any_sql() {
-    for (key, capability) in [
-        ("", "legal.contracts"),
-        ("commercial-command-001", ""),
-    ] {
-        let error = PurchaseCommandBoundary::new(
-            PackageEnforcementMode::Enforced,
-            key,
-            scope(capability),
-        )
-        .unwrap_err();
+    for (key, capability) in [("", "legal.contracts"), ("commercial-command-001", "")] {
+        let error =
+            PurchaseCommandBoundary::new(PackageEnforcementMode::Enforced, key, scope(capability))
+                .unwrap_err();
         assert_eq!(error.code, "COMMERCIAL_PURCHASE_COMMAND_REQUIRED");
         assert_eq!(error.kind, FailureKind::InvalidInput);
     }

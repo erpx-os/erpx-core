@@ -80,7 +80,7 @@ async fn capture(
                 expires_at: r.try_get("expires_at")?,
             };
             let image: String = r.try_get("image")?;
-            if image.len() > 65536
+            if image.chars().count() > 65536
                 || facts.order_version < 1
                 || facts.order_version > 9_007_199_254_740_991
                 || [
@@ -90,7 +90,7 @@ async fn capture(
                     &facts.order_id,
                 ]
                 .iter()
-                .any(|s| s.is_empty() || s.len() > 1024)
+                .any(|s| s.is_empty() || s.chars().count() > 1024)
             {
                 return Err(changed());
             }

@@ -278,6 +278,8 @@ fn metric_json(row: &erpx_quality_server::public::quality_read::QualityMetric) -
         "unit": row.unit,
         "minimum": row.minimum,
         "maximum": row.maximum,
+        "minimumValue": row.minimum,
+        "maximumValue": row.maximum,
         "ordinal": row.ordinal,
     })
 }
@@ -457,7 +459,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                             .map(|access| {
                                 FnSourceAccess::new(move |_hold_id: &str| Some(access.clone()))
                             });
-                        let actor = actor(&current);
+                        let actor = actor(current);
                         let mut repository = PgQualityRead { connection };
                         let work = match access {
                             Some(access) => {
@@ -465,7 +467,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                                     &actor,
                                     &mut repository,
                                     &access,
-                                    same_person(&current),
+                                    same_person(current),
                                 )
                                 .await?
                             }
@@ -475,12 +477,12 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                                     &actor,
                                     &mut repository,
                                     &none,
-                                    same_person(&current),
+                                    same_person(current),
                                 )
                                 .await?
                             }
                         };
-                        let snapshot = context(&current);
+                        let snapshot = context(current);
                         Ok(json!({"data": {"items": work.items}, "context": snapshot}))
                     })
                 },
@@ -543,7 +545,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                                 .require_allowed()?
                                 .clone()
                         };
-                        let actor = actor(&current);
+                        let actor = actor(current);
                         let Some(source) = erpx_quality_server::public::quality_http::read_quality_detail_core(
                             connection,
                             &actor.company_id,
@@ -573,10 +575,10 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
                         let core = quality_detail_core_with_same_person(
                             &actor,
                             source.data().clone(),
-                            &same_person(&current),
+                            &same_person(current),
                         )?;
                         let hold = hold_json(&core.hold);
-                        let snapshot = context(&current);
+                        let snapshot = context(current);
                         Ok(json!({
                             "data": {
                                 "hold": hold,
@@ -600,6 +602,7 @@ impl<C: Clock + Send + Sync + 'static> QualityWorkContextService<C> {
 pub struct QualityWorkContextTarget<C> {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     pub origin: String,
     pub service: Arc<QualityWorkContextService<C>>,
 }
@@ -607,7 +610,7 @@ pub struct QualityWorkContextTarget<C> {
 struct QualityWorkContextState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String), QualityWorkContextTarget<C>>,
+    targets: BTreeMap<(String, String, String), QualityWorkContextTarget<C>>,
 }
 
 fn valid_slug(value: &str) -> bool {
@@ -620,7 +623,7 @@ fn valid_slug(value: &str) -> bool {
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value
             .bytes()
             .any(|byte| matches!(byte, b'\x00'..=b'\x1f' | b'\x7f'))
@@ -670,6 +673,16 @@ fn bounded(body: Value) -> Response {
     response
 }
 
+fn resolve<'a, C>(
+    state: &'a QualityWorkContextState<C>,
+    host: &str,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<&'a QualityWorkContextTarget<C>, BusinessError> {
+    unique(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    crate::http_scope::selected_company_target(&state.targets, host, slug, headers)
+}
+
 fn selection<C>(
     state: &QualityWorkContextState<C>,
     target: &QualityWorkContextTarget<C>,
@@ -712,10 +725,7 @@ async fn work<C: Clock + Send + Sync + 'static>(
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let target = resolve(&state, &host, &slug, request.headers())?;
         let (proof, input) = selection(&state, target, request.headers())?;
         target
             .service
@@ -743,10 +753,7 @@ async fn detail_core<C: Clock + Send + Sync + 'static>(
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let target = resolve(&state, &host, &slug, request.headers())?;
         let (proof, input) = selection(&state, target, request.headers())?;
         target
             .service
@@ -776,9 +783,15 @@ pub fn quality_work_context_router<C: Clock + Send + Sync + 'static>(
             .and_then(|audience| registry.expected_for_audience(&audience).ok())
             .is_some_and(|holding| holding.slug == target.holding_slug);
         if !valid
+            || target.company_id.is_empty()
+            || target.company_id != target.service.configuration.company.as_str()
             || configured
                 .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
                     target,
                 )
                 .is_some()
@@ -803,4 +816,129 @@ pub fn quality_work_context_router<C: Clock + Send + Sync + 'static>(
             scopes,
             targets: configured,
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_quality_server::public::quality_read::QualityMetric;
+
+    #[test]
+    fn hold_id_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"ก".repeat(201)));
+        assert!(!valid_id(&"😀".repeat(201)));
+        assert!(!valid_id(""));
+        assert!(!valid_id("bad\u{1}id"));
+    }
+
+    #[test]
+    fn detail_core_metric_carries_bound_aliases() {
+        let row = QualityMetric {
+            id: "metric".into(),
+            spec_id: Some("spec".into()),
+            code: "temperature".into(),
+            label: "Temperature".into(),
+            unit: "C".into(),
+            minimum: Some("2.5".into()),
+            maximum: None,
+            ordinal: 1,
+        };
+        let value = metric_json(&row);
+        assert_eq!(value["minimum"], "2.5");
+        assert_eq!(value["minimumValue"], "2.5");
+        assert!(value["maximum"].is_null());
+        assert!(value.get("maximumValue").is_some_and(|v| v.is_null()));
+    }
+
+    #[test]
+    fn company_selection_resolves_exact_and_denies_ambiguity() {
+        fn headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            if let Some(company) = company {
+                headers.insert(
+                    "x-erpx-context-company",
+                    HeaderValue::from_str(company).unwrap(),
+                );
+            }
+            headers
+        }
+        let mut targets: BTreeMap<(String, String, String), &'static str> = BTreeMap::new();
+        targets.insert(
+            ("h".into(), "acme".into(), "acme-co".into()),
+            "acme",
+        );
+        targets.insert(
+            ("h".into(), "acme".into(), "beacon-co".into()),
+            "beacon",
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &targets,
+                "h",
+                "acme",
+                &headers(Some("beacon-co"))
+            )
+            .unwrap(),
+            &"beacon"
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &targets,
+                "h",
+                "acme",
+                &headers(Some("acme-co"))
+            )
+            .unwrap(),
+            &"acme"
+        );
+        let unselected =
+            crate::http_scope::selected_company_target(&targets, "h", "acme", &headers(None))
+                .unwrap_err();
+        assert_eq!(unselected.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(unselected.kind, FailureKind::Conflict);
+        let changed = crate::http_scope::selected_company_target(
+            &targets,
+            "h",
+            "acme",
+            &headers(Some("unknown-co")),
+        )
+        .unwrap_err();
+        assert_eq!(changed.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(changed.kind, FailureKind::Conflict);
+        assert_eq!(
+            crate::http_scope::selected_company_target(&targets, "h", "other", &headers(None))
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        let mut single: BTreeMap<(String, String, String), &'static str> = BTreeMap::new();
+        single.insert(("h".into(), "acme".into(), "acme-co".into()), "acme");
+        assert_eq!(
+            crate::http_scope::selected_company_target(&single, "h", "acme", &headers(None))
+                .unwrap(),
+            &"acme"
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &single,
+                "h",
+                "acme",
+                &headers(Some("acme-co"))
+            )
+            .unwrap(),
+            &"acme"
+        );
+        assert_eq!(
+            crate::http_scope::selected_company_target(
+                &single,
+                "h",
+                "acme",
+                &headers(Some("unknown-co"))
+            )
+            .unwrap(),
+            &"acme"
+        );
+    }
 }

@@ -570,7 +570,7 @@ fn validate_participants(fields: &serde_json::Map<String, Value>) -> Result<(), 
     let Value::Array(items) = users else {
         return Err(validation_failed(expected_array(users)));
     };
-    if items.len() < 1 {
+    if items.is_empty() {
         return Err(validation_failed(
             "Array must contain at least 1 element(s)",
         ));

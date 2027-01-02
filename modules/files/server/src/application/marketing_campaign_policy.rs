@@ -19,21 +19,22 @@ use crate::domain::marketing_campaign_policy::{
     MarketingCampaignActor, MarketingCampaignFacts, MarketingCampaignScope, Operation,
     marketing_campaign_precheck, marketing_campaign_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Marketing-campaign fact read (TypeScript `readMarketingCampaign`).
 /// The implementation binds `(target_id, company_id)` and returns
 /// `None` when the campaign is not found in that Company; a
 /// returned row is data, not a grant.
-pub trait MarketingCampaignFactsPort: Sync {
+pub type MarketingCampaignFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait MarketingCampaignFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_marketing_campaign<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<MarketingCampaignFacts>, BusinessError>;
+    ) -> MarketingCampaignFactsReadFuture<'a, Option<MarketingCampaignFacts>, E>;
 }
 
 /// Authorize one Marketing-campaign attachment target, mirroring
@@ -49,17 +50,18 @@ pub trait MarketingCampaignFactsPort: Sync {
 /// Files policy entry). The Marketing attachment purchase witness
 /// stays composition's responsibility.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_marketing_campaign_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_marketing_campaign_attachment_target<E, F>(
+    facts: &mut F,
     actor: &MarketingCampaignActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<MarketingCampaignScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<MarketingCampaignScope>, E>
 where
-    F: MarketingCampaignFactsPort,
+    E: From<BusinessError>,
+    F: MarketingCampaignFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
@@ -67,7 +69,7 @@ where
     // Deny before touching the owner read, as in TypeScript.
     marketing_campaign_precheck(actor, operation)?;
     let row = facts
-        .read_marketing_campaign(c, target_id, &actor.company_id)
+        .read_marketing_campaign(target_id, &actor.company_id)
         .await?;
     Ok(Some(marketing_campaign_scope(
         actor,
@@ -83,6 +85,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::marketing_campaign_policy::{MarketingCampaignFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Stub port records every read so tests can prove routing and
@@ -145,15 +150,13 @@ mod tests {
             let stub = Stub::new();
 
             // Outside the family: falls through without any read.
-            let scope = authorize_marketing_campaign_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_marketing_campaign_attachment_target(&mut stub.bind_marketing_campaign_facts(&mut connection),
                 &actor(&[], &[]),
                 "marketing_asset",
                 "creative",
                 "campaign-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -178,14 +181,12 @@ mod tests {
                     // records.read does not satisfy a write bind.
                     Operation::Bind
                 };
-                let error = authorize_marketing_campaign_attachment_target(
-                    &mut connection,
-                    &stub,
-                    &denied,
-                    "marketing_campaign",
-                    "creative",
-                    "campaign-1",
-                    operation,
+                let error = authorize_marketing_campaign_attachment_target(&mut stub.bind_marketing_campaign_facts(&mut connection),
+                &denied,
+                "marketing_campaign",
+                "creative",
+                "campaign-1",
+                operation,
                 )
                 .await
                 .unwrap_err();
@@ -201,15 +202,13 @@ mod tests {
             assert_eq!(stub.reads.load(Ordering::SeqCst), 0);
 
             // Happy paths bind the actor company into the stub read.
-            let scope = authorize_marketing_campaign_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_marketing_campaign_attachment_target(&mut stub.bind_marketing_campaign_facts(&mut connection),
                 &actor(&["records.read"], &["marketing"]),
                 "marketing_campaign",
                 "creative",
                 "campaign-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -219,15 +218,13 @@ mod tests {
             assert_eq!(scope.version, 3);
             assert!(!scope.editable);
 
-            let scope = authorize_marketing_campaign_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_marketing_campaign_attachment_target(&mut stub.bind_marketing_campaign_facts(&mut connection),
                 &actor(&["records.write"], &["marketing"]),
                 "marketing_campaign",
                 "consent",
                 "campaign-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -239,15 +236,13 @@ mod tests {
                 row: None,
                 reads: AtomicUsize::new(0),
             };
-            let error = authorize_marketing_campaign_attachment_target(
-                &mut connection,
-                &missing,
+            let error = authorize_marketing_campaign_attachment_target(&mut missing.bind_marketing_campaign_facts(&mut connection),
                 &actor(&["records.read"], &["marketing"]),
                 "marketing_campaign",
                 "source",
                 "campaign-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap_err();
             match error {

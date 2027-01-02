@@ -120,6 +120,16 @@ fn sorted_unique(ids: &[String]) -> Vec<String> {
     ids
 }
 
+pub struct PostRead<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub assignment_id: Option<&'a str>,
+    pub post_id: &'a str,
+    pub now: i64,
+}
+
 /// Read the current published post with the actor's assignment/Company scope.
 /// The assignment fence is post-driven (`sourceAccessSql` head: a branch post
 /// admits holding, branch or in-branch department assignments; a department
@@ -131,14 +141,17 @@ fn sorted_unique(ids: &[String]) -> Vec<String> {
 /// `POST_NOT_FOUND`.
 pub async fn read_published_post(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    assignment_id: Option<&str>,
-    post_id: &str,
-    now: i64,
+    read: PostRead<'_>,
 ) -> Result<PublishedPost, Error> {
+    let PostRead {
+        company_id,
+        user_id,
+        branch_id,
+        department_id,
+        assignment_id,
+        post_id,
+        now,
+    } = read;
     ready(connection).await?;
     let mut next = 5usize;
     let fence = match assignment_id {
@@ -200,6 +213,17 @@ pub async fn read_published_post(
     })
 }
 
+pub struct SourceGuard<'a> {
+    pub key: &'a str,
+    pub step: &'a str,
+    pub post_id: &'a str,
+    pub company_id: &'a str,
+    pub version: i64,
+    pub user_id: &'a str,
+    pub assignment_id: Option<&'a str>,
+    pub now: i64,
+}
+
 /// Retain a current-source guard for one participant inside the caller's
 /// command, matching the retained assertion step. The predicate is the full
 /// oracle guard (assignment head, every audience arm, handover and
@@ -208,15 +232,18 @@ pub async fn read_published_post(
 /// exactly as the `..._with_assignment` read variant fences.
 pub async fn source_guard(
     connection: &mut PgConnection,
-    key: &str,
-    step: &str,
-    post_id: &str,
-    company_id: &str,
-    version: i64,
-    user_id: &str,
-    assignment_id: Option<&str>,
-    now: i64,
+    guard: SourceGuard<'_>,
 ) -> Result<(), Error> {
+    let SourceGuard {
+        key,
+        step,
+        post_id,
+        company_id,
+        version,
+        user_id,
+        assignment_id,
+        now,
+    } = guard;
     ready(connection).await?;
     let fence = if assignment_id.is_some() {
         fence_sql(8)
@@ -251,26 +278,42 @@ pub async fn source_guard(
 /// does: readable post, linked-module rejection, deduped/sorted selected
 /// comments (at most 20), missing-comment rejection, serialized-size cap,
 /// and the witness hash over post plus selected comments.
+pub struct SourceRead<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub assignment_id: Option<&'a str>,
+    pub post_id: &'a str,
+    pub comment_ids: &'a [String],
+    pub now: i64,
+}
+
 pub async fn source_snapshot(
     connection: &mut PgConnection,
-    company_id: &str,
-    user_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    assignment_id: Option<&str>,
-    post_id: &str,
-    comment_ids: &[String],
-    now: i64,
+    read: SourceRead<'_>,
 ) -> Result<SourceSnapshot, Error> {
-    let post = read_published_post(
-        connection,
+    let SourceRead {
         company_id,
         user_id,
         branch_id,
         department_id,
         assignment_id,
         post_id,
+        comment_ids,
         now,
+    } = read;
+    let post = read_published_post(
+        connection,
+        PostRead {
+            company_id,
+            user_id,
+            branch_id,
+            department_id,
+            assignment_id,
+            post_id,
+            now,
+        },
     )
     .await?;
     if post.linked_module.is_some() {

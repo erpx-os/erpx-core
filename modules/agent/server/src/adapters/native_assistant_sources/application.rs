@@ -35,7 +35,7 @@ impl AssistantSourceQuery {
             || !valid_id(user_id)
             || !valid_id(assignment_id)
             || scope_key.is_empty()
-            || scope_key.len() > 2000
+            || scope_key.chars().count() > 2000
             || scope_key.chars().any(char::is_control)
         {
             return Err(invalid());

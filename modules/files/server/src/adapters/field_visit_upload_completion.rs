@@ -24,6 +24,30 @@ fn changed() -> Error {
         "The record changed after this file reservation. Create a file set for its current version.",
     )
 }
+type StoredSource = (
+    String, String, i64, String, String, String, String, String, Option<String>, String,
+);
+fn replay_source_matches(
+    s: &StoredSource,
+    upload_id: &str,
+    object_key: &str,
+    bytes: i64,
+    checksum: &str,
+    owner_type: &str,
+    owner_id: &str,
+    purpose: &str,
+    media_type: &str,
+) -> bool {
+    s.0 == upload_id
+        && s.1 == object_key
+        && s.2 == bytes
+        && s.3 == checksum
+        && s.4 == owner_type
+        && s.5 == owner_id
+        && s.6 == purpose
+        && s.7 == media_type
+        && s.8.as_deref() == Some(media_type)
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldUploadCompletion {
     pub upload_intent_id: String,
@@ -113,17 +137,39 @@ pub async fn complete_field_upload<A: FieldIntakeAuthority>(
     }
     let source = format!("attachment-{upload_id}");
     if replay {
-        let stored: Option<(String, String)> = sqlx::query_as(
-            "SELECT checksum_sha256,source_state FROM attachments WHERE id=$1 AND company_id=$2",
+        let stored: Option<StoredSource> = sqlx::query_as(
+            "SELECT upload_id,object_key,bytes,checksum_sha256,owner_type,owner_id,purpose,media_type,detected_media_type,source_state FROM attachments WHERE id=$1 AND company_id=$2",
         )
         .bind(&source)
         .bind(company)
         .fetch_optional(&mut *c)
         .await?;
-        let (checksum, source_state) = stored.ok_or_else(conflict)?;
-        if checksum != pubn.checksum_sha256 {
+        let stored = stored.ok_or_else(conflict)?;
+        if !replay_source_matches(
+            &stored,
+            upload_id,
+            &object_key,
+            declared,
+            &pubn.checksum_sha256,
+            &target_type,
+            &target,
+            &purpose,
+            &media,
+        ) || row.try_get::<Option<String>, _>("linked_source")?.as_deref()
+            != Some(source.as_str())
+            || row.try_get::<Option<String>, _>("final_key")?.as_deref()
+                != Some(object_key.as_str())
+            || row.try_get::<Option<i64>, _>("actual_bytes")? != Some(declared)
+            || row.try_get::<Option<String>, _>("checksum_sha256")?.as_deref()
+                != Some(pubn.checksum_sha256.as_str())
+            || row.try_get::<Option<String>, _>("detected_media_type")?.as_deref()
+                != Some(media.as_str())
+            || row.try_get::<i64, _>("owner_version")?
+                != row.try_get::<i64, _>("expected_target_version")?
+        {
             return Err(conflict());
         }
+        let source_state = stored.9;
         let close_at = clock.now().get();
         guard.require_current(c, close_at).await?;
         let closed=sqlx::query("UPDATE field_upload_publication_pins SET state='committed',closed_at=$2 WHERE token=$1 AND state='active' AND expires_at>$2").bind(pin.token).bind(close_at).execute(&mut *c).await?.rows_affected();
@@ -277,18 +323,42 @@ pub async fn prepare_field_upload<A: FieldIntakeAuthority>(
         return Err(conflict());
     }
     let source = format!("attachment-{upload_id}");
+    let key: String = row
+        .try_get::<Option<String>, _>("quarantine_key")?
+        .unwrap_or(row.try_get("staging_key")?);
     if replay {
-        let stored: Option<(String, String)> = sqlx::query_as(
-            "SELECT checksum_sha256,source_state FROM attachments WHERE id=$1 AND company_id=$2",
+        let stored: Option<StoredSource> = sqlx::query_as(
+            "SELECT upload_id,object_key,bytes,checksum_sha256,owner_type,owner_id,purpose,media_type,detected_media_type,source_state FROM attachments WHERE id=$1 AND company_id=$2",
         )
         .bind(&source)
         .bind(company)
         .fetch_optional(&mut *c)
         .await?;
-        let (stored_checksum, source_state) = stored.ok_or_else(conflict)?;
-        if stored_checksum != checksum {
+        let stored = stored.ok_or_else(conflict)?;
+        if !replay_source_matches(
+            &stored,
+            upload_id,
+            &key,
+            declared,
+            &checksum,
+            &target_type,
+            &target,
+            &purpose,
+            &media,
+        ) || row.try_get::<Option<String>, _>("linked_source")?.as_deref()
+            != Some(source.as_str())
+            || row.try_get::<Option<String>, _>("final_key")?.as_deref() != Some(key.as_str())
+            || row.try_get::<Option<i64>, _>("actual_bytes")? != Some(declared)
+            || row.try_get::<Option<String>, _>("checksum_sha256")?.as_deref()
+                != Some(checksum.as_str())
+            || row.try_get::<Option<String>, _>("detected_media_type")?.as_deref()
+                != Some(media.as_str())
+            || row.try_get::<i64, _>("owner_version")?
+                != row.try_get::<i64, _>("expected_target_version")?
+        {
             return Err(conflict());
         }
+        let source_state = stored.9;
         guard.require_current(c, now).await?;
         return Ok(FieldUploadPreparation::Replay(FieldUploadCompletion {
             upload_intent_id: upload_id.into(),
@@ -313,9 +383,6 @@ pub async fn prepare_field_upload<A: FieldIntakeAuthority>(
     {
         return Err(changed());
     }
-    let key: String = row
-        .try_get::<Option<String>, _>("quarantine_key")?
-        .unwrap_or(row.try_get("staging_key")?);
     guard.require_current(c, now).await?;
     let expires_at = now
         .checked_add(60_000)
@@ -471,4 +538,69 @@ pub async fn verify_field_completion_pin(
         return Err(conflict());
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn stored() -> StoredSource {
+        (
+            "upload-1".into(),
+            "h001/quarantine/upload-1/original".into(),
+            24,
+            "sum".into(),
+            "field_service_visit".into(),
+            "issue-1".into(),
+            "site_photo".into(),
+            "image/png".into(),
+            Some("image/png".into()),
+            "quarantined".into(),
+        )
+    }
+    fn matches(s: &StoredSource) -> bool {
+        replay_source_matches(
+            s,
+            "upload-1",
+            "h001/quarantine/upload-1/original",
+            24,
+            "sum",
+            "field_service_visit",
+            "issue-1",
+            "site_photo",
+            "image/png",
+        )
+    }
+    #[test]
+    fn replay_requires_exact_reserved_source() {
+        assert!(matches(&stored()));
+        let mut s = stored();
+        s.0 = "upload-2".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.1 = "h001/quarantine/upload-2/original".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.2 = 25;
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.3 = "other".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.4 = "other".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.5 = "issue-2".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.6 = "other".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.7 = "image/jpeg".into();
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.8 = None;
+        assert!(!matches(&s));
+        let mut s = stored();
+        s.8 = Some("image/jpeg".into());
+        assert!(!matches(&s));
+    }
 }

@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import type {
   NativeSalesDocumentsPage,
   NativeSalesDocumentsReadInput,
@@ -13,5 +13,5 @@ export function createNextNativeSalesDocumentsReader(
   ) => Promise<NativeSalesDocumentsPage>,
 ) {
   return async (input: NativeSalesDocumentsReadInput, signal?: AbortSignal) =>
-    read(await headers(), input, signal);
+    read((await currentSession()).requestHeaders, input, signal);
 }

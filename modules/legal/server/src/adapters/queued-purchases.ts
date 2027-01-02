@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {legalItemPurchasePredicate,withLegalPurchasedCommand,deferLegalOwnerCheck,inLegacyLegalOperationsUnit,requireCurrentLegalCommandAuthority} from '@erpx/legal-server/adapters/purchases';
 import {lockQueuedCommandAuthority,requireQueuedCommandAuthority} from '@erpx/identity-access-server/public/queued-command-authority';

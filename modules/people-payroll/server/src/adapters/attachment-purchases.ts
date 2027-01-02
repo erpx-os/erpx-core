@@ -6,7 +6,7 @@ import type {AttachmentOperation} from "@erpx/files-server/public/attachments/ty
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {financeDeferredEffectStatements} from "@erpx/finance-server/public/finance-transactions";
 import {requirePayrollCurrentAuthority} from "@erpx/people-payroll-server/adapters/payroll-purchases";

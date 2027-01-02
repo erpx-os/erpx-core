@@ -236,11 +236,10 @@ pub fn require_platform_agreement(
     if platform.user_id != work.user_id {
         return Err(manage_identity_mismatch());
     }
-    if let Some(stale) = &headers.platform_assignment {
-        if *stale != platform.assignment_id {
+    if let Some(stale) = &headers.platform_assignment
+        && *stale != platform.assignment_id {
             return Err(platform_context_changed());
         }
-    }
     Ok(())
 }
 
@@ -314,7 +313,7 @@ pub fn evaluate_manage_erpx(
 mod tests {
     use super::*;
     use crate::domain::permission_catalog::{
-        PermissionAvailability, PermissionMetadata, PermissionNamespace,
+        PermissionAvailability, PermissionEdition, PermissionMetadata, PermissionNamespace,
     };
 
     fn work() -> WorkFacts {
@@ -637,6 +636,7 @@ mod tests {
             namespace: PermissionNamespace::Customer,
             permitted_scopes: scopes,
             identity_based: false,
+            edition: PermissionEdition::Community,
         }])
         .expect("catalog")
     }

@@ -457,7 +457,7 @@ async fn independent_review_and_retirement_persist_cas_and_evidence() {
         }
 
         // Reject is also independent and only allowed from a draft.
-        let rejected = review_command(
+        let error = review_command(
             &pool,
             "company",
             "reviewer",
@@ -465,8 +465,30 @@ async fn independent_review_and_retirement_persist_cas_and_evidence() {
             "spec-foreign",
             review(ReviewAction::Reject, 1),
         )
-        .await;
-        assert!(rejected.is_err());
+        .await
+        .unwrap_err();
+        match error {
+            PgTransactionError::Business(error) => assert_eq!(error.code, "SPECIFICATION_NOT_FOUND"),
+            other => panic!("expected Company isolation, got {other:?}"),
+        }
+        let row = sqlx::query(
+            "SELECT status,version,reviewed_by FROM manufacturing_specifications WHERE id='spec-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "draft");
+        assert_eq!(row.get::<i64, _>("version"), 1);
+        assert_eq!(row.get::<Option<String>, _>("reviewed_by"), None);
+        assert_eq!(
+            count_keyed(
+                &pool,
+                "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+                "manufacturing-review-0004"
+            )
+            .await,
+            0
+        );
 
         let retired = review_command(
             &pool,
@@ -522,6 +544,11 @@ async fn sources_branch_scope_and_company_isolation_fail_closed() {
             serde_json::json!({"operations": [
                 {"resourceId": "resource-other", "name": "Assemble", "setupMinutes": 0, "runMinutesPerBatch": 1}
             ]}),
+            serde_json::json!({"outputProductId": "foreign-output"}),
+            serde_json::json!({"lines": [{"productId": "foreign-material", "quantity": "1"}]}),
+            serde_json::json!({"operations": [
+                {"resourceId": "foreign-resource", "name": "Assemble", "setupMinutes": 0, "runMinutesPerBatch": 1}
+            ]}),
         ] {
             let mut body = serde_json::to_value(request()).unwrap();
             for (name, value) in patch.as_object().unwrap() {
@@ -551,6 +578,17 @@ async fn sources_branch_scope_and_company_isolation_fail_closed() {
             .await,
             0
         );
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            assert_eq!(
+                count_keyed(
+                    &pool,
+                    &format!("SELECT count(*) FROM {table} WHERE command_id=$1"),
+                    "manufacturing-key-0100"
+                )
+                .await,
+                0
+            );
+        }
 
         let error = review_command(
             &pool,
@@ -579,6 +617,33 @@ async fn sources_branch_scope_and_company_isolation_fail_closed() {
         match error {
             PgTransactionError::Business(error) => assert_eq!(error.code, "SPECIFICATION_NOT_FOUND"),
             other => panic!("expected own-Company isolation, got {other:?}"),
+        }
+        for (id, created_by) in [("spec-draft", "maker"), ("spec-foreign", "foreign-maker")] {
+            let row = sqlx::query(
+                "SELECT status,version,created_by,reviewed_by \
+                 FROM manufacturing_specifications WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(row.get::<String, _>("status"), "draft");
+            assert_eq!(row.get::<i64, _>("version"), 1);
+            assert_eq!(row.get::<String, _>("created_by"), created_by);
+            assert_eq!(row.get::<Option<String>, _>("reviewed_by"), None);
+        }
+        for key in ["manufacturing-review-0100", "manufacturing-review-0101"] {
+            for table in ["command_receipts", "audit_events", "outbox_events"] {
+                assert_eq!(
+                    count_keyed(
+                        &pool,
+                        &format!("SELECT count(*) FROM {table} WHERE command_id=$1"),
+                        key
+                    )
+                    .await,
+                    0
+                );
+            }
         }
 
         let error = review_command(

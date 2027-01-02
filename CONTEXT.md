@@ -1,6 +1,6 @@
 # CONTEXT.md
 
-Business language for ERPX, independent of implementation. Current delivery scope and status belong in the [production plan](docs/production-plan.md).
+Business language for ERPX, independent of implementation. The [production plan](docs/production-plan.md#foundation) defines delivery scope. [Project #1](https://github.com/orgs/erpx-os/projects/1) tracks live status.
 
 **ERPX Apps**: ERPX's main workplace, bringing the Feed and available applications together for the person's chosen Company and Workspace.
 _Avoid_: Work as a separate product name.
@@ -61,6 +61,9 @@ _Avoid_: Product subdomain, Company subdomain when referring to a Holding.
 - **Storefront App Brand** — A Company-owned short name, logo, and accent color for its installable POS and PMS apps. It identifies the daily-work app and never changes the Company's legal identity or the ERPX product brand.
 - **Document Brand Mode** — Per-print composition of Holding, Branch, or both Workspace Brands, constrained by the Branch derived from the business record. It does not change the Company that legally issues the document.
 - **Visual Endorsement** — Co-display of Holding and Branch marks with structural relationship text. It communicates organizational affiliation, not approval, authenticity, or a digital signature.
+- **ERPX Desktop** — The desktop product. Its display name is always ERPX. _Avoid_: Presenting an internal launcher name as the product name.
+- **erpx CLI** — The single command-line name for operating ERPX products, using existing public interfaces. _Avoid_: Per-product supervisor commands or placeholder operations.
+- **Product Binary** — An executable named `erpx` or `erpx-<product>`, split only when its product boundary is real. It does not by itself create a service or database. See [naming](docs/production-plan.md#naming).
 - **Organization Node** — Authoritative Company, Headquarters, Branch, Department, or Team placement with lineage and an immutable parent-scoped slug.
 - **Branch** — Local organization node representing a physical or logical site.
 - **Department** — Local organization subtree, either directly under the Holding hierarchy or nested under a Branch.
@@ -301,18 +304,22 @@ _Avoid_: account provisioning, automatic membership.
 
 ## Commercial & platform
 
-**Product / ผลิตภัณฑ์**: An ERPX workspace organized around a person's daily work, such as Hotel, Finance or Learning. Several Products may use the same Module without changing that Module's ownership.
+**Product**: An ERPX workspace organized around a person's daily work, such as Hotel, Finance or Learning. Several Products may use the same Module without changing that Module's ownership.
 _Avoid_: Module, Commercial Package when describing a workspace.
 
-**Commercial Package / แพ็กเกจ**: A versioned set of purchased capabilities, including the foundations needed to complete its supported workflows. A package does not confer a person's authority or certify a release.
+**Commercial Package**: A versioned set of purchased capabilities, including the foundations needed to complete its supported workflows. A package does not confer a person's authority or certify a release.
 
-**Module / โมดูล**: The owner of a business process and its records, policies and transitions. A Module may support several Products or be shared without a separate Product.
+**Module**: The owner of a business process and its records, policies and transitions. A Module may support several Products or be shared without a separate Product.
 
-**Plugin / ปลั๊กอิน**: An optional ERPX extension with Tiles or Cards that a Company can choose to make available in Apps.
+**Feature** — A business capability owned by a Module, such as Finance invoices. A Feature groups related Use Cases that share business terms and rules.
 
-**Plugin Version / เวอร์ชันปลั๊กอิน**: A specific edition of a Plugin that the ERPX project owner has approved for Company installation.
+**Use Case** — A specific goal for an actor, such as approving an invoice or viewing its details. The owner defines the required authority, allowed outcomes and effects. Use the same business name across the workflow and its tests.
 
-**Company Installation / การติดตั้งปลั๊กอินของบริษัท**: A Company's decision to enable a specific Plugin Version. A withdrawal records who ended that Company's installation and when.
+**Plugin**: An optional ERPX extension with Tiles or Cards that a Company can choose to make available in Apps.
+
+**Plugin Version**: A specific edition of a Plugin that the ERPX project owner has approved for Company installation.
+
+**Company Installation**: A Company's decision to enable a specific Plugin Version. A withdrawal records who ended that Company's installation and when.
 
 **Company Package Grant**: A time-bounded, evidenced entitlement of a Company to a specific version of a Commercial Package. Its lifecycle is active, draining and inactive.
 
@@ -330,7 +337,7 @@ _Avoid_: Module, Commercial Package when describing a workspace.
 
 **Product Session**: A login to one ERPX Product or shared workspace, descended from an Account Workspace login. Switching Products preserves the original authentication time and does not renew identity assurance.
 
-**Account Workspace / พื้นที่บัญชีผู้ใช้**: The ERPX area for a person's central sign-in, profile and eligible package information. It is distinct from the Company-owned CRM Account.
+**Account Workspace**: The ERPX area for a person's central sign-in, profile and eligible package information. It is distinct from the Company-owned CRM Account.
 
 - **Commercial Catalog Revision** — An effective-dated version of Hosted pricing. The historical Support catalog and target system-plus-usage catalog remain distinct so past periods keep their agreed terms.
 - **Entitlement** — Right to use a capability, allocation-booked.
@@ -405,7 +412,7 @@ _Avoid_: Same-type room move.
 
 **Net Booking Pickup**: The difference between two observed Booking Pace totals for the same stay dates. It includes cancellations, date changes and price changes; it is distinct from gross new bookings and recognized revenue. Periods before observation began have unknown coverage.
 
-**Guest Account / บัญชีผู้เข้าพัก**: A collection of hotel charges, payments, advances, security deposits, adjustments and balances for a guest or payer, including a person, company or agent. Several Guest Accounts may share one Hotel Reservation.
+**Guest Account**: A collection of hotel charges, payments, advances, security deposits, adjustments and balances for a guest or payer, including a person, company or agent. Several Guest Accounts may share one Hotel Reservation.
 _Avoid_: Login account; Invoice. A login account identifies a user; an invoice is an issued document summarizing a Guest Account.
 
 **Room Readiness**: A room's eligibility for check-in after cleaning and independent inspection. Occupancy, cleanliness, maintenance closure and a guest's do-not-disturb request are separate facts.

@@ -125,7 +125,7 @@ impl PurchasePort for PgPurchase {
             // denial is the byte-exact 403 package code; shadow never
             // blocks; business errors pass through.
             let company = CompanyId::new(actor.company_id.as_str()).map_err(|_| unavailable())?;
-            PgCapabilityDecisionReader::new(company, &mut *connection, &catalogue)
+            PgCapabilityDecisionReader::new(company, &mut connection, &catalogue)
                 .require(
                     WORKFORCE_CAPABILITY,
                     CapabilityPurpose::History,

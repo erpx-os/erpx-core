@@ -5,7 +5,7 @@
 //! caller's connection through `link_campaign_cost_on_connection`
 //! with the Finance guard and commit ports bound; both ports fail
 //! closed until bound. No caller SQL is admitted.
-pub use crate::adapters::link_cost::{
+pub use crate::workspace::adapters::link_cost::{
     CampaignCostLink, FINANCE_LINK_GUARD_SQL, LINK_COST_KIND, LINK_COST_OPERATION,
     MarketingCostLinkCommitPort, MarketingFinanceLinkGuard, PgMarketingFinanceLinkGuard,
     UnboundMarketingCostLinkCommitPort, UnboundMarketingFinanceLinkGuard,

@@ -184,6 +184,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for BankAuthority<'_, C> {
         self.current.require_permission("finance.write")?;
         self.current.require_permission("module.finance.read")?;
         if request.operation == "finance.bank.reconcile" {
+            self.current.require_permission("finance.read")?;
             self.current.require_permission("finance.approve")?;
         }
         erpx_identity_access_server::public::selected_command_authority::require_selected_actor_current(
@@ -231,7 +232,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for BankAuthority<'_, C> {
     }
 }
 enum Plan {
-    Import(PreparedBankImport),
+    Import(Box<PreparedBankImport>),
     Reconcile,
 }
 struct Effects<'a, C> {
@@ -255,7 +256,7 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
     ) -> Result<WorkflowOutput, Error> {
         let value: Value = serde_json::from_str(request.input.as_str())
             .map_err(|_| BusinessError::invalid("VALIDATION_FAILED", "Invalid bank request."))?;
-        let (result, plan) = if request.operation == "finance.bank.import" {
+        let (result, plan, version) = if request.operation == "finance.bank.import" {
             let input: BankImportInput = serde_json::from_value(value).map_err(|_| {
                 BusinessError::invalid("VALIDATION_FAILED", "Invalid bank statement.")
             })?;
@@ -274,7 +275,8 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     "imported": input.rows.len(),
                     "settlementPaymentId": null
                 }),
-                Plan::Import(plan),
+                Plan::Import(Box::new(plan)),
+                1,
             )
         } else {
             let input: BankReconcileInput = serde_json::from_value(value.clone())
@@ -286,20 +288,27 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 )
                 .into());
             }
+            let version = input.expected_version.checked_add(1).ok_or_else(|| {
+                BusinessError::invalid(
+                    "MATCH_INPUT_INVALID",
+                    "Select a posted payment and provide review evidence.",
+                )
+            })?;
             (
                 serde_json::json!({
                     "id": request.record_id,
                     "status": "matched",
-                    "version": input.expected_version + 1,
+                    "version": version,
                     "matchedType": "payment",
                     "matchedId": input.matched_id
                 }),
                 Plan::Reconcile,
+                version,
             )
         };
         self.plan = Some(plan);
         Ok(WorkflowOutput {
-            version: 1,
+            version,
             result: CommandJson::from_serializable(&result)?,
             event_scope: None,
         })

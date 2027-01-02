@@ -271,7 +271,7 @@ pub fn decode_social_command(
                 || recipient_ids.len() > 20
                 || recipient_ids
                     .iter()
-                    .any(|id| id.is_empty() || id.encode_utf16().count() > 160)
+                    .any(|id| id.is_empty() || id.chars().count() > 160)
                 || recipient_ids
                     .iter()
                     .collect::<std::collections::HashSet<_>>()
@@ -294,7 +294,7 @@ pub fn decode_social_command(
                             _ => return Err(invalid()),
                         };
                         let id = text(item, "id")?;
-                        if id.encode_utf16().count() > 160 {
+                        if id.chars().count() > 160 {
                             return Err(invalid());
                         }
                         Ok(crate::domain::social::HandoverSource {
@@ -317,7 +317,7 @@ pub fn decode_social_command(
             }
             let body = text(raw, "body")?;
             let body = crate::domain::collaboration_work::js_trim(body);
-            if body.is_empty() || body.encode_utf16().count() > 3000 {
+            if body.is_empty() || body.chars().count() > 3000 {
                 return Err(invalid());
             }
             Change::PublishHandoverPost {
@@ -467,7 +467,7 @@ fn story_text(
         Some(other) => return Err(validation_failed(expected_string(other))),
     };
     let trimmed = crate::domain::collaboration_work::js_trim(&value);
-    let length = trimmed.encode_utf16().count();
+    let length = trimmed.chars().count();
     if length < 1 {
         return Err(validation_failed(
             "String must contain at least 1 character(s)",
@@ -590,7 +590,7 @@ fn beta_id(raw: &Value, key: &str) -> Result<(), BusinessError> {
     match raw.get(key) {
         None => Ok(()),
         Some(Value::String(value)) => {
-            let length = value.encode_utf16().count();
+            let length = value.chars().count();
             if length < 1 {
                 return Err(validation_failed(
                     "String must contain at least 1 character(s)",
@@ -645,7 +645,7 @@ pub fn decode_beta_post_command(
     match raw.get("body") {
         None => {}
         Some(Value::String(value)) => {
-            if value.encode_utf16().count() > 30_000 {
+            if value.chars().count() > 30_000 {
                 return Err(validation_failed(
                     "String must contain at most 30000 character(s)",
                 ));
@@ -702,7 +702,7 @@ pub fn decode_beta_post_command(
             for item in items {
                 match item {
                     Value::String(value) => {
-                        if value.encode_utf16().count() > 160 {
+                        if value.chars().count() > 160 {
                             return Err(validation_failed(
                                 "String must contain at most 160 character(s)",
                             ));
@@ -753,6 +753,18 @@ pub fn decode_beta_post_command(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn story_wire_bounds_count_unicode_scalars() {
+        let at_limit = json!({"title": "😀".repeat(80), "body": "x"});
+        assert!(
+            decode_social_command("social.story.publish", None, None, &at_limit).is_ok()
+        );
+        let over = json!({"title": "😀".repeat(81), "body": "x"});
+        assert!(
+            decode_social_command("social.story.publish", None, None, &over).is_err()
+        );
+    }
 
     #[test]
     fn handover_wire_retains_date_and_each_selected_version_for_authority_and_replay() {

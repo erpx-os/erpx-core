@@ -204,7 +204,7 @@ it("preserves the owner-filtered empty state without manufacturing a visible des
 it("keeps extracted hospitality presenters in their original boundary and requires adapters for other ordinary descendants", () => {
   for (const owner of ["pms/[[...section]]", "pms/import", "pos", "hospitality/setup"])
     expect(scopeFor(`platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/${owner}/screen.tsx`)).toBe("deferred-pms-pos");
-  expect(scopeFor("platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/screen.tsx")).toBe("standardize");
+  expect(scopeFor("platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/accounting/screen.tsx")).toBe("standardize");
   expect(scopeFor("platform/workplace/src/components/workspace-link.tsx")).toBe("shared-adapter");
   expect(scopeFor("platform/workplace/src/components/destination-index-view.tsx")).toBe("shared-adapter");
 

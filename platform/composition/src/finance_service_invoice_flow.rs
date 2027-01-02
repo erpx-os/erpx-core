@@ -31,6 +31,16 @@ pub struct CurrentServiceInvoiceFlow {
     basis: ServiceInvoiceFlowBasis,
     pub view: Value,
 }
+fn exact_source(record: &Value, company: &str) -> Result<(), Error> {
+    if record["company_id"].as_str() != Some(company)
+        || record["kind"].as_str() != Some("receivable")
+        || record["source_type"].as_str() != Some("field_service")
+        || record["source_id"].as_str().is_none_or(|s| s.is_empty())
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
 async fn view<C: Clock>(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -40,6 +50,7 @@ async fn view<C: Clock>(
     clock: &C,
 ) -> Result<Value, Error> {
     let company = &current.selection().workspace().company_id;
+    exact_source(record, company.as_str())?;
     let actor = erpx_finance_server::public::FinanceActor {
         user_id: current.user_id().clone(),
         holding_id: current.holding_id().clone(),
@@ -155,5 +166,30 @@ impl CurrentServiceInvoiceFlow {
         }
         require_selected_actor_current(c, current, clock.now().get()).await?;
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn record(patch: Value) -> Value {
+        let mut base = json!({"company_id":"company-1","kind":"receivable","source_type":"field_service","source_id":"order-1"});
+        if let (Value::Object(base), Value::Object(patch)) = (&mut base, patch) {
+            base.extend(patch);
+        }
+        base
+    }
+    #[test]
+    fn exact_source_scopes_company_kind_and_service_order() {
+        assert!(exact_source(&record(json!({})), "company-1").is_ok());
+        for patch in [
+            json!({"company_id":"company-2"}),
+            json!({"kind":"payable"}),
+            json!({"source_type":"commerce_fulfillment"}),
+            json!({"source_id":""}),
+            json!({"source_id":null}),
+        ] {
+            assert!(exact_source(&record(patch.clone()), "company-1").is_err(), "{patch}");
+        }
+        assert!(exact_source(&json!({"id":"field-invoice-x"}), "company-1").is_err());
     }
 }

@@ -132,7 +132,7 @@ pub fn normalize_journal_reverse(bytes: &[u8]) -> Result<JournalReverseWire, Jou
     let date = property("entryDate")?.ok_or_else(|| invalid(false))?;
     let entry_date = string(&date)?;
     let format = time::macros::format_description!("[year]-[month]-[day]");
-    if entry_date.len() != 10
+    if entry_date.chars().count() != 10
         || !entry_date.bytes().enumerate().all(|(i, b)| {
             if i == 4 || i == 7 {
                 b == b'-'

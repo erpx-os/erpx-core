@@ -120,12 +120,12 @@ function post(
 
 function validReceipt(receipt: OrganizationReceipt): boolean {
   return /^[A-Za-z0-9_.-]{1,180}$/.test(receipt.operation) &&
-    typeof receipt.recordId === 'string' && receipt.recordId.length >= 1 && receipt.recordId.length <= 200 &&
+    typeof receipt.recordId === 'string' && receipt.recordId.length >= 1 && [...receipt.recordId].length <= 200 &&
     !/[\x00-\x1f]/.test(receipt.recordId) &&
     /^[0-9a-f]{64}$/.test(receipt.requestHash) &&
     !!receipt.authority && typeof receipt.authority === 'object' && !Array.isArray(receipt.authority) &&
-    Buffer.byteLength(JSON.stringify(receipt.result), 'utf8') <= 64 * 1024 &&
-    Buffer.byteLength(JSON.stringify(receipt.authority), 'utf8') <= 16 * 1024;
+    [...JSON.stringify(receipt.result)].length <= 64 * 1024 &&
+    [...JSON.stringify(receipt.authority)].length <= 16 * 1024;
 }
 
 /**
@@ -183,13 +183,17 @@ async function nativeOrganizationCommandReceipt(
     throw new ApiError(response.status, payload?.error?.code ?? 'NATIVE_ORGANIZATION_COMMAND_FAILED', payload?.error?.message ?? 'The native Organization request failed.');
 }
 
-async function runEffects(db: SqlDatabase, effects: readonly unknown[]): Promise<SqlResult[]> {
+async function runEffects(db: SqlDatabase, actor: WorkContext, key: string, effects: readonly unknown[]): Promise<SqlResult[]> {
   const results: SqlResult[] = [];
   const sql: SqlStatement[] = [];
   for (const item of effects) {
     const effect = (item && typeof (item as { then?: unknown }).then === 'function' ? await item : item) as SqlStatement;
     if (!effect) continue;
-    const candidate = effect as SqlStatement & { sql?: unknown };
+    const candidate = effect as SqlStatement & { sql?: unknown; __nativeWrite?: boolean; __nativeGuard?: boolean; withContext?: (context: { companyId: string; userId?: string; assignmentId?: string; db: SqlDatabase; key: string; now: number }) => SqlStatement };
+    if ((candidate.__nativeWrite === true || candidate.__nativeGuard === true) && typeof candidate.withContext === 'function') {
+      await candidate.withContext({ companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId, db, key, now: Date.now() }).run();
+      continue;
+    }
     if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {
       await candidate.run();
       continue;
@@ -249,7 +253,7 @@ export async function nativeOrganizationCommandCommit<Result>(
     departmentId: eventScope.departmentId,
   };
   try {
-    const results = await runEffects(db, [
+    const results = await runEffects(db, actor, key, [
       ...(boundary?.before ?? []),
       ...workContextGuards(db, actor, key),
       ...iamMutationGuards(db, actor, key),

@@ -83,8 +83,8 @@ import type {SetRow as IntakeSetRow} from "@erpx/files-server/domain/attachments
 function recordedIntakeFixture(kind:"direct"|"alias",options:{denied?:Error;expectedVersion?:number}={}){
  const {ports}=serviceEnvironment(),id="attachment-set-"+"a".repeat(32),stored:IntakeSetRow={id,company_id:actor.companyId,branch_id:null,department_id:null,target_type:"asset",target_id:"asset",component_kind:"record",component_ref:null,purpose_key:"manual",expected_target_version:3,policy_version:1,classification:"internal",audience_json:"{}",required_count:0,max_files:20,state:"bound",created_by:actor.userId,created_at:100,updated_at:200},scanner=vi.fn(async()=>({enabled:true,ready:false,engine:null,definitionUpdatedAt:null,error:"unavailable"})),preview=vi.fn(async()=>({ready:false,error:"unavailable"})),operations:string[]=[],service=createAttachmentService<string>({...ports,providers:{...ports.providers,attachmentScannerReadiness:scanner,attachmentPreviewReadiness:preview}});
  const unit:AttachmentServiceUnit<string>=repository<AttachmentServiceUnit<string>>({
-  readAttachmentSets9:async facts=>{expect(facts).toEqual({id,companyId:actor.companyId});return kind==="direct"?stored:null;},
-  readAttachmentSetAlias:async facts=>{expect(facts).toEqual({id,companyId:actor.companyId,userId:actor.userId});return kind==="alias"?stored:null;},
+  readAttachmentSets9:async facts=>{expect(facts).toEqual({id,companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId});return kind==="direct"?stored:null;},
+  readAttachmentSetAlias:async facts=>{expect(facts).toEqual({id,companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId});return kind==="alias"?stored:null;},
   authorizeTarget:async(_actor,_policy,target,operation)=>{expect(target).toBe("asset");operations.push(operation);if(options.denied)throw options.denied;return {companyId:actor.companyId,branchId:null,departmentId:null,version:9,editable:false};},
   atomic:async run=>run(unit),lock8:async()=>({results:[]}),readAttachmentEvents10:async()=>null,readAttachmentLinks5:async()=>({results:[]}),
  });

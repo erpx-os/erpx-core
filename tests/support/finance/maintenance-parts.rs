@@ -132,15 +132,12 @@ pub async fn blocked_by(p: &Parts, database: &str, pid: i32) {
     tokio::time::timeout(std::time::Duration::from_secs(5),async{loop{let yes:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=$1 AND $2=ANY(pg_blocking_pids(pid)))").bind(database).bind(pid).fetch_one(p.reviewer.system.control.raw()).await.unwrap();if yes{return;}tokio::time::sleep(std::time::Duration::from_millis(10)).await;}}).await.expect("actual retained-source lock wait")
 }
 pub async fn legacy_source_exists(p: &Parts, id: &str) -> bool {
-    let original =
-        include_str!("../../../modules/maintenance/server/src/adapters/finance-record-sources.ts");
-    let sql = original
-        .split("journal:`")
-        .nth(1)
-        .unwrap()
-        .split('`')
-        .next()
-        .unwrap();
+    let sql = erpx_maintenance_server::public::plan_execute::resolve_plan(
+        "maintenance_rd_finance_journal_sources",
+        &[],
+    )
+    .unwrap()
+    .sql;
     // Exact source-owned B0 SELECT, not a second hand-written predicate.
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM({sql})b0 WHERE b0.company_id=$1 AND b0.id=$2)"

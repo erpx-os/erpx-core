@@ -24,7 +24,7 @@ use erpx_identity_access_server::public::{
     work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::{
-    executive_connections::active_executive_engagement, native_command::statement,
+    executive_connections::active_executive_engagement, command::statement,
     postgres::PgTransactionError,
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
@@ -109,7 +109,7 @@ fn metric_unavailable_error() -> BusinessError {
 
 // ---------------------------------------------------------------------------
 // Statement texts. Write texts resolve through the runtime registry
-// (`native_command::statement`) so applied SQL stays byte-identical to the
+// (`command::statement`) so applied SQL stays byte-identical to the
 // retained TypeScript adapter. Read/guard texts are `$n` copies of the
 // closed TS shapes (`read-tail-sources.json`, people/identity registries),
 // following the collaboration PG backend precedent.
@@ -750,12 +750,12 @@ async fn eligible_current(
     {
         return Ok(true);
     }
-    Ok(active_executive_engagement(
+    active_executive_engagement(
         connection,
         company_id(current),
         current.user_id().as_str(),
     )
-    .await?)
+    .await
 }
 
 pub async fn can_author_current(
@@ -793,7 +793,7 @@ async fn eligible_for(
     if role == "holding_owner" && permissions.iter().any(|p| p == "company.owner") {
         return Ok(true);
     }
-    Ok(active_executive_engagement(connection, company, user).await?)
+    active_executive_engagement(connection, company, user).await
 }
 
 fn json_string_list(value: Option<&Value>) -> Vec<String> {
@@ -1568,16 +1568,13 @@ pub async fn catalog_available_ids(
     for spec in SPECS {
         let access = catalog_access_available(spec, view);
         let mut ok = access && (!spec.acceptance_pending || !production);
-        if production {
-            if spec.acceptance_pending {
-                ok = false;
-            } else if ok
-                && !enabled
-                    .as_ref()
-                    .is_some_and(|set| set.iter().any(|module| module == spec.module_id))
-            {
-                ok = false;
-            }
+        if production
+            && ok
+            && !enabled
+                .as_ref()
+                .is_some_and(|set| set.iter().any(|module| module == spec.module_id))
+        {
+            ok = false;
         }
         if ok {
             available.insert(spec.id);
@@ -1955,7 +1952,7 @@ pub async fn validate_share_candidate(
 // Shared write helpers.
 // ---------------------------------------------------------------------------
 
-fn write_stmt(kind: &str) -> Result<&'static erpx_platform_runtime_server::public::native_command::NativeStatement, Error> {
+fn write_stmt(kind: &str) -> Result<&'static erpx_platform_runtime_server::public::command::NativeStatement, Error> {
     statement(kind).ok_or_else(|| Error::Business(unavailable()))
 }
 

@@ -28,10 +28,7 @@ pub trait TalentExecRead: Send + Sync {
         &'a self,
         query: &'a EvidenceSearchQuery,
     ) -> TalentExecFuture<'a, Vec<Value>>;
-    fn metric_rows<'a>(
-        &'a self,
-        query: &'a MetricRowsQuery,
-    ) -> TalentExecFuture<'a, MetricRows>;
+    fn metric_rows<'a>(&'a self, query: &'a MetricRowsQuery) -> TalentExecFuture<'a, MetricRows>;
 }
 
 /// Metric rows plus the retired plan identity (registry kind and the
@@ -142,13 +139,17 @@ impl EvidenceSearchQuery {
             role,
             enforced,
         )?;
-        if let Some(value) = &search_query {
-            if value.chars().count() > 100 {
-                return Err(invalid());
-            }
+        if search_query
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > 100)
+        {
+            return Err(invalid());
         }
         match (&cursor, metric) {
-            (Some(EvidenceCursor::Requisition { job_title, id }), EvidenceMetric::OpenRequisitions) => {
+            (
+                Some(EvidenceCursor::Requisition { job_title, id }),
+                EvidenceMetric::OpenRequisitions,
+            ) => {
                 if job_title.is_empty() || job_title.chars().count() > 160 {
                     return Err(invalid());
                 }
@@ -268,10 +269,7 @@ impl TalentExecHandler {
         })
     }
 
-    pub fn metric_rows<'a>(
-        &'a self,
-        query: MetricRowsQuery,
-    ) -> TalentExecFuture<'a, MetricRows> {
+    pub fn metric_rows<'a>(&'a self, query: MetricRowsQuery) -> TalentExecFuture<'a, MetricRows> {
         let reader = self.reader.clone();
         Box::pin(async move {
             if query.enforced && !query.session_ok {

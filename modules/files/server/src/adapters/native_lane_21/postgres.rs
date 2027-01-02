@@ -8,12 +8,12 @@
 //! Only the owner's Pg pool and this adapter can render them.
 
 use crate::adapters::native_lane_21::application::{
-    CommercialUsageRead, ReviewFilesRead, TaxSignatureRead, UsageReadFuture,
+    CommercialUsageRead, TaxSignatureRead, UsageReadFuture,
 };
 use crate::adapters::native_lane_21::domain::{
-    ReviewFileRow, ReviewFilesFacts, ReviewFilesRequest, StorageRow, TaxSignatureFacts,
-    TaxSignatureMetadata, TaxSignatureReadKind, TaxSignatureRequest, TaxSignatureRow, UsageFacts,
-    UsageReadKind, UsageReadRequest, review_unavailable, tax_unavailable, unavailable,
+    StorageRow, TaxSignatureFacts, TaxSignatureMetadata, TaxSignatureReadKind,
+    TaxSignatureRequest, TaxSignatureRow, UsageFacts, UsageReadKind, UsageReadRequest,
+    tax_unavailable, unavailable,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -65,7 +65,7 @@ impl CommercialUsageRead for PgCommercialUsageRead {
         Box::pin(async move {
             if company
                 .as_deref()
-                .is_some_and(|value| value.is_empty() || value.len() > 200)
+                .is_some_and(|value| value.is_empty() || value.chars().count() > 200)
             {
                 return Err(unavailable());
             }
@@ -197,7 +197,7 @@ impl TaxSignatureRead for PgTaxSignatureRead {
         let id = request.id.clone();
         let link_id = request.link_id.clone();
         Box::pin(async move {
-            if company.is_empty() || company.len() > 200 {
+            if company.is_empty() || company.chars().count() > 200 {
                 return Err(tax_unavailable());
             }
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -267,91 +267,6 @@ impl TaxSignatureRead for PgTaxSignatureRead {
             .map_err(|error| match error {
                 PgTransactionError::Business(error) => error,
                 PgTransactionError::Persistence(_) => tax_unavailable(),
-            })
-        })
-    }
-}
-
-// --- Finance review-file list ---------------------------------------------
-
-#[allow(dead_code)] // byte-oracle evidence for the contract test, not executed directly
-pub const REVIEW_FILES_SQL: &str = "SELECT l.id link_id,l.attachment_id source_id,l.state link_state,s.state set_state,s.purpose_key,a.checksum_sha256,a.media_type,a.bytes,a.source_state\n FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id\n WHERE s.company_id=? AND s.target_type=? AND s.target_id=? AND l.state IN ('draft','bound') ORDER BY s.purpose_key,l.id";
-
-const REVIEW_FILES_PG_SQL: &str = "SELECT l.id link_id,l.attachment_id source_id,l.state link_state,s.state set_state,s.purpose_key,a.checksum_sha256,a.media_type,a.bytes,a.source_state\n FROM attachment_sets s JOIN attachment_links l ON l.set_id=s.id LEFT JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id\n WHERE s.company_id=$1 AND s.target_type=$2 AND s.target_id=$3 AND l.state IN ('draft','bound') ORDER BY s.purpose_key,l.id";
-
-pub struct PgReviewFilesRead {
-    pool: DatabasePool,
-}
-
-impl PgReviewFilesRead {
-    pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
-    }
-}
-
-impl ReviewFilesRead for PgReviewFilesRead {
-    fn read<'a>(
-        &'a self,
-        company: &'a str,
-        request: &'a ReviewFilesRequest,
-    ) -> UsageReadFuture<'a, ReviewFilesFacts> {
-        let unit = PgUnitOfWork::new(self.pool.clone());
-        let company = company.to_owned();
-        let target_type = request.target_type.clone();
-        let target_id = request.target_id.clone();
-        Box::pin(async move {
-            if company.is_empty() || company.len() > 200 {
-                return Err(review_unavailable());
-            }
-            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                let company = company.clone();
-                let target_type = target_type.clone();
-                let target_id = target_id.clone();
-                Box::pin(async move {
-                    let rows = sqlx::query(REVIEW_FILES_PG_SQL)
-                        .bind(company.as_str())
-                        .bind(target_type.as_str())
-                        .bind(target_id.as_str())
-                        .fetch_all(&mut *connection)
-                        .await
-                        .map_err(|_| review_unavailable())?;
-                    let rows = rows
-                        .into_iter()
-                        .map(|r| {
-                            Ok(ReviewFileRow {
-                                link_id: r.try_get::<String, _>("link_id").map_err(|_| review_unavailable())?,
-                                source_id: r
-                                    .try_get::<Option<String>, _>("source_id")
-                                    .map_err(|_| review_unavailable())?,
-                                link_state: r
-                                    .try_get::<String, _>("link_state")
-                                    .map_err(|_| review_unavailable())?,
-                                set_state: r
-                                    .try_get::<String, _>("set_state")
-                                    .map_err(|_| review_unavailable())?,
-                                purpose_key: r
-                                    .try_get::<String, _>("purpose_key")
-                                    .map_err(|_| review_unavailable())?,
-                                checksum_sha256: r
-                                    .try_get::<Option<String>, _>("checksum_sha256")
-                                    .map_err(|_| review_unavailable())?,
-                                media_type: r
-                                    .try_get::<Option<String>, _>("media_type")
-                                    .map_err(|_| review_unavailable())?,
-                                bytes: r.try_get::<Option<i64>, _>("bytes").map_err(|_| review_unavailable())?,
-                                source_state: r
-                                    .try_get::<Option<String>, _>("source_state")
-                                    .map_err(|_| review_unavailable())?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, BusinessError>>()?;
-                    Ok(ReviewFilesFacts::ReviewFiles { rows })
-                })
-            })
-            .await
-            .map_err(|error| match error {
-                PgTransactionError::Business(error) => error,
-                PgTransactionError::Persistence(_) => review_unavailable(),
             })
         })
     }
@@ -447,17 +362,6 @@ mod tests {
         assert!(UNRECONCILED_ORIGINALS_SQL.contains("attachment_storage_ledger"));
         assert!(RECONCILIATION_SQL.contains("attachment_reconciliation_runs"));
         assert!(EARLIEST_ORIGINAL_SQL.contains("attachment_storage_ledger"));
-    }
-
-    #[test]
-    fn pins_review_file_sql_oracle_and_placeholders() {
-        assert_eq!(
-            hash(REVIEW_FILES_SQL),
-            "d89356c560e5e94faf920278fc68624d8e5990768be221e335f63c258e20c6a1"
-        );
-        assert_eq!(normalize(REVIEW_FILES_PG_SQL), REVIEW_FILES_SQL);
-        assert!(REVIEW_FILES_SQL.contains("attachment_sets"));
-        assert!(!REVIEW_FILES_SQL.contains("LOCK TABLE"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {currentAssignmentReadScope} from '@erpx/identity-access-server/public/record-source-authority';
 
 import {readPurchasedAccesses} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {appsPackageEnforcementMode, projectsPackageEnforcementMode, pmsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {packageClockSql,nativeCommercialCapabilityPredicate} from '@erpx/commercial-server/public/purchased-capability-sql';
 import {workSocialNativePostPredicate,workSocialUnresolvedPostPredicate,operationalHandoverReceiptPredicate,operationalHandoverBindings} from '@erpx/collaboration-server/adapters/work-social-source';
@@ -23,16 +23,17 @@ import{units}from '@erpx/collaboration-server/adapters/work-social-unit-state';
 import {nativeOwnerReadAll,nativeOwnerReadFirst} from './native-owner-read';
 import {nativeInboxSqlFragment} from './native-inbox-statements';
 type Reader=Pick<StaffActor,'companyId'|'userId'>&Partial<StaffActor>;
-type ReadScope={prefix:string;where:string;args:SqlValue[]};
+type ReadScope={prefix:string;where:string;args:SqlValue[];prefixKey:string;whereKey:string};
 export const actorKey=(actor:StaffActor)=>JSON.stringify([actor.companyId,actor.branchId,actor.departmentId,actor.userId,actor.assignmentId,actor.role,actor.authority??null,actor.iam??null]);
 export const clock=packageClockSql;
 function selected(actor:Reader):actor is StaffActor{return typeof actor.assignmentId==='string'&&typeof actor.role==='string'&&'branchId' in actor&&'departmentId' in actor;}
+export function purchaseKeyOf(actor:Reader,args:readonly unknown[],handover=false){if(selected(actor)){return `pa:selected:${args.length}:${actor.authority?1:0}:${actor.iam?.hrAppointmentVersion!==undefined?1:0}:${handover?1:0}`;}return `pa:unselected:${args.length}`;}
 export async function actorScope(actor:Reader){
  const [cteHead,cteClose,workforceHead,nowWhere,unselectedHead]=await Promise.all([nativeInboxSqlFragment('system','social_purchase_actor_cte_head'),nativeInboxSqlFragment('system','social_purchase_actor_cte_close'),nativeInboxSqlFragment('system','workforce_actor_scope_exists_head'),nativeInboxSqlFragment('system','social_purchase_actor_cte_now_where'),nativeInboxSqlFragment('system','social_purchase_actor_cte_unselected_head')]);
- if(selected(actor)){const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');return {prefix:`${cteHead}?::text user_id,?::text assignment_id,?::text role,?::text company_id,${clock}${nowWhere}${workforceHead}${current.where})${cteClose}`,args:[actor.userId,actor.assignmentId,actor.role,actor.companyId,actor.companyId,actor.branchId,actor.departmentId,...current.args] as SqlValue[]};}
+ if(selected(actor)){const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');const args=[actor.userId,actor.assignmentId,actor.role,actor.companyId,actor.companyId,actor.branchId,actor.departmentId,...current.args] as SqlValue[];return {prefix:`${cteHead}?::text user_id,?::text assignment_id,?::text role,?::text company_id,${clock}${nowWhere}${workforceHead}${current.where})${cteClose}`,args,prefixKey:purchaseKeyOf(actor,args)};}
  // Recipient visibility probes keep their original existential current account
  // policy. No replacement acting role or queued authority is selected here.
- return {prefix:`${cteHead}g.user_id,g.id assignment_id,g.role,g.company_id,${clock}${unselectedHead}${clock}) AND iam_principal_active(g.user_id,g.company_id,${clock})${cteClose}`,args:[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null] as SqlValue[]};
+ return {prefix:`${cteHead}g.user_id,g.id assignment_id,g.role,g.company_id,${clock}${unselectedHead}${clock}) AND iam_principal_active(g.user_id,g.company_id,${clock})${cteClose}`,args:[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null] as SqlValue[],prefixKey:purchaseKeyOf(actor,[actor.userId,actor.companyId,actor.assignmentId??null,actor.assignmentId??null])};
 }
 /** Byte-identical source-rows absence guard for the PMS
  * read-policy call site in this adapter. Only the trailing tail
@@ -55,13 +56,13 @@ export async function pmsRead(purpose:CapabilityPurpose){const [existsHead,pmsRe
 export async function socialOwnerModes(){const [work,project,pms]=await Promise.all([appsPackageEnforcementMode(),projectsPackageEnforcementMode(),pmsPackageEnforcementMode()]);return {work,project,pms,disabled:work==='disabled'&&project==='disabled'&&pms==='disabled'};}
 export function workSocialReadScope(database:SqlDatabase,actor:Reader,stories=false):Promise<ReadScope>{return socialReadScope(database,actor,stories);}
 async function socialReadScope(database:SqlDatabase,actor:Reader,stories=false,strict=false):Promise<ReadScope>{
- const {work:mode,project,pms}=strict?{work:'enforced' as const,project:'enforced' as const,pms:'enforced' as const}:await socialOwnerModes();if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['work.social']);if(mode!=='enforced'){if(stories||project!=='enforced'&&pms!=='enforced')return {prefix:'',where:'TRUE',args:[]};const scope=await actorScope(actor);return {...scope,where:[project==='enforced'?await projectOnlyReadWhere():'TRUE',pms==='enforced'?await pmsRead('history'):'TRUE'].join(' AND ')};}
+ const {work:mode,project,pms}=strict?{work:'enforced' as const,project:'enforced' as const,pms:'enforced' as const}:await socialOwnerModes();if(mode==='shadow')await readPurchasedAccesses(database,mode,actor.companyId,['work.social']);if(mode!=='enforced'){if(stories||project!=='enforced'&&pms!=='enforced')return {prefix:'',where:'TRUE',args:[],prefixKey:'pa:open:0',whereKey:'ws:open'};const scope=await actorScope(actor);return {...scope,whereKey:`ws:${mode}:${project}:${pms}:history:${stories?1:0}:0`,where:[project==='enforced'?await projectOnlyReadWhere():'TRUE',pms==='enforced'?await pmsRead('history'):'TRUE'].join(' AND ')};}
  const scope=await actorScope(actor),handover=units.get(database)?.handover;
  let typed=await operationalHandoverReceiptPredicate('p');if(handover){const [handoverCte,handoverExistsHead]=await Promise.all([nativeInboxSqlFragment('system','social_operational_handover_cte'),nativeInboxSqlFragment('system','social_operational_handover_exists_head')]);scope.prefix=scope.prefix.trimEnd()+handoverCte;scope.args.push(handover.id,JSON.stringify(handover.sources));typed='('+typed+handoverExistsHead+await operationalHandoverBindings('p')+'=temporary.sources))';}
  // Paid Social keeps the original audience/linked-preview policy. Included
  // Project/PMS text additionally needs its actual source owner; it cannot
  // become free general Social merely by naming a business record.
- return {...scope,where:`(${await purchasedReadWhere(project==='enforced',stories,typed)}) AND ${!stories&&project==='enforced'?await projectOnlyReadWhere():'TRUE'} AND ${!stories&&pms==='enforced'?await pmsRead('history'):'TRUE'}`};
+ return {...scope,prefixKey:purchaseKeyOf(actor,scope.args,Boolean(handover)),whereKey:`ws:enforced:${project}:${pms}:history:${stories?1:0}:${handover?1:0}`,where:`(${await purchasedReadWhere(project==='enforced',stories,typed)}) AND ${!stories&&project==='enforced'?await projectOnlyReadWhere():'TRUE'} AND ${!stories&&pms==='enforced'?await pmsRead('history'):'TRUE'}`};
 }
 export async function workSocialPresentation(database:SqlDatabase,actor:StaffActor,ids:readonly string[]=[]){
  const {work:mode,project,pms}=await socialOwnerModes();
@@ -72,8 +73,8 @@ export async function workSocialPresentation(database:SqlDatabase,actor:StaffAct
  const scope=await actorScope(actor),revision=createHash('sha256').update(JSON.stringify([actualRevision,context])).digest('hex');
  const featureExistsHead=await nativeInboxSqlFragment('system','social_purchase_actor_exists_head');
  const base=mode==='enforced'?`${featureExistsHead}${await scheduledFeaturePredicate('social_purchase_actor.company_id','collaboration')})`:'TRUE';
- const taskReady=Boolean(await nativeOwnerReadFirst(database,actor.companyId,'work_social_presentation_task_ready',[...scope.args],undefined,{ctePrefix:scope.prefix,runtimePredicate:await scheduledFeaturePredicate('social_purchase_actor.company_id','operations')}));
- const active=Boolean(await nativeOwnerReadFirst(database,actor.companyId,'work_social_presentation_active',[...scope.args],undefined,{ctePrefix:scope.prefix,runtimePredicate:base}));
+ const taskReady=Boolean(await nativeOwnerReadFirst(database,actor.companyId,'work_social_presentation_task_ready',[...scope.args],undefined,{ctePrefix:scope.prefixKey}));
+ const active=Boolean(await nativeOwnerReadFirst(database,actor.companyId,'work_social_presentation_active',[...scope.args],undefined,{ctePrefix:scope.prefixKey,runtimePredicate:`active:${mode==='enforced'?1:0}`}));
  const minimal=(value:typeof accesses[string])=>({newWork:active&&value.newWork,settleExisting:active&&value.settleExisting,history:active&&value.history,revision});
  const purchase=mode==='enforced'?minimal(accesses['work.social']):undefined;
  if(!ids.length)return {context,purchase,posts:undefined};
@@ -90,7 +91,7 @@ export async function workSocialPresentation(database:SqlDatabase,actor:StaffAct
  const decisionNow=Date.now();
  const decisionValues=[...scope.args,JSON.stringify(ids),actor.companyId,actor.userId,decisionNow,decisionNow,actor.assignmentId];
  const readPurpose=async(purpose:CapabilityPurpose,alias:'new_work'|'settle_existing'|'history')=>{
-  const rows=(await nativeOwnerReadAll<{id:string;[alias:string]:unknown}>(database,actor.companyId,'work_social_presentation_decisions',decisionValues,{ctePrefix:scope.prefix,runtimePredicate:`(${await decision(purpose)}) ${alias}`})).results;
+  const rows=(await nativeOwnerReadAll<{id:string;[alias:string]:unknown}>(database,actor.companyId,'work_social_presentation_decisions',decisionValues,{ctePrefix:scope.prefixKey,runtimePredicate:`dec:${purpose}:${alias}:${mode}:${project}:${pms}`})).results;
   return new Map(rows.map(row=>[row.id,row[alias]===true]));
  };
  const newWorkById=await readPurpose('new-work','new_work'),settleExistingById=await readPurpose('settle-existing','settle_existing'),historyById=await readPurpose('history','history');
@@ -99,5 +100,5 @@ export async function workSocialPresentation(database:SqlDatabase,actor:StaffAct
 }
 export async function requireWorkSocialRead(database:SqlDatabase,actor:Reader,id:string){
  const scope=await workSocialReadScope(database,actor);if(!scope.prefix)return;
- if(!await nativeOwnerReadFirst(database,actor.companyId,'work_social_require_read',[...scope.args,id,actor.companyId],undefined,{ctePrefix:scope.prefix,runtimePredicate:scope.where}))throw new ApiError(404,'POST_NOT_FOUND','This post is unavailable.');
+ if(!await nativeOwnerReadFirst(database,actor.companyId,'work_social_require_read',[...scope.args,id,actor.companyId],undefined,{ctePrefix:scope.prefixKey,runtimePredicate:scope.whereKey}))throw new ApiError(404,'POST_NOT_FOUND','This post is unavailable.');
 }

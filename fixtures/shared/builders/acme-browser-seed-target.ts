@@ -4,6 +4,6 @@ export function assertAcmeBrowserSeedTarget(manifest: { databases: Record<string
   if (!run || !/^[a-f0-9]{12}$/.test(run) || state.run !== run || state.prefix !== `erpx_browser_${run}` || !["local-seed", "staff-work"].includes(state.profile) || state.ready || state.pid || state.jobsPid || JSON.stringify(Object.keys(manifest.databases).sort()) !== JSON.stringify(bindings.sort())) throw new Error("EXACT_ACME_BROWSER_SEED_COHORT_REQUIRED");
   for (const [binding, value] of Object.entries(manifest.databases)) {
     const url = new URL(value);
-    if (!["postgres:", "postgresql:"].includes(url.protocol) || !["127.0.0.1", "localhost"].includes(url.hostname) || url.port !== "5432" || url.username !== "erpx_test_admin" || url.pathname !== `/erpx_browser_${run}_${binding.toLowerCase()}`) throw new Error("EXACT_ACME_BROWSER_SEED_DATABASE_REQUIRED");
+    if (!["postgres:", "postgresql:"].includes(url.protocol) || !["127.0.0.1", "localhost"].includes(url.hostname) || !["5432","49152"].includes(url.port) || url.username !== "erpx_test_admin" || url.pathname !== `/erpx_browser_${run}_${binding.toLowerCase()}`) throw new Error("EXACT_ACME_BROWSER_SEED_DATABASE_REQUIRED");
   }
 }

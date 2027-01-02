@@ -12,7 +12,7 @@ export function executiveEvidenceSources(database: SqlDatabase) {
             const enforced = purchased.enforced;
             let rows: MarketingEvidenceRow[];
             if (input.metric === "marketing-lead-candidates") {
-                const scope: NativeMarketingReadScope = {companyId:actor.companyId, branchId:actor.branchId, departmentId:actor.departmentId, version:input.limit+1,
+                const scope: NativeMarketingReadScope = {companyId:actor.companyId, branchId:actor.branchId, departmentId:actor.departmentId, version:input.limit+1, userId:actor.userId, assignmentId:actor.assignmentId, permissions:actor.iam?.permissions,
                     ...(enforced ? {assignmentId:actor.assignmentId, userId:actor.userId, role:actor.role} : {}),
                     ...(query ? {assetId:query} : {}),
                     ...(cursor ? {campaignId:(cursor as CandidateCursor).name, recordId:(cursor as CandidateCursor).id} : {})};
@@ -27,7 +27,7 @@ export function executiveEvidenceSources(database: SqlDatabase) {
             }
             else {
                 const range = timeRange(input.filters);
-                const scope: NativeMarketingReadScope = {companyId:actor.companyId, branchId:actor.branchId, departmentId:actor.departmentId, version:input.limit+1, commandId:String(range.from), operation:String(range.toExclusive),
+                const scope: NativeMarketingReadScope = {companyId:actor.companyId, branchId:actor.branchId, departmentId:actor.departmentId, version:input.limit+1, userId:actor.userId, assignmentId:actor.assignmentId, permissions:actor.iam?.permissions, commandId:String(range.from), operation:String(range.toExclusive),
                     ...(enforced ? {assignmentId:actor.assignmentId, userId:actor.userId, role:actor.role} : {}),
                     ...(query ? {assetId:query} : {}),
                     ...(cursor ? {actorId:String((cursor as EventCursor).createdAt), recordId:(cursor as EventCursor).id} : {})};

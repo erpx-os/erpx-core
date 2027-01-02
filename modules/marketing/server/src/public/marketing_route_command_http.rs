@@ -5,7 +5,7 @@
 //! bound), so the retained Next `POST /marketing` classification
 //! (native attempts, campaign link-cost, candidate handoff, retained
 //! creates/changes) is owned natively at its exact path.
-pub use crate::adapters::marketing_route_command_http::{
+pub use crate::workspace::adapters::marketing_route_command_http::{
     MarketingRouteCommandHttpTarget, marketing_route_command_http_router,
 };
-pub use crate::domain::marketing_route_command::{MarketingRouteCommand, marketing_route_command};
+pub use crate::workspace::domain::marketing_route_command::{MarketingRouteCommand, marketing_route_command};

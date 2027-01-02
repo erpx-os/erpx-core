@@ -4,6 +4,14 @@
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
 use std::collections::HashMap;
+/// Presence is retained independently of JSON null, matching saved JS actors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommandField<T> {
+    Omitted,
+    Null,
+    Value(T),
+}
+
 pub(crate) const LIMIT: usize = 2 * 1024 * 1024;
 const DEPTH: usize = 128;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -78,7 +86,7 @@ impl OrderedJson {
         Self::parse_internal(value, false)
     }
     fn parse_internal(value: &str, bounded: bool) -> Result<Self, BusinessError> {
-        if bounded && value.len() > LIMIT {
+        if bounded && value.chars().count() > LIMIT {
             return Err(invalid());
         }
         let mut parser = Parser {
@@ -153,7 +161,7 @@ impl OrderedJson {
                 out.push('}');
             }
         }
-        if bounded && out.len() > LIMIT {
+        if bounded && out.chars().count() > LIMIT {
             return Err(invalid());
         }
         Ok(())
@@ -453,4 +461,26 @@ fn invalid() -> BusinessError {
         "COMMAND_JSON_INVALID",
         "Provide a bounded JSON command value.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_parse_counts_unicode_scalars() {
+        let at_limit = format!("\"{}\"", "é".repeat(LIMIT - 2));
+        assert!(at_limit.len() > LIMIT);
+        assert!(OrderedJson::parse(&at_limit).is_ok());
+        let over_limit = format!("\"{}\"", "é".repeat(LIMIT - 1));
+        assert!(OrderedJson::parse(&over_limit).is_err());
+    }
+
+    #[test]
+    fn bounded_encode_counts_unicode_scalars() {
+        let at_limit = OrderedJson::String(JsonString::Unicode("é".repeat(LIMIT - 2)));
+        assert!(at_limit.encode().is_ok());
+        let over_limit = OrderedJson::String(JsonString::Unicode("é".repeat(LIMIT - 1)));
+        assert!(over_limit.encode().is_err());
+    }
 }

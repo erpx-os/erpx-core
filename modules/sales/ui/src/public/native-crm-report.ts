@@ -1,5 +1,4 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { defaultAnalyticsRange, type crmAnalytics, type analyticsOptions } from '@erpx/crm-server/public/crm-marketing-report';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
@@ -132,10 +131,9 @@ export function legacyCrmReportFilters(filters: Filters) {
   };
 }
 
-export async function nativeCrmReport(actor: WorkContext, filters: Filters, incoming?: Pick<Headers, 'get'>) {
-  const requestHeaders = incoming ?? await headers();
-  const { base, timeoutMs, host } = settings(actor, requestHeaders.get('host'));
-  const cookie = requestHeaders.get('cookie');
+export async function nativeCrmReport(actor: WorkContext, filters: Filters, incoming: Pick<Headers, 'get'>) {
+  const { base, timeoutMs, host } = settings(actor, incoming.get('host'));
+  const cookie = incoming.get('cookie');
   if (cookie && Buffer.byteLength(cookie) > 8192) throw invalid();
   if (!actor.authority || !actor.iam || !/^[a-z0-9_-]{1,128}$/.test(actor.holdingSlug)) throw changed();
   const branchSlug = actor.scope.kind === 'holding' ? undefined : actor.scope.branchSlug;

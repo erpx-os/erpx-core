@@ -9,11 +9,14 @@
 //! lifecycle-writes slice. Guard failures roll the unit back and
 //! surface the mapped domain error (see lane report).
 
-use super::application::{RecognizePlan, RecoveryFuture, RecoveryReads, RecoveryUnit, RequestPlan};
+use super::application::{
+    ConsentCommit, RecognizeCommit, RecoveryFuture, RecoveryReads, RecoveryUnit, RequestPlan,
+    ReviewCommit,
+};
 use super::domain::{
-    Bind, ConsentInput, ConsentResult, EmployeeRow, MappingRow, OP_CONSENT, OP_RECOGNIZE,
-    OP_REQUEST, OP_REVIEW, OriginRow, POLICY_JSON, PaidRow, RecognizeInput, RecognizeResult,
-    RecoveryActor, RecoveryRow, RequestInput, RequestResult, ReviewInput, ReviewResult, SlipRow,
+    Bind, ConsentResult, EmployeeRow, MappingRow, OP_CONSENT, OP_RECOGNIZE, OP_REQUEST, OP_REVIEW,
+    OriginRow, POLICY_JSON, PaidRow, RecognizeResult, RecoveryActor, RecoveryRow, RequestInput,
+    RequestResult, ReviewResult, SlipRow,
     Stmt, consent_input_json, grant_revoked, invalid, period_offset, recognize_input_json,
     recovery_changed, request_event_json, request_hash, review_input_json, sha256_hex, unavailable,
     valid_commit_key, valid_id,
@@ -48,9 +51,8 @@ pub const SQL_CHART: &str =
 pub const SQL_GRANT_READ: &str = "SELECT 1 WHERE EXISTS(SELECT 1 FROM assignments a WHERE a.id=$1 AND a.company_id=$2 AND a.user_id=$3 AND a.role=$4 AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,$5))";
 /// IAM `pc_payroll_recovery_grant_guard` condition.
 pub const GUARD_GRANT: &str = "EXISTS(SELECT 1 FROM assignments a WHERE a.id=$1 AND a.company_id=$2 AND a.user_id=$3 AND a.role=$4 AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(a.user_id,a.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(a.role,a.company_id,$5))";
-/// Workflow replay read (binds `[key]`).
 pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+    "SELECT operation,actor_id,record_id,authority_json::text authority_json,request_hash,result_json FROM command_receipts WHERE command_id=$1";
 /// Guard `pp_guard_recovery_source_bound`.
 pub const GUARD_SOURCE_BOUND: &str = "$1+(SELECT COALESCE(SUM(amount_minor),0) FROM hr_payroll_recoveries WHERE original_item_id=$2 AND status NOT IN ('declined','rejected','cancelled'))<=(SELECT net_minor FROM hr_payroll_items WHERE id=$3 AND status='posted')";
 /// Guard `pp_guard_recovery_first_period`.
@@ -458,6 +460,19 @@ impl RecoveryReads for PgRecoveries {
     }
 }
 
+async fn pg_date(
+    connection: &mut sqlx::PgConnection,
+    text: &str,
+) -> Result<sqlx::types::time::Date, BusinessError> {
+    let row = sqlx::query("SELECT $1::date AS d")
+        .bind(text)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    row.try_get::<sqlx::types::time::Date, _>("d")
+        .map_err(|_| unavailable())
+}
+
 type TxError = PgTransactionError<BusinessError>;
 
 fn biz(error: BusinessError) -> TxError {
@@ -481,8 +496,73 @@ fn key_gate(key: &str) -> Result<(), BusinessError> {
     Ok(())
 }
 
+fn receipt_context_ok(
+    operation: Option<&str>,
+    actor_id: Option<&str>,
+    record_id: Option<&str>,
+    authority_json: Option<&str>,
+    expected_operation: &str,
+    actor: &RecoveryActor,
+    expected_record_id: &str,
+) -> bool {
+    if operation != Some(expected_operation)
+        || actor_id != Some(actor.user_id.as_str())
+        || record_id != Some(expected_record_id)
+    {
+        return false;
+    }
+    let Some(raw) = authority_json else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    value.get("companyId").and_then(serde_json::Value::as_str) == Some(actor.company_id.as_str())
+        && value.get("userId").and_then(serde_json::Value::as_str)
+            == Some(actor.user_id.as_str())
+        && value.get("assignmentId").and_then(serde_json::Value::as_str)
+            == Some(actor.assignment_id.as_str())
+}
+
+fn receipt_shape_ok(
+    operation: Option<&str>,
+    actor_id: Option<&str>,
+    record_id: Option<&str>,
+    authority_json: Option<&str>,
+    expected_operation: &str,
+    expected_record_id: Option<&str>,
+) -> bool {
+    let Some(actor) = actor_id.filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let Some(record) = record_id.filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    if operation != Some(expected_operation) {
+        return false;
+    }
+    if let Some(expected) = expected_record_id {
+        if record != expected {
+            return false;
+        }
+    }
+    let Some(raw) = authority_json else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false;
+    };
+    let field = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    field("companyId").is_some_and(|item| !item.is_empty())
+        && field("userId") == Some(actor)
+        && field("assignmentId").is_some_and(|item| !item.is_empty())
+}
+
 async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
+    actor: &RecoveryActor,
+    operation: &str,
+    record_id: &str,
     key: &str,
     hash: &str,
 ) -> Result<Option<T>, TxError> {
@@ -493,6 +573,25 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
         .map_err(|_| biz(unavailable()))?;
     match &prior {
         Some(row) => {
+            let stored_operation: Option<String> =
+                row.try_get("operation").map_err(|_| biz(unavailable()))?;
+            let stored_actor: Option<String> =
+                row.try_get("actor_id").map_err(|_| biz(unavailable()))?;
+            let stored_record: Option<String> =
+                row.try_get("record_id").map_err(|_| biz(unavailable()))?;
+            let stored_authority: Option<String> =
+                row.try_get("authority_json").map_err(|_| biz(unavailable()))?;
+            if !receipt_context_ok(
+                stored_operation.as_deref(),
+                stored_actor.as_deref(),
+                stored_record.as_deref(),
+                stored_authority.as_deref(),
+                operation,
+                actor,
+                record_id,
+            ) {
+                return Err(biz(conflict()));
+            }
             let stored: String = row
                 .try_get("request_hash")
                 .map_err(|_| biz(unavailable()))?;
@@ -506,6 +605,8 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
 async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
+    operation: &str,
+    expected_record_id: Option<&str>,
     hash: &str,
 ) -> Result<Option<T>, BusinessError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
@@ -515,6 +616,24 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
         .map_err(|_| unavailable())?;
     match &row {
         Some(row) => {
+            let stored_operation: Option<String> =
+                row.try_get("operation").map_err(|_| unavailable())?;
+            let stored_actor: Option<String> =
+                row.try_get("actor_id").map_err(|_| unavailable())?;
+            let stored_record: Option<String> =
+                row.try_get("record_id").map_err(|_| unavailable())?;
+            let stored_authority: Option<String> =
+                row.try_get("authority_json").map_err(|_| unavailable())?;
+            if !receipt_shape_ok(
+                stored_operation.as_deref(),
+                stored_actor.as_deref(),
+                stored_record.as_deref(),
+                stored_authority.as_deref(),
+                operation,
+                expected_record_id,
+            ) {
+                return Err(conflict());
+            }
             let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
             Ok(Some(prior_result(&stored, raw, hash)?))
@@ -571,16 +690,28 @@ async fn advisory_lock(connection: &mut sqlx::PgConnection, name: &str) -> Resul
     Ok(())
 }
 
+struct EventStmt<'a> {
+    key: &'a str,
+    recovery_id: &'a str,
+    version: i64,
+    action: &'a str,
+    evidence_json: &'a str,
+    now_ms: i64,
+}
+
 async fn event_stmt(
     connection: &mut sqlx::PgConnection,
     actor: &RecoveryActor,
-    key: &str,
-    recovery_id: &str,
-    version: i64,
-    action: &str,
-    evidence_json: &str,
-    now_ms: i64,
+    event: &EventStmt<'_>,
 ) -> Result<(), TxError> {
+    let &EventStmt {
+        key,
+        recovery_id,
+        version,
+        action,
+        evidence_json,
+        now_ms,
+    } = event;
     sqlx::query(sqlx::AssertSqlSafe(SQL_EVENT))
         .bind(format!("payroll-recovery-event-{key}"))
         .bind(recovery_id)
@@ -623,8 +754,11 @@ impl RecoveryUnit for PgRecoveries {
         hash: &str,
     ) -> RecoveryFuture<'a, Option<RequestResult>> {
         let key = key.to_owned();
+        let record_id = format!("payroll-recovery-{key}");
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, OP_REQUEST, Some(&record_id), &hash).await
+        })
     }
 
     fn replay_consent<'a>(
@@ -634,7 +768,7 @@ impl RecoveryUnit for PgRecoveries {
     ) -> RecoveryFuture<'a, Option<ConsentResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, OP_CONSENT, None, &hash).await })
     }
 
     fn replay_review<'a>(
@@ -644,7 +778,7 @@ impl RecoveryUnit for PgRecoveries {
     ) -> RecoveryFuture<'a, Option<ReviewResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, OP_REVIEW, None, &hash).await })
     }
 
     fn replay_recognize<'a>(
@@ -654,7 +788,7 @@ impl RecoveryUnit for PgRecoveries {
     ) -> RecoveryFuture<'a, Option<RecognizeResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move { replay_pool(&self.pool, &key, OP_RECOGNIZE, None, &hash).await })
     }
 
     fn commit_request<'a>(
@@ -698,7 +832,15 @@ impl RecoveryUnit for PgRecoveries {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<RequestResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<RequestResult>(
+                            &mut *connection,
+                            &actor,
+                            OP_REQUEST,
+                            &id,
+                            &key,
+                            &hash,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -782,16 +924,29 @@ impl RecoveryUnit for PgRecoveries {
                         .execute(&mut *connection)
                         .await
                         .map_err(|_| biz(unavailable()))?;
+                    let money_date = pg_date(connection, &super::domain::date_of_ms(now_ms))
+                        .await
+                        .map_err(biz)?;
+                    let amount_units: i64 = plan
+                        .money
+                        .amount_units
+                        .parse()
+                        .map_err(|_| biz(unavailable()))?;
+                    let usd_units: i64 = plan
+                        .money
+                        .usd_units
+                        .parse()
+                        .map_err(|_| biz(unavailable()))?;
                     sqlx::query(sqlx::AssertSqlSafe(SQL_MONEY_INSERT))
                         .bind(&actor.company_id)
                         .bind("payroll_recovery")
                         .bind(&id)
                         .bind("requested_net_recovery")
-                        .bind(super::domain::date_of_ms(now_ms))
+                        .bind(money_date)
                         .bind("THB")
                         .bind(plan.money.currency_scale)
-                        .bind(&plan.money.amount_units)
-                        .bind(&plan.money.usd_units)
+                        .bind(amount_units)
+                        .bind(usd_units)
                         .bind(&plan.money.rate_id)
                         .bind(plan.money.used_latest_fallback)
                         .bind(plan.money.captured_at)
@@ -801,27 +956,31 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        1,
-                        "requested",
-                        &request_event_json(&input),
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: 1,
+                            action: "requested",
+                            evidence_json: &request_event_json(&input),
+                            now_ms,
+                        },
                     )
                     .await?;
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_REQUEST,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "consent_pending",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_REQUEST,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "consent_pending",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -834,14 +993,17 @@ impl RecoveryUnit for PgRecoveries {
 
     fn commit_consent<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a ConsentInput,
-        html: Option<&'a str>,
-        checksum: Option<&'a str>,
-        key: &'a str,
-        now_ms: i64,
+        commit: &ConsentCommit<'a>,
     ) -> RecoveryFuture<'a, ConsentResult> {
+        let &ConsentCommit {
+            actor,
+            id,
+            input,
+            html,
+            checksum,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let id = id.to_owned();
         let input = input.clone();
@@ -874,7 +1036,15 @@ impl RecoveryUnit for PgRecoveries {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<ConsentResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<ConsentResult>(
+                            &mut *connection,
+                            &actor,
+                            OP_CONSENT,
+                            &id,
+                            &key,
+                            &hash,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -920,27 +1090,31 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        result.version,
-                        &input.action.clone(),
-                        &evidence,
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: result.version,
+                            action: &input.action.clone(),
+                            evidence_json: &evidence,
+                            now_ms,
+                        },
                     )
                     .await?;
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_CONSENT,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        status,
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_CONSENT,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: status,
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -953,15 +1127,18 @@ impl RecoveryUnit for PgRecoveries {
 
     fn commit_review<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a ReviewInput,
-        permission: &'a str,
-        row_status: &'a str,
-        policy_digest: &'a str,
-        key: &'a str,
-        now_ms: i64,
+        commit: &ReviewCommit<'a>,
     ) -> RecoveryFuture<'a, ReviewResult> {
+        let &ReviewCommit {
+            actor,
+            id,
+            input,
+            permission,
+            row_status,
+            policy_digest,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let id = id.to_owned();
         let input = input.clone();
@@ -995,7 +1172,15 @@ impl RecoveryUnit for PgRecoveries {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<ReviewResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<ReviewResult>(
+                            &mut *connection,
+                            &actor,
+                            OP_REVIEW,
+                            &id,
+                            &key,
+                            &hash,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -1038,27 +1223,31 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        result.version,
-                        &input.action.clone(),
-                        &evidence,
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: result.version,
+                            action: &input.action.clone(),
+                            evidence_json: &evidence,
+                            now_ms,
+                        },
                     )
                     .await?;
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_REVIEW,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        status,
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_REVIEW,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: status,
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1071,14 +1260,17 @@ impl RecoveryUnit for PgRecoveries {
 
     fn commit_recognize<'a>(
         &'a self,
-        actor: &'a RecoveryActor,
-        id: &'a str,
-        input: &'a RecognizeInput,
-        row: &'a RecoveryRow,
-        plan: &'a RecognizePlan,
-        key: &'a str,
-        now_ms: i64,
+        commit: &RecognizeCommit<'a>,
     ) -> RecoveryFuture<'a, RecognizeResult> {
+        let &RecognizeCommit {
+            actor,
+            id,
+            input,
+            row,
+            plan,
+            key,
+            now_ms,
+        } = commit;
         let actor = actor.clone();
         let id = id.to_owned();
         let input = input.clone();
@@ -1107,7 +1299,15 @@ impl RecoveryUnit for PgRecoveries {
                 let result = result.clone();
                 Box::pin(async move {
                     if let Some(prior) =
-                        replay_in_tx::<RecognizeResult>(&mut *connection, &key, &hash).await?
+                        replay_in_tx::<RecognizeResult>(
+                            &mut *connection,
+                            &actor,
+                            OP_RECOGNIZE,
+                            &id,
+                            &key,
+                            &hash,
+                        )
+                        .await?
                     {
                         return Ok(prior);
                     }
@@ -1219,12 +1419,14 @@ impl RecoveryUnit for PgRecoveries {
                     event_stmt(
                         &mut *connection,
                         &actor,
-                        &key,
-                        &id,
-                        result.version,
-                        "recognized",
-                        &evidence,
-                        now_ms,
+                        &EventStmt {
+                            key: &key,
+                            recovery_id: &id,
+                            version: result.version,
+                            action: "recognized",
+                            evidence_json: &evidence,
+                            now_ms,
+                        },
                     )
                     .await?;
                     let count = row.installment_count;
@@ -1248,16 +1450,18 @@ impl RecoveryUnit for PgRecoveries {
                     insert_ledger(
                         &mut *connection,
                         &actor,
-                        &key,
-                        OP_RECOGNIZE,
-                        "hr_payroll_recoveries",
-                        "people-payroll-recovery",
-                        &result.id,
-                        result.version,
-                        &result,
-                        "recognized",
-                        &hash,
-                        now_ms,
+                        &LedgerInsert {
+                            key: &key,
+                            operation: OP_RECOGNIZE,
+                            record_type: "hr_payroll_recoveries",
+                            audit_stem: "people-payroll-recovery",
+                            record_id: &result.id,
+                            version: result.version,
+                            result: &result,
+                            state: "recognized",
+                            hash: &hash,
+                            now_ms,
+                        },
                     )
                     .await?;
                     Ok(result)
@@ -1269,20 +1473,36 @@ impl RecoveryUnit for PgRecoveries {
     }
 }
 
+struct LedgerInsert<'a, T: serde::Serialize> {
+    key: &'a str,
+    operation: &'a str,
+    record_type: &'a str,
+    audit_stem: &'a str,
+    record_id: &'a str,
+    version: i64,
+    result: &'a T,
+    state: &'a str,
+    hash: &'a str,
+    now_ms: i64,
+}
+
 async fn insert_ledger<T: serde::Serialize>(
     connection: &mut sqlx::PgConnection,
     actor: &RecoveryActor,
-    key: &str,
-    operation: &str,
-    record_type: &str,
-    audit_stem: &str,
-    record_id: &str,
-    version: i64,
-    result: &T,
-    state: &str,
-    hash: &str,
-    now_ms: i64,
+    insert: &LedgerInsert<'_, T>,
 ) -> Result<(), TxError> {
+    let &LedgerInsert {
+        key,
+        operation,
+        record_type,
+        audit_stem,
+        record_id,
+        version,
+        result,
+        state,
+        hash,
+        now_ms,
+    } = insert;
     let authority = serde_json::json!({
         "role": actor.role,
         "assignmentId": actor.assignment_id,
@@ -1363,5 +1583,216 @@ mod tests {
         assert!(SQL_REQUEST_PAID.contains("s.batch_item_id=i.id"));
         assert_eq!(ALL_STATEMENTS.len(), 24);
         let _ = request_event_json;
+    }
+
+    fn actor(user_id: &str, company_id: &str) -> RecoveryActor {
+        RecoveryActor {
+            company_id: company_id.to_owned(),
+            user_id: user_id.to_owned(),
+            assignment_id: "asg-1".to_owned(),
+            role: "payroll".to_owned(),
+            permissions: Vec::new(),
+            branch_id: None,
+            department_id: None,
+        }
+    }
+
+    #[test]
+    fn replay_binds_persisted_context_before_decode() {
+        let me = actor("user-1", "company-1");
+        let authority = serde_json::json!({"companyId": "company-1", "userId": "user-1", "assignmentId": "asg-1"})
+            .to_string();
+        let foreign = serde_json::json!({"companyId": "company-2", "userId": "user-1", "assignmentId": "asg-1"})
+            .to_string();
+        let wrong_user = serde_json::json!({"companyId": "company-1", "userId": "user-2", "assignmentId": "asg-1"})
+            .to_string();
+        let wrong_assignment = serde_json::json!({"companyId": "company-1", "userId": "user-1", "assignmentId": "asg-2"})
+            .to_string();
+        assert!(receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some(&authority),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_CONSENT),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some(&authority),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-2"),
+            Some("payroll-recovery-key-1"),
+            Some(&authority),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some(&foreign),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some(&wrong_user),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some(&wrong_assignment),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-other"),
+            Some(&authority),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            None,
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(!receipt_context_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some("not-json"),
+            OP_REQUEST,
+            &me,
+            "payroll-recovery-key-1"
+        ));
+        assert!(SQL_REPLAY.contains("operation,actor_id,record_id"));
+        assert!(SQL_REPLAY.contains("authority_json::text"));
+        assert!(SQL_REPLAY.contains("WHERE command_id=$1"));
+    }
+
+    #[test]
+    fn replay_digest_binds_actor_company_and_operation() {
+        let me = actor("user-1", "company-1");
+        let stored = request_hash(&me, OP_REQUEST, "rec-1", "{}");
+        let raw = "{\"id\":\"rec-1\",\"status\":\"consent_pending\",\"version\":1,\"runId\":\"run-1\"}";
+        let ok: RequestResult = prior_result(&stored, Some(raw.to_owned()), &stored).unwrap();
+        assert_eq!(ok.id, "rec-1");
+        for other in [
+            request_hash(&actor("user-2", "company-1"), OP_REQUEST, "rec-1", "{}"),
+            request_hash(&actor("user-1", "company-2"), OP_REQUEST, "rec-1", "{}"),
+            request_hash(&me, OP_CONSENT, "rec-1", "{}"),
+            request_hash(&me, OP_REQUEST, "rec-2", "{}"),
+        ] {
+            let err = prior_result::<RequestResult>(&stored, Some(raw.to_owned()), &other)
+                .unwrap_err();
+            assert_eq!(err.kind, FailureKind::Conflict);
+            assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        }
+    }
+
+    #[test]
+    fn pool_receipt_shape_binds_operation_and_authority() {
+        let authority = serde_json::json!({"companyId": "company-1", "userId": "user-1", "assignmentId": "asg-1"})
+            .to_string();
+        assert!(receipt_shape_ok(
+            Some(OP_CONSENT),
+            Some("user-1"),
+            Some("rec-1"),
+            Some(&authority),
+            OP_CONSENT,
+            None
+        ));
+        assert!(receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-key-1"),
+            Some(&authority),
+            OP_REQUEST,
+            Some("payroll-recovery-key-1")
+        ));
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("rec-1"),
+            Some(&authority),
+            OP_CONSENT,
+            None
+        ));
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("payroll-recovery-other"),
+            Some(&authority),
+            OP_REQUEST,
+            Some("payroll-recovery-key-1")
+        ));
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some(""),
+            Some("rec-1"),
+            Some(&authority),
+            OP_REQUEST,
+            None
+        ));
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some(""),
+            Some(&authority),
+            OP_REQUEST,
+            None
+        ));
+        let mismatched = serde_json::json!({"companyId": "company-1", "userId": "user-2", "assignmentId": "asg-1"})
+            .to_string();
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("rec-1"),
+            Some(&mismatched),
+            OP_REQUEST,
+            None
+        ));
+        let no_company =
+            serde_json::json!({"userId": "user-1", "assignmentId": "asg-1"}).to_string();
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("rec-1"),
+            Some(&no_company),
+            OP_REQUEST,
+            None
+        ));
+        assert!(!receipt_shape_ok(
+            Some(OP_REQUEST),
+            Some("user-1"),
+            Some("rec-1"),
+            None,
+            OP_REQUEST,
+            None
+        ));
     }
 }

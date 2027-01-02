@@ -3,10 +3,8 @@ import { hasModuleAccess } from "@erpx/platform-catalogue/module-access";
 import { filtersSchema } from "@erpx/platform-runtime-server/public/rules/canvas-domain";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import type { PlanningExecutiveEvidenceMetric } from "@erpx/planning-server/public/scenarios";
 import { planningEvidenceMetrics, type PlanningEvidenceMetric, providerId, inputSchema, type EvidenceRow, fieldsFor, scopeKey, parseCursor, safeRevision, safeWholeText, safeTimestamp, safeDate, shortages, notFound } from '@erpx/platform-runtime-server/domain/executive/planning-evidence';
 import { BusinessRuleError, type Clock } from '@erpx/platform-shared-server/index';
-import type { planningExecutiveEvidenceRow } from "@erpx/planning-server/public/scenarios";
 import type { assertProductionModuleEnabled } from "@erpx/pms-server/public/feature-availability";
 import type { currentAuthority } from "@erpx/platform-runtime-server/public/executive/access";
 import type { metricCatalogFor } from "@erpx/platform-runtime-server/public/executive/metrics";
@@ -29,7 +27,7 @@ export interface PlanningEvidencePorts {
     repository: PlanningEvidenceRepository;
     clock: Clock;
     digest(value: string): Promise<string>;
-    planningExecutiveEvidenceRow(...args: Tail<Parameters<typeof planningExecutiveEvidenceRow>>): ReturnType<typeof planningExecutiveEvidenceRow>;
+    planningExecutiveEvidenceRow(actor: WorkContext, metric: PlanningEvidenceMetric, recordId: string, from: string, to: string): Promise<EvidenceRow | null>;
     assertProductionModuleEnabled(...args: Tail<Parameters<typeof assertProductionModuleEnabled>>): ReturnType<typeof assertProductionModuleEnabled>;
     currentAuthority(...args: Tail<Parameters<typeof currentAuthority>>): ReturnType<typeof currentAuthority>;
     metricCatalogFor(...args: Tail<Parameters<typeof metricCatalogFor>>): ReturnType<typeof metricCatalogFor>;
@@ -96,7 +94,7 @@ export function createPlanningEvidenceApplication(ports: PlanningEvidencePorts) 
     async function readPlanningEvidence(actor: WorkContext, rawMetric: string, recordId: string, rawFilters: unknown) {
         const metric = z.enum(planningEvidenceMetrics).parse(rawMetric), filters = filtersSchema.parse(rawFilters);
         await requirePlanningEvidence(actor, metric);
-        const row = await ports.planningExecutiveEvidenceRow(actor, metric as PlanningExecutiveEvidenceMetric, recordId, filters.from, filters.to) as EvidenceRow | null;
+        const row = await ports.planningExecutiveEvidenceRow(actor, metric, recordId, filters.from, filters.to) as EvidenceRow | null;
         if (!row)
             throw notFound();
         const scenario = metric === "planning-shortage-scenarios";

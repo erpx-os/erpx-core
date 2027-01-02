@@ -32,6 +32,22 @@ pub struct PgCheckoutDetailRead {
 }
 
 impl PgCheckoutDetailRead {
+    pub async fn read_authorized(
+        connection: &mut sqlx::PgConnection,
+        scope: &CheckoutDetailScope,
+    ) -> Result<Value, BusinessError> {
+        validate_scope(scope)?;
+        let mut query = detail_query(checkout_detail_sql(), scope);
+        query.push(" WHERE EXISTS (SELECT 1 FROM commerce_orders o WHERE o.id=source.sales_order_id AND o.company_id=")
+            .push_bind(scope.company_id.as_str())
+            .push(" AND o.kind='sales' AND o.branch_id=source.branch_id AND o.department_id IS NOT DISTINCT FROM source.department_id)");
+        let row = query.build().fetch_optional(&mut *connection).await
+            .map_err(|_| unavailable())?
+            .ok_or_else(super::domain::not_found)?;
+        let value: Value = row.try_get(0).map_err(|_| unavailable())?;
+        Ok(super::domain::project(&value, &scope.checkout_id)?.0)
+    }
+
     pub fn new(pool: DatabasePool) -> Self {
         Self { pool }
     }

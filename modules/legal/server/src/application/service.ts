@@ -238,7 +238,7 @@ async function legalCommand(
       409,
     );
   const steps: LegalWrite[] = ports.repository.guardChanges(id,version,key,permission === "legal.edit",false,["rule","template"].includes(r.kind));
-  let state = r.state,
+  const state = r.state,
     note = "";
   if (b.action === "update") {
     if (

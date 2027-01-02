@@ -102,8 +102,8 @@ pub async fn record_portal_evidence_change(
     let expected_version = witness.version;
     if expected_version < 1
         || now < 0
-        || key.len() < 8
-        || key.len() > 180
+        || key.chars().count() < 8
+        || key.chars().count() > 180
         || !key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b":_.-".contains(&b))

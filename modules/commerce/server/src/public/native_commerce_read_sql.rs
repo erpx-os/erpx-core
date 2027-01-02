@@ -12,7 +12,7 @@ pub use crate::adapters::native_commerce_read_sql::{
     RD_WAREHOUSE_ACTIVE, RD_WORKSPACE_ORDER_EXISTS,
     RD_WAREHOUSE_BRANCH_ACTIVE, RD_WAREHOUSE_MASTER_ROWS, RD_WAREHOUSE_PAGE_ROWS,
     RD_WAREHOUSES_ACTIVE, lock_support_order_attachment_sources,
-    plan_commerce_dynamic, read_statement, supplier_bill_receipt_ids,
+    is_guard_kind, plan_commerce_dynamic, read_statement, supplier_bill_receipt_ids,
     support_order_attachment_source_image,
 };
 

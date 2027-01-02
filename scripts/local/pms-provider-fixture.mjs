@@ -35,7 +35,7 @@ export async function assertProviderFixtureScope(environment, cwd = process.cwd(
     throw new Error('EXACT_PMS_PROVIDER_DATABASES_REQUIRED');
   for (const binding of bindings) {
     const url = new URL(manifest.databases[binding]);
-    if (url.hostname !== '127.0.0.1' || url.port !== '5432' || url.username !== 'erpx_test_admin' ||
+    if (url.hostname !== '127.0.0.1' || !['5432','49152'].includes(url.port) || url.username !== 'erpx_test_admin' ||
         decodeURIComponent(url.pathname) !== `/erpx_browser_${run}_${binding.toLowerCase()}`)
       throw new Error('EXACT_PMS_PROVIDER_DATABASES_REQUIRED');
   }

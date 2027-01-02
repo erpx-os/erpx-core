@@ -11,8 +11,9 @@ use crate::adapters::room_board::record_row;
 use crate::application::records::PmsRecordsRepository;
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::records::{
-    MAX_REFUNDS, PmsRecordsActor, PmsRecordsCommand, PmsRecordsFacts, PmsRecordsInput,
-    PmsRecordsOperation, PmsRecordsPlan, PmsRecordsResult, movement_id, read_limit, record_invalid,
+    MAX_REFUNDS, PmsLinenPool, PmsRecordsActor, PmsRecordsCommand, PmsRecordsFacts,
+    PmsRecordsInput, PmsRecordsOperation, PmsRecordsPlan, PmsRecordsResult, PmsStockEffect,
+    movement_id, read_limit, record_invalid,
 };
 use crate::domain::room_board::{PmsPropertyRow, PmsRecord, not_found, record_not_found};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -26,10 +27,13 @@ type Error = PgTransactionError<BusinessError>;
 struct LoadedCommand {
     operation: PmsRecordsOperation,
     property_id: String,
+    company_id: String,
+    branch_id: String,
     expected_version: i64,
     item_id: Option<String>,
     lost_id: Option<String>,
     account_id: Option<String>,
+    linen_pool: Option<PmsLinenPool>,
 }
 
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
@@ -219,6 +223,320 @@ async fn update_record(
     .rows_affected();
     if changed != 1 {
         return Err(Error::from(version_conflict()));
+    }
+    Ok(())
+}
+
+fn linen_invalid() -> Error {
+    Error::from(conflict(
+        "PMS_RECORDS_RESULT_INVALID",
+        "The stock or lost-property command result is unavailable.",
+    ))
+}
+
+fn linen_stock_guard(
+    operation: PmsRecordsOperation,
+    effect: Option<&PmsStockEffect>,
+    item_id: Option<&str>,
+    result_id: &str,
+    loaded_pool: Option<&PmsLinenPool>,
+    plan_pool: Option<&PmsLinenPool>,
+) -> Result<Option<PmsStockEffect>, Error> {
+    let is_linen = matches!(
+        operation,
+        PmsRecordsOperation::LinenReceive
+            | PmsRecordsOperation::LinenIssue
+            | PmsRecordsOperation::LinenReturn
+            | PmsRecordsOperation::LinenWash
+            | PmsRecordsOperation::LinenClean
+            | PmsRecordsOperation::LinenLoss
+    );
+    if !is_linen {
+        return Ok(None);
+    }
+    let loaded_pool = loaded_pool.ok_or_else(linen_invalid)?;
+    let plan_pool = plan_pool.ok_or_else(linen_invalid)?;
+    if plan_pool.item_id != loaded_pool.item_id
+        || plan_pool.property_id != loaded_pool.property_id
+        || plan_pool.legacy_deducted_units != loaded_pool.legacy_deducted_units
+        || Some(plan_pool.item_id.as_str()) != item_id
+    {
+        return Err(linen_invalid());
+    }
+    match operation {
+        PmsRecordsOperation::LinenReceive => {
+            if effect.is_some()
+                || plan_pool.deducted_units != loaded_pool.deducted_units
+                || plan_pool.fresh_units <= loaded_pool.fresh_units
+                || plan_pool.version != loaded_pool.version + 1
+            {
+                return Err(linen_invalid());
+            }
+            Ok(None)
+        }
+        PmsRecordsOperation::LinenIssue => {
+            let deducted = plan_pool
+                .deducted_units
+                .checked_sub(loaded_pool.deducted_units)
+                .ok_or_else(linen_invalid)?;
+            let released = loaded_pool
+                .fresh_units
+                .checked_sub(plan_pool.fresh_units)
+                .ok_or_else(linen_invalid)?;
+            if deducted != released {
+                return Err(linen_invalid());
+            }
+            if deducted == 0 {
+                if effect.is_some() || plan_pool.version != loaded_pool.version {
+                    return Err(linen_invalid());
+                }
+                return Ok(None);
+            }
+            let effect = effect.ok_or_else(linen_invalid)?;
+            let expected = deducted.checked_mul(1000).ok_or_else(linen_invalid)?;
+            if effect.id != result_id
+                || effect.description != "linen.issue"
+                || effect.quantity_milli != -expected
+                || Some(effect.item_id.as_str()) != item_id
+                || effect.product_id.is_empty()
+                || effect.warehouse_id.is_empty()
+                || effect.date.is_empty()
+                || plan_pool.version != loaded_pool.version + 1
+            {
+                return Err(linen_invalid());
+            }
+            Ok(Some(effect.clone()))
+        }
+        _ => {
+            if effect.is_some() || plan_pool != loaded_pool {
+                return Err(linen_invalid());
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn stock_cost(onhand_quantity: i64, onhand_value: i64, quantity: i64) -> i128 {
+    let onhand_quantity = onhand_quantity as i128;
+    if quantity as i128 == onhand_quantity {
+        onhand_value as i128
+    } else {
+        (onhand_value as i128 * quantity as i128 + onhand_quantity / 2) / onhand_quantity
+    }
+}
+
+async fn linen_pool_load(
+    c: &mut PgConnection,
+    property_id: &str,
+    item: &PmsRecord,
+) -> Result<Option<PmsLinenPool>, Error> {
+    if item.data.get("kind").and_then(Value::as_str) != Some("linen") {
+        return Ok(None);
+    }
+    let counter = |key: &str| {
+        item.data
+            .get(key)
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| Error::from(record_invalid()))
+    };
+    let laundry = counter("laundry")?;
+    let legacy = counter("clean")?
+        .checked_add(counter("issued")?)
+        .and_then(|value| value.checked_add(laundry))
+        .ok_or_else(|| Error::from(record_invalid()))?;
+    sqlx::query(
+        "INSERT INTO pms_linen_pools(item_id,property_id,fresh_units,deducted_units,legacy_deducted_units,version,updated_at) VALUES($1,$2,0,$3,$3,1,0) ON CONFLICT(item_id) DO NOTHING",
+    )
+    .bind(&item.id)
+    .bind(property_id)
+    .bind(legacy)
+    .execute(&mut *c)
+    .await?;
+    let row = sqlx::query(
+        "SELECT item_id,property_id,fresh_units,deducted_units,legacy_deducted_units,version FROM pms_linen_pools WHERE item_id=$1 AND property_id=$2 FOR UPDATE",
+    )
+    .bind(&item.id)
+    .bind(property_id)
+    .fetch_optional(&mut *c)
+    .await?
+    .ok_or_else(linen_invalid)?;
+    Ok(Some(PmsLinenPool {
+        item_id: row.try_get("item_id")?,
+        property_id: row.try_get("property_id")?,
+        fresh_units: row.try_get("fresh_units")?,
+        deducted_units: row.try_get("deducted_units")?,
+        legacy_deducted_units: row.try_get("legacy_deducted_units")?,
+        version: row.try_get("version")?,
+    }))
+}
+
+async fn apply_linen_pool_and_stock(
+    c: &mut PgConnection,
+    loaded: &LoadedCommand,
+    plan: &PmsRecordsPlan,
+    now: i64,
+) -> Result<(), Error> {
+    let stock = linen_stock_guard(
+        loaded.operation,
+        plan.stock_effect.as_ref(),
+        loaded.item_id.as_deref(),
+        &plan.result.id,
+        loaded.linen_pool.as_ref(),
+        plan.linen_pool.as_ref(),
+    )?;
+    let is_linen = matches!(
+        loaded.operation,
+        PmsRecordsOperation::LinenReceive
+            | PmsRecordsOperation::LinenIssue
+            | PmsRecordsOperation::LinenReturn
+            | PmsRecordsOperation::LinenWash
+            | PmsRecordsOperation::LinenClean
+            | PmsRecordsOperation::LinenLoss
+    );
+    if !is_linen {
+        return Ok(());
+    }
+    let loaded_pool = loaded.linen_pool.as_ref().ok_or_else(linen_invalid)?;
+    let plan_pool = plan.linen_pool.as_ref().ok_or_else(linen_invalid)?;
+    if let Some(stock) = &stock {
+        if sqlx::query("SELECT id FROM pms_stock_moves WHERE id=$1")
+            .bind(&stock.id)
+            .fetch_optional(&mut *c)
+            .await?
+            .is_some()
+        {
+            return Err(Error::from(conflict(
+                "PMS_STOCK_CONFLICT",
+                "This stock movement belongs to a different request.",
+            )));
+        }
+    }
+    let mut cost = None;
+    if let Some(stock) = &stock {
+        let quantity = stock
+            .quantity_milli
+            .checked_neg()
+            .ok_or_else(|| Error::from(record_invalid()))?;
+        let warehouses = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM commerce_warehouses WHERE id=$1 AND company_id=$2 AND branch_id=$3",
+        )
+        .bind(&stock.warehouse_id)
+        .bind(&loaded.company_id)
+        .bind(&loaded.branch_id)
+        .fetch_one(&mut *c)
+        .await?;
+        if warehouses == 0 {
+            return Err(Error::from(conflict(
+                "PMS_WAREHOUSE_SCOPE",
+                "Warehouse is not in this hotel",
+            )));
+        }
+        let row = sqlx::query(
+            "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE",
+        )
+        .bind(&stock.warehouse_id)
+        .bind(&stock.product_id)
+        .fetch_optional(&mut *c)
+        .await?;
+        let Some(row) = row else {
+            return Err(Error::from(conflict(
+                "PMS_STOCK_SHORT",
+                "Insufficient inventory",
+            )));
+        };
+        let onhand_quantity: i64 = row.try_get("quantity_milli")?;
+        let onhand_value: i64 = row.try_get("value_minor")?;
+        if onhand_quantity < quantity {
+            return Err(Error::from(conflict(
+                "PMS_STOCK_SHORT",
+                "Insufficient inventory",
+            )));
+        }
+        let backdated = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM inventory_ledger WHERE warehouse_id=$1 AND product_id=$2 AND movement_date>$3",
+        )
+        .bind(&stock.warehouse_id)
+        .bind(&stock.product_id)
+        .bind(&stock.date)
+        .fetch_one(&mut *c)
+        .await?;
+        if backdated > 0 {
+            return Err(Error::from(conflict(
+                "PMS_STOCK_BACKDATED",
+                "Movement already exists after this business date",
+            )));
+        }
+        cost = Some(
+            i64::try_from(stock_cost(onhand_quantity, onhand_value, quantity))
+                .map_err(|_| Error::from(record_invalid()))?,
+        );
+    }
+    if plan_pool != loaded_pool {
+        let changed = sqlx::query(
+            "UPDATE pms_linen_pools SET fresh_units=$1,deducted_units=$2,version=$3,updated_at=$4 WHERE item_id=$5 AND property_id=$6 AND version=$7 AND fresh_units=$8 AND deducted_units=$9 AND legacy_deducted_units=$10",
+        )
+        .bind(plan_pool.fresh_units)
+        .bind(plan_pool.deducted_units)
+        .bind(plan_pool.version)
+        .bind(now)
+        .bind(&plan_pool.item_id)
+        .bind(&plan_pool.property_id)
+        .bind(loaded_pool.version)
+        .bind(loaded_pool.fresh_units)
+        .bind(loaded_pool.deducted_units)
+        .bind(loaded_pool.legacy_deducted_units)
+        .execute(&mut *c)
+        .await?
+        .rows_affected();
+        if changed != 1 {
+            return Err(Error::from(version_conflict()));
+        }
+    }
+    let Some(stock) = stock else {
+        return Ok(());
+    };
+    let cost = cost.ok_or_else(|| Error::from(record_invalid()))?;
+    let quantity = stock
+        .quantity_milli
+        .checked_neg()
+        .ok_or_else(|| Error::from(record_invalid()))?;
+    let inserted = sqlx::query(
+        "INSERT INTO pms_stock_moves(id,property_id,warehouse_id,product_id,quantity_milli,value_minor,movement_date,created_at,source_number) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(&stock.id)
+    .bind(&loaded.property_id)
+    .bind(&stock.warehouse_id)
+    .bind(&stock.product_id)
+    .bind(stock.quantity_milli)
+    .bind(-cost)
+    .bind(&stock.date)
+    .bind(now)
+    .bind(&stock.description)
+    .execute(&mut *c)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        return Err(Error::from(conflict(
+            "PMS_STOCK_CONFLICT",
+            "This stock movement belongs to a different request.",
+        )));
+    }
+    let changed = sqlx::query(
+        "UPDATE commerce_stock SET quantity_milli=quantity_milli-$1,value_minor=value_minor-$2,version=version+1 WHERE warehouse_id=$3 AND product_id=$4 AND quantity_milli>=$1",
+    )
+    .bind(quantity)
+    .bind(cost)
+    .bind(&stock.warehouse_id)
+    .bind(&stock.product_id)
+    .execute(&mut *c)
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(Error::from(conflict(
+            "PMS_STOCK_SHORT",
+            "Insufficient inventory",
+        )));
     }
     Ok(())
 }
@@ -548,10 +866,12 @@ impl PmsRecordsRepository for PgPmsRecordsRepository<'_> {
             match &command.input {
                 PmsRecordsInput::Movement(input) => {
                     item_id = Some(input.item_id.clone());
-                    facts.item = Some(
+                    let item_record =
                         required_record(self.connection, &property.id, &input.item_id, "item")
-                            .await?,
-                    );
+                            .await?;
+                    facts.linen_pool =
+                        linen_pool_load(self.connection, &property.id, &item_record).await?;
+                    facts.item = Some(item_record);
                     if !input.room_id.is_empty() {
                         facts.room = Some(
                             required_record(self.connection, &property.id, &input.room_id, "room")
@@ -615,10 +935,13 @@ impl PmsRecordsRepository for PgPmsRecordsRepository<'_> {
             self.loaded = Some(LoadedCommand {
                 operation: command.operation(),
                 property_id: property.id.clone(),
+                company_id: property.company_id.clone(),
+                branch_id: property.branch_id.clone(),
                 expected_version: property.version,
                 item_id,
                 lost_id,
                 account_id,
+                linen_pool: facts.linen_pool.clone(),
             });
             Ok(facts)
         })
@@ -653,6 +976,7 @@ impl PmsRecordsRepository for PgPmsRecordsRepository<'_> {
                     "The stock or lost-property command result is unavailable.",
                 )));
             }
+            apply_linen_pool_and_stock(self.connection, &loaded, &plan, now).await?;
             insert_receipt(
                 self.connection,
                 actor,
@@ -693,5 +1017,166 @@ impl PmsRecordsRepository for PgPmsRecordsRepository<'_> {
             insert_outbox(self.connection, actor, key, loaded.operation, &plan, now).await?;
             Ok(plan.result)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pool(fresh: i64, deducted: i64, legacy: i64, version: i64) -> PmsLinenPool {
+        PmsLinenPool {
+            item_id: "item-1".to_owned(),
+            property_id: "property".to_owned(),
+            fresh_units: fresh,
+            deducted_units: deducted,
+            legacy_deducted_units: legacy,
+            version,
+        }
+    }
+
+    fn effect(quantity_milli: i64) -> PmsStockEffect {
+        PmsStockEffect {
+            id: "movement-1".to_owned(),
+            item_id: "item-1".to_owned(),
+            product_id: "prod-1".to_owned(),
+            warehouse_id: "wh-1".to_owned(),
+            quantity_milli,
+            date: "2026-12-24".to_owned(),
+            description: "linen.issue".to_owned(),
+        }
+    }
+
+    #[test]
+    fn receive_adds_fresh_and_rejects_any_stock_effect() {
+        let loaded = pool(5, 5, 5, 1);
+        let planned = pool(8, 5, 5, 2);
+        let stock = effect(-3000);
+        assert!(
+            linen_stock_guard(
+                PmsRecordsOperation::LinenReceive,
+                Some(&stock),
+                Some("item-1"),
+                "movement-1",
+                Some(&loaded),
+                Some(&planned),
+            )
+            .is_err()
+        );
+        assert!(
+            linen_stock_guard(
+                PmsRecordsOperation::LinenReceive,
+                None,
+                Some("item-1"),
+                "movement-1",
+                Some(&loaded),
+                Some(&planned),
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn issue_within_charged_clean_needs_no_stock_effect() {
+        let loaded = pool(5, 5, 5, 1);
+        assert!(
+            linen_stock_guard(
+                PmsRecordsOperation::LinenIssue,
+                None,
+                Some("item-1"),
+                "movement-1",
+                Some(&loaded),
+                Some(&loaded),
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn issue_excess_over_charged_clean_requires_matching_effect() {
+        let loaded = pool(5, 5, 5, 1);
+        let planned = pool(3, 7, 5, 2);
+        for quantity_milli in [None, Some(-1000), Some(-3000)] {
+            let stock = quantity_milli.map(effect);
+            assert!(
+                linen_stock_guard(
+                    PmsRecordsOperation::LinenIssue,
+                    stock.as_ref(),
+                    Some("item-1"),
+                    "movement-1",
+                    Some(&loaded),
+                    Some(&planned),
+                )
+                .is_err()
+            );
+        }
+        let stock = effect(-2000);
+        let accepted = linen_stock_guard(
+            PmsRecordsOperation::LinenIssue,
+            Some(&stock),
+            Some("item-1"),
+            "movement-1",
+            Some(&loaded),
+            Some(&planned),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(accepted.quantity_milli, -2000);
+    }
+
+    #[test]
+    fn custody_with_stock_effect_or_pool_change_is_rejected() {
+        let loaded = pool(5, 5, 5, 1);
+        let stock = effect(-1000);
+        assert!(
+            linen_stock_guard(
+                PmsRecordsOperation::LinenReturn,
+                Some(&stock),
+                Some("item-1"),
+                "movement-1",
+                Some(&loaded),
+                Some(&loaded),
+            )
+            .is_err()
+        );
+        let planned = pool(3, 7, 5, 2);
+        assert!(
+            linen_stock_guard(
+                PmsRecordsOperation::LinenWash,
+                None,
+                Some("item-1"),
+                "movement-1",
+                Some(&loaded),
+                Some(&planned),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn other_operations_do_not_post_linen_stock() {
+        let stock = effect(-2000);
+        assert!(
+            linen_stock_guard(
+                PmsRecordsOperation::MinibarCharge,
+                Some(&stock),
+                Some("item-1"),
+                "movement-1",
+                None,
+                None,
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn stock_cost_matches_legacy_weighted_average() {
+        assert_eq!(stock_cost(10, 100, 10), 100);
+        assert_eq!(stock_cost(3, 100, 1), 33);
+        assert_eq!(stock_cost(3, 100, 2), 67);
+        assert_eq!(stock_cost(3, 101, 2), 67);
     }
 }

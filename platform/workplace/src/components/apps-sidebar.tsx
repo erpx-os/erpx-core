@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { usePathname } from "next/navigation";
+import { useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
 import { Factory, GraduationCap, Grid2X2, Handshake, Hotel, Landmark, LifeBuoy, Menu, Network, Package, Route, Scale, Settings, ShoppingCart, UserPlus, UserRound, Users, Wrench, type LucideIcon } from "lucide-react";
 import { Button } from "@erpx/platform-ui/components/button";
 import { Dialog } from "@erpx/platform-ui/components/dialog";
@@ -21,7 +21,7 @@ export function AppsSidebar({ items, language, roleLabel, currentId }: {
   items: readonly AppsSidebarItem[]; language: "th" | "en"; roleLabel?: string; currentId?: string;
 }) {
   const [open, setOpen] = useState(false), th = language === "th";
-  const pathname = usePathname();
+  const pathname = useProductPathname();
   const { primary, groups, account } = groupAppsSidebar(items, language);
   const current = currentId ?? items.filter(item => item.href.startsWith("/") &&
     (item.href === pathname || item.href !== "/" && pathname.startsWith(item.href + "/")))

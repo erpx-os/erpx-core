@@ -26,7 +26,7 @@ pub const COMPONENT_KIND: &str = "action";
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 fn units(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 /// Strict retired create-set body. Unknown fields are rejected by serde
@@ -91,7 +91,7 @@ pub fn valid_withdraw_reason(reason: &str) -> Option<String> {
 
 /// The route's command-key pattern: `^[a-zA-Z0-9:_.-]{8,180}$`.
 pub fn valid_command_key(value: &str) -> bool {
-    (8..=180).contains(&value.len())
+    (8..=180).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-'))
@@ -191,6 +191,14 @@ mod tests {
         );
         assert_eq!(valid_withdraw_reason("  ab "), None);
         assert_eq!(valid_withdraw_reason("   "), None);
+    }
+
+    #[test]
+    fn withdraw_reason_bounds_count_unicode_scalars() {
+        assert!(valid_withdraw_reason(&"é".repeat(1000)).is_some());
+        assert_eq!(valid_withdraw_reason(&"é".repeat(1001)), None);
+        assert!(valid_withdraw_reason(&"😀".repeat(1000)).is_some());
+        assert_eq!(valid_withdraw_reason(&"😀".repeat(1001)), None);
     }
 
     #[test]

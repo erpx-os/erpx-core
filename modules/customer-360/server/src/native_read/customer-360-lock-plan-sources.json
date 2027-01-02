@@ -1,0 +1,3 @@
+{
+  "c360_lk_portal_actions_source": "LOCK TABLE customer_portal_actions IN SHARE ROW EXCLUSIVE MODE"
+}

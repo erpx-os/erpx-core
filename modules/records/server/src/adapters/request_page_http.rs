@@ -5,19 +5,57 @@
 //! resolution, intake capability admission and the organization/commerce
 //! node and currency reads remain composition responsibilities behind
 //! [`RequestPageHttpBackend`]; the router never mints an actor or scope.
+use crate::adapters::request_page::{PgRequestPageRepository, PgStaffScope};
 use crate::domain::record_search::valid_slug;
 use crate::domain::request_page::{
-    RequestPageFacts, configuration_invalid, intake_kind_invalid, options_wire, request_invalid,
-    validate_kind,
+    RequestPageActor, RequestPageFacts, configuration_invalid, intake_kind_invalid, options_wire,
+    request_invalid, validate_kind,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::get, serde_json,
 };
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
+
+pub type RequestPageApplication =
+    crate::application::request_page::RequestPageApplication<HeaderMap>;
+
+pub trait ActorPort: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> crate::application::request_page::RequestPageFuture<'a, RequestPageActor>;
+}
+
+struct ActorBridge(Arc<dyn ActorPort>);
+
+impl ActorPort for ActorBridge {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> crate::application::request_page::RequestPageFuture<'a, RequestPageActor> {
+        self.0.resolve(host, holding_slug, headers)
+    }
+}
+
+impl<T: ActorPort + ?Sized> crate::application::request_page::ActorPort<HeaderMap> for T {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> crate::application::request_page::RequestPageFuture<'a, RequestPageActor> {
+        <T as ActorPort>::resolve(self, host, holding_slug, headers)
+    }
+}
 
 pub type RequestPageHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -152,7 +190,7 @@ fn percent_decode(value: &str) -> Result<String, BusinessError> {
 /// Accept only `?kind=` with one value, and only kinds this slice serves.
 fn intake_kind(query: Option<&str>) -> Result<String, BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(intake_kind_invalid());
     }
     let mut kind = None;
@@ -196,6 +234,32 @@ pub fn validate_targets(targets: &[RequestPageHttpTarget]) -> Result<(), Busines
         return Err(configuration_invalid());
     }
     Ok(())
+}
+
+pub struct RequestPageHoldingTarget {
+    pub host: String,
+    pub holding_slug: String,
+    pub origin: String,
+}
+
+pub fn router_for_holdings(
+    targets: Vec<(RequestPageHoldingTarget, DatabasePool, Arc<dyn ActorPort>)>,
+) -> Result<Router, BusinessError> {
+    request_page_http_router(
+        targets
+            .into_iter()
+            .map(|(target, pool, actor)| RequestPageHttpTarget {
+                host: target.host,
+                holding_slug: target.holding_slug,
+                origin: target.origin,
+                backend: Arc::new(RequestPageApplication::new(
+                    Arc::new(ActorBridge(actor)),
+                    Arc::new(PgStaffScope::new(pool.clone())),
+                    Arc::new(PgRequestPageRepository::new(pool)),
+                )),
+            })
+            .collect(),
+    )
 }
 
 pub fn request_page_http_router(
@@ -611,5 +675,94 @@ mod tests {
             assert_eq!(body, expected_body, "{raw}");
         }
         assert!(seen.lock().unwrap().is_empty());
+    }
+    struct FailingActor;
+
+    impl ActorPort for FailingActor {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _holding_slug: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> crate::application::request_page::RequestPageFuture<'a, RequestPageActor> {
+            Box::pin(async {
+                Err(BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "RECORDS_REQUEST_PAGE_REQUEST_INVALID",
+                    "Choose a valid request scope.",
+                ))
+            })
+        }
+    }
+
+    struct NoopStaff;
+
+    impl crate::application::request_page::StaffScopePort for NoopStaff {
+        fn service_scope<'a>(
+            &'a self,
+            _actor: &'a RequestPageActor,
+        ) -> crate::application::request_page::RequestPageFuture<'a, Option<(Option<String>, Option<String>)>>
+        {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct NoopRepo(Arc<Mutex<Vec<String>>>);
+
+    impl crate::application::request_page::RequestPageRepository for NoopRepo {
+        fn nodes<'a>(
+            &'a self,
+            company_id: &'a str,
+            _branch_id: Option<&'a str>,
+            _department_id: Option<&'a str>,
+        ) -> crate::application::request_page::RequestPageFuture<'a, Vec<Value>> {
+            self.0.lock().unwrap().push(format!("nodes:{company_id}"));
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn currency<'a>(
+            &'a self,
+            company_id: &'a str,
+        ) -> crate::application::request_page::RequestPageFuture<'a, Option<String>> {
+            self.0.lock().unwrap().push(format!("currency:{company_id}"));
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn actor_failure_propagates_without_reads() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let application = RequestPageApplication::new(
+            Arc::new(FailingActor),
+            Arc::new(NoopStaff),
+            Arc::new(NoopRepo(calls.clone())),
+        );
+        let headers = HeaderMap::new();
+        let error = application
+            .facts(RequestPageHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                kind: "purchase_request",
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "RECORDS_REQUEST_PAGE_REQUEST_INVALID");
+        assert!(calls.lock().unwrap().is_empty());
+    }
+}
+
+impl RequestPageHttpBackend for RequestPageApplication {
+    fn facts<'a>(
+        &'a self,
+        request: RequestPageHttpRequest<'a>,
+    ) -> RequestPageHttpFuture<'a, RequestPageFacts> {
+        Box::pin(async move {
+            let actor = self
+                .actor
+                .resolve(request.host, request.holding_slug, request.headers)
+                .await?;
+            self.facts_for(actor).await
+        })
     }
 }

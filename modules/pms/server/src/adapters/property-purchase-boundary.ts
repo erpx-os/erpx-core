@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {companyPurchaseReadLocks, readPurchasedAccess, readPurchasedAccesses, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import type { PmsPropertyPurchase, PmsPropertyPurchaseRequest } from "@erpx/pms-server/domain/property-purchases";
 import { assertPmsProviderAuthority } from "@erpx/pms-server/adapters/provider-authority";

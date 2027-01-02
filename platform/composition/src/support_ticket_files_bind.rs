@@ -40,7 +40,8 @@ use crate::support_ticket_attachment_policy::{
 };
 #[cfg(feature = "existing-business")]
 use crate::support_ticket_staff_task_origin::{
-    support_ticket_staff_task_origin_visible, support_ticket_staff_task_purchase_access,
+    SupportTicketStaffTaskInput, support_ticket_staff_task_origin_visible,
+    support_ticket_staff_task_purchase_access,
 };
 #[cfg(feature = "existing-business")]
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
@@ -247,24 +248,28 @@ impl SupportTicketSourceVisibilityPort for RecordsSourceVisibilityBind {
                     support_ticket_staff_task_purchase_access(
                         c,
                         &resolved.current,
-                        &resolved.catalogue,
-                        resolved.project_mode,
-                        resolved.work_mode,
-                        resolved.scheduled_release,
-                        &id,
-                        resolved.now,
+                        SupportTicketStaffTaskInput {
+                            catalogue: &resolved.catalogue,
+                            project_mode: resolved.project_mode,
+                            work_mode: resolved.work_mode,
+                            scheduled_release: resolved.scheduled_release,
+                            task: &id,
+                            now: resolved.now,
+                        },
                     )
                     .await
                     .map_err(map_error)?;
                     support_ticket_staff_task_origin_visible(
                         c,
                         &resolved.current,
-                        &resolved.catalogue,
-                        resolved.project_mode,
-                        resolved.work_mode,
-                        resolved.scheduled_release,
-                        &id,
-                        resolved.now,
+                        SupportTicketStaffTaskInput {
+                            catalogue: &resolved.catalogue,
+                            project_mode: resolved.project_mode,
+                            work_mode: resolved.work_mode,
+                            scheduled_release: resolved.scheduled_release,
+                            task: &id,
+                            now: resolved.now,
+                        },
                     )
                     .await
                     .map_err(map_error)
@@ -381,14 +386,18 @@ impl SupportTicketFactsPort for SupportTicketFilesBind {
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             // The guard binds exclude assignment/role
-            // (`support_ticket_files_facts.rs` guard INSERT), so the
-            // lead may shortcut the resolver here at apply time; the
-            // resolver gate keeps fail-closed parity with read_ticket
-            // until D1 lands.
-            let resolved = resolve_ticket_context(c, &actor.user_id, &actor.company_id)
-                .await
-                .map_err(PgTransactionError::Business)?;
-            let support_actor = project_actor(actor, &resolved);
+            // (`support_ticket_files_facts.rs` guard INSERT), so no
+            // resolved context is needed here; the owner guard
+            // statement still binds company, expected ticket
+            // version, branch, department and user on this connection.
+            let support_actor = SupportTicketFilesActor {
+                user_id: actor.user_id.clone(),
+                company_id: actor.company_id.clone(),
+                branch_id: actor.branch_id.clone(),
+                department_id: actor.department_id.clone(),
+                assignment_id: String::new(),
+                role: String::new(),
+            };
             self.facts
                 .evidence_guard(c, &support_actor, target_id, expected_version, key, manager)
                 .await

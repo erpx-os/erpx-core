@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  ATTACHMENT_DRAFT_MS,
-  ATTACHMENT_MAX_BYTES,
   ATTACHMENT_RESERVATION_MS,
   attachmentUploadsFrozen,
   attachmentsV2Enabled,
@@ -10,6 +8,7 @@ import {
   requireAttachmentsV2,
   requireAttachmentsV2Read,
 } from "@erpx/files-server/public/attachments/feature";
+import { ATTACHMENT_DRAFT_MS, ATTACHMENT_MAX_BYTES } from "@erpx/files-server/domain/attachments/feature";
 
 function environment(values: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   return { NODE_ENV: 'test', ...values };

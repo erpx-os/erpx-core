@@ -126,7 +126,7 @@ impl InvitationFields {
 pub enum AccountAccessReadResult {
     Boolean(bool),
     Status(Option<String>),
-    Invitation(Option<Invitation>),
+    Invitation(Option<Box<Invitation>>),
     Text(Option<String>),
 }
 
@@ -150,6 +150,14 @@ pub fn invalid() -> BusinessError {
     )
 }
 
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ACCOUNT_ACCESS_READ_ACTOR_FORBIDDEN",
+        "The actor is not a known account.",
+    )
+}
+
 pub fn invalid_result() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -170,7 +178,7 @@ pub fn unavailable() -> BusinessError {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -178,7 +186,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_email(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 320
+        && value.chars().count() <= 320
         && !value.chars().any(char::is_control)
         && value
             .split_once('@')
@@ -187,7 +195,7 @@ pub fn valid_email(value: &str) -> bool {
 
 /// The caller supplies a token *hash*, never a raw invitation token.
 pub fn valid_token_hash(value: &str) -> bool {
-    (32..=128).contains(&value.len())
+    (32..=128).contains(&value.chars().count())
         && value
             .bytes()
             .all(|b| b.is_ascii_hexdigit() || b == b'-' || b == b'_')

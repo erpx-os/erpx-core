@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const DETAIL_CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 pub const DETAIL_CONTEXT_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+pub const DETAIL_CONTEXT_ASSIGNMENT: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment");
 pub const DETAIL_CONTEXT_PERMISSIONS: HeaderName =
     HeaderName::from_static("x-erpx-context-permissions");
 pub const DETAIL_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
@@ -75,7 +77,7 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -83,16 +85,16 @@ fn valid_slug(slug: &str) -> bool {
 
 fn bounded_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {

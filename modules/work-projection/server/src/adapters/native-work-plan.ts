@@ -1,13 +1,8 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import {
-  executeNativeAll,
-  executeNativeFirst,
-  nativeStatement,
-} from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { nativeOwnerWriteRow } from './native-owner-write';
+import { inertStatement, nativeOwnerWriteRow } from './native-owner-write';
 
 /** Fixed caller-unit read kinds shared with `domain/native_read_registry.rs`.
  * The owner resolves the SQL by kind; callers pass positional values only. */
@@ -52,50 +47,40 @@ export const WP_RD_LIST_PAGE_CURSOR_DESC = 'wp_rd_list_page_cursor_desc';
  * `LIST_PAGE_FRAGMENT_MARKER` in `domain/native_read_registry.rs`. */
 const WP_LIST_PAGE_FRAGMENT_MARKER = '__ERPX_LIST_PAGE_FRAGMENT__';
 
-type NativeWorkPlan = Readonly<{ sql: string; values: unknown[] }>;
-
 const unavailable = (): never => {
   throw new ApiError(503, 'NATIVE_WORK_PLAN_UNAVAILABLE', 'The native Work plan is unavailable.');
 };
 
-async function plan(
+async function executedRows(
   kind: string,
   values: readonly unknown[],
   companyId?: string,
-): Promise<NativeWorkPlan> {
+): Promise<unknown[]> {
   if (!/^wp_(?:rd|lock)_[a-z0-9_]{1,100}$/.test(kind) || values.length > 64) return unavailable();
-  const result = await nativeOwnerWriteRow<NativeWorkPlan>(
+  const result = await nativeOwnerWriteRow<{ rows?: unknown }>(
     kind,
     values,
     `wp-plan:${kind}:${randomUUID()}`,
     companyId ? { companyId } : {},
   );
-  if (
-    !result ||
-    typeof result.sql !== 'string' ||
-    !result.sql.trim() ||
-    result.sql.length > 16 * 1024 ||
-    !Array.isArray(result.values) ||
-    result.values.length > 64
-  )
-    return unavailable();
-  return { sql: result.sql, values: result.values };
+  if (!result || !Array.isArray(result.rows)) return unavailable();
+  return result.rows;
 }
 
-/** Plan one fixed owner read and execute it on the caller's open unit. */
+function sqlResult<T>(rows: unknown[]): SqlResult<T> {
+  return { results: rows as T[], success: true, meta: { changes: 0, duration: 0 } };
+}
+
 export async function nativeWorkAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
 ): Promise<SqlResult<T>> {
-  return executeNativeAll<T>(db, await plan(kind, values, companyId));
+  return sqlResult<T>(await executedRows(kind, values, companyId));
 }
 
-/** Byte bound for a list-page inner fragment; mirrors
- * `LIST_PAGE_FRAGMENT_MAX_BYTES` in the Rust registry. The bound keeps the
- * assembled statement inside the 16 KiB reply limit enforced by `plan()`. */
-const WP_LIST_PAGE_FRAGMENT_MAX_BYTES = 16_000;
+const WP_LIST_PAGE_FRAGMENT_MAX_SCALARS = 16_000;
 
 /** Validate a server-composed inner fragment for the list-page planner.
  * These cheap guards are a subset of the Rust planner's: non-empty,
@@ -103,12 +88,12 @@ const WP_LIST_PAGE_FRAGMENT_MAX_BYTES = 16_000;
  * (query-headed first token, no bare write-capable tokens outside
  * literals) is enforced authoritatively by the Rust planner, so a
  * fragment passing here but failing there still fails closed with this
- * bridge's 503 via `plan()`; callers that need a retained fallback —
+ * bridge's 503 via the executed read; callers that need a retained fallback —
  * instead of that fail-closed error — pre-check with this predicate. */
 export function validListPageFragment(fragment: string): boolean {
   return (
     fragment.trim().length > 0 &&
-    new TextEncoder().encode(fragment).length <= WP_LIST_PAGE_FRAGMENT_MAX_BYTES &&
+    [...fragment].length <= WP_LIST_PAGE_FRAGMENT_MAX_SCALARS &&
     !fragment.includes(';') &&
     !fragment.includes('--') &&
     !fragment.includes('/*') &&
@@ -116,53 +101,52 @@ export function validListPageFragment(fragment: string): boolean {
   );
 }
 
-async function fragmentPlan(
-  kind: string,
-  values: readonly unknown[],
-  fragment: string,
-  companyId?: string,
-): Promise<NativeWorkPlan> {
-  if (!validListPageFragment(fragment)) return unavailable();
-  // The fragment rides in the established values channel as values[0]; the
-  // Rust planner strips and revalidates it before splicing, so no transport,
-  // http-resolver or composition change is needed. Returned values exclude it.
-  return plan(kind, [fragment, ...values], companyId);
-}
-
-/** Plan one fragment read and execute it on the caller's open unit. The Rust
- * owner splices the validated fragment into its fixed template at the
- * registered marker; binds stay in caller order (inner binds, cursor binds,
- * limit). Follows the Operations `nativeOperationsFragmentReadAll` shape. */
 export async function nativeWorkFragmentAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
   fragment: string,
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
 ): Promise<SqlResult<T>> {
-  return executeNativeAll<T>(db, await fragmentPlan(kind, values, fragment, companyId));
+  if (!validListPageFragment(fragment)) return unavailable();
+  return sqlResult<T>(await executedRows(kind, [fragment, ...values], companyId));
 }
 
-/** Plan one fixed owner read and take the first row on the caller's open unit. */
 export async function nativeWorkFirst<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
   column?: string,
 ): Promise<T | null> {
-  return executeNativeFirst<T>(db, await plan(kind, values, companyId), column);
+  const rows = await executedRows(kind, values, companyId);
+  const row = rows[0] ?? null;
+  if (row === null || column === undefined) return row as T | null;
+  const value = (row as Record<string, unknown>)[column];
+  return (value === undefined ? null : value) as T | null;
 }
 
-/** Plan one fixed caller-unit lock statement for the caller to batch in order. */
 export async function nativeWorkLock(
   kind: string,
   values: readonly unknown[],
-  db: SqlDatabase,
+  _db: SqlDatabase,
   companyId?: string,
 ): Promise<SqlStatement[]> {
   if (!kind.startsWith('wp_lock_')) return unavailable();
-  return [nativeStatement(db, await plan(kind, values, companyId))];
+  const result = await nativeOwnerWriteRow<{ affected?: unknown }>(
+    kind,
+    values,
+    `wp-plan:${kind}:${randomUUID()}`,
+    companyId ? { companyId } : {},
+  );
+  if (
+    !result ||
+    typeof result.affected !== 'number' ||
+    !Number.isSafeInteger(result.affected) ||
+    result.affected < 0
+  )
+    return unavailable();
+  return [inertStatement()];
 }
 
 /* Caller-unit guards execute in the native registry plans; no TypeScript guard executor remains (it had no consumer). */

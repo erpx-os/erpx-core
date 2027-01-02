@@ -9,6 +9,7 @@ use crate::adapters::lead_candidate_use_cases::{
     MarketingAuditEntry, MarketingLeadRepository, MarketingOutboxEntry, MarketingReceiptEntry,
     MarketingStoredReceipt,
 };
+use crate::adapters::native_public_presentation::readiness_on_connection;
 use crate::domain::lead_candidate::{
     ASSET_LIMIT, CANDIDATE_LIMIT, HISTORY_LIMIT, MarketingAssetProfile, MarketingAssetReviewRow,
     MarketingCampaignCreateInput, MarketingCampaignReadback, MarketingCandidateReadback,
@@ -195,7 +196,7 @@ impl MarketingLeadRepository for PgMarketingLead {
             row.map(|row| {
                 Ok::<_, Error>(MarketingStoredReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: row.try_get::<Option<String>, _>("result_json")?,
                     operation: row.try_get("operation")?,
                     record_id: row.try_get("record_id")?,
                 })
@@ -248,6 +249,20 @@ impl MarketingLeadRepository for PgMarketingLead {
         })
     }
 
+    fn form_readiness<'a>(
+        &'a mut self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        configuration_json: &'a str,
+    ) -> PgWorkFuture<'a, Value, BusinessError> {
+        Box::pin(async move {
+            PgMarketingLead::ready(c).await?;
+            readiness_on_connection(c, &actor.company_id, configuration_json)
+                .await
+                .map_err(PgTransactionError::Business)
+        })
+    }
+
     fn asset_create<'a>(
         &'a mut self,
         c: &'a mut PgConnection,
@@ -287,7 +302,7 @@ impl MarketingLeadRepository for PgMarketingLead {
         Box::pin(async move {
             PgMarketingLead::ready(c).await?;
             let row = sqlx::query(
-                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE id=$1 AND company_id=$2",
             )
             .bind(id)
@@ -304,6 +319,7 @@ impl MarketingLeadRepository for PgMarketingLead {
                     version: row.try_get("version")?,
                     configuration_json: row.try_get("configuration_json")?,
                     preview_json: row.try_get("preview_json")?,
+                    created_by: row.try_get("created_by")?,
                 })
             })
             .transpose()
@@ -320,10 +336,10 @@ impl MarketingLeadRepository for PgMarketingLead {
         Box::pin(async move {
             PgMarketingLead::ready(c).await?;
             let sql = if lock {
-                "SELECT id,company_id,kind,name,status,version,configuration_json,created_by \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE id=$1 AND company_id=$2 FOR UPDATE"
             } else {
-                "SELECT id,company_id,kind,name,status,version,configuration_json,created_by \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE id=$1 AND company_id=$2"
             };
             let row = sqlx::query(sql)
@@ -340,6 +356,7 @@ impl MarketingLeadRepository for PgMarketingLead {
                     status: row.try_get("status")?,
                     version: row.try_get("version")?,
                     configuration_json: row.try_get("configuration_json")?,
+                    preview_json: row.try_get("preview_json")?,
                     created_by: row.try_get("created_by")?,
                 })
             })
@@ -554,7 +571,7 @@ impl MarketingLeadRepository for PgMarketingLead {
         Box::pin(async move {
             PgMarketingLead::ready(c).await?;
             let rows = sqlx::query(
-                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE company_id=$1 \
                  ORDER BY updated_at DESC,id LIMIT $2",
             )
@@ -573,6 +590,7 @@ impl MarketingLeadRepository for PgMarketingLead {
                         version: row.try_get("version")?,
                         configuration_json: row.try_get("configuration_json")?,
                         preview_json: row.try_get("preview_json")?,
+                        created_by: row.try_get("created_by")?,
                     })
                 })
                 .collect::<Result<_, sqlx::Error>>()
@@ -770,7 +788,7 @@ impl MarketingLeadRepository for PgMarketingLead {
             let changed = sqlx::query(
                 "INSERT INTO command_receipts\
                  (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,\
-                 authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) \
+                 authority_json) VALUES($1,$2,$3,$4,$5,$6::text,$7,$8::text) \
                  ON CONFLICT(command_id) DO NOTHING",
             )
             .bind(entry.key)

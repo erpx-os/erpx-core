@@ -56,7 +56,7 @@ impl AccountMfaKeyring {
         let mut configured = BTreeMap::new();
         for (id, bytes) in keys {
             if id.is_empty()
-                || id.len() > 32
+                || id.chars().count() > 32
                 || !id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -105,7 +105,7 @@ impl AccountMfaKeyring {
         ))
     }
     pub fn open(&self, user: &str, envelope: &str) -> Result<MfaSecret, BusinessError> {
-        if envelope.len() > 256 {
+        if envelope.chars().count() > 256 {
             return Err(unavailable());
         }
         let pieces = envelope.split('.').collect::<Vec<_>>();
@@ -136,7 +136,7 @@ impl AccountMfaKeyring {
         Self::open_legacy_with_secret(&secret, envelope)
     }
     fn open_legacy_with_secret(secret: &str, envelope: &str) -> Result<MfaSecret, BusinessError> {
-        if secret.is_empty() || secret.len() > 4096 {
+        if secret.is_empty() || secret.chars().count() > 4096 {
             return Err(unavailable());
         }
         let mut digest = Sha256::new();
@@ -168,7 +168,7 @@ impl AccountMfaKeyring {
         ))
     }
     fn aad(&self, key: &str, user: &str) -> Result<String, BusinessError> {
-        if user.is_empty() || user.len() > 128 || user.chars().any(char::is_control) {
+        if user.is_empty() || user.chars().count() > 128 || user.chars().any(char::is_control) {
             return Err(unavailable());
         }
         Ok(format!(

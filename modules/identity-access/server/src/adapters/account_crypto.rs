@@ -56,6 +56,10 @@ impl AuthenticationSecrets for SystemAuthenticationSecrets {
             };
             return SecretDigest::new(stored).expect("SHA-256 has a fixed stored representation");
         }
+        if matches!(purpose, SecretPurpose::Invitation) {
+            return SecretDigest::new(hex::encode(Sha256::digest(secret.expose().as_bytes())))
+                .expect("SHA-256 has a fixed stored representation");
+        }
         let label = match purpose {
             SecretPurpose::Session => "session",
             SecretPurpose::DeviceBrowser => "device",

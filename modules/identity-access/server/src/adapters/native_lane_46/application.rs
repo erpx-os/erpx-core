@@ -21,6 +21,11 @@ pub trait ConnectionRead: Send + Sync {
         company_id: &'a str,
         id: &'a str,
     ) -> ConnectionReadFuture<'a, Option<ConnectionRow>>;
+    fn actor_active<'a>(
+        &'a self,
+        company_id: &'a str,
+        actor: &'a str,
+    ) -> ConnectionReadFuture<'a, bool>;
 }
 
 /// Closed wire request: only the two bound columns of the retired statement.
@@ -95,6 +100,13 @@ mod tests {
                     .expect("row"),
                 ))
             })
+        }
+        fn actor_active<'a>(
+            &'a self,
+            _company_id: &'a str,
+            _actor: &'a str,
+        ) -> ConnectionReadFuture<'a, bool> {
+            Box::pin(async { Ok(true) })
         }
     }
 

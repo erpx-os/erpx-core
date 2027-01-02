@@ -127,7 +127,6 @@
     "@erpx/platform-ui": "workspace:*",
     "@erpx/platform-workplace": "workspace:*",
     "lucide-react": "1.61.0",
-    "next": "16.4.3",
     "react": "19.3.1",
     "zod": "4.6.7",
     "@erpx/platform-contracts": "workspace:*"

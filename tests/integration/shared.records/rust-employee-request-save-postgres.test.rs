@@ -4,7 +4,7 @@
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
 
-use erpx_platform_composition::records::{RecordsConfiguration, RecordsService};
+use erpx_platform_composition::records::RecordsConfiguration;
 use erpx_platform_composition::records_command::ActEmployeeRequestInput;
 use erpx_platform_composition::records_command::RecordsCommandService;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -92,7 +92,7 @@ async fn saves_and_edits_one_request_with_receipt_audit_outbox_and_replay() {
             )
             .await
             .unwrap();
-        let id = format!("request-request:create-1");
+        let id = "request-request:create-1".to_string();
         assert_eq!(
             created.0.as_str(),
             json!({"id": id, "version": 1, "state": "draft"}).to_string()
@@ -218,7 +218,7 @@ async fn rejects_non_owner_edit_and_missing_membership() {
     review::account::with_system(|system| async move {
         let (p, service) = setup(system).await;
         let pool = &p.system.holdings[0];
-        let id = format!("request-request:create-3");
+        let id = "request-request:create-3".to_string();
         service
             .save_employee_request_with_context(
                 "acme.example.test",

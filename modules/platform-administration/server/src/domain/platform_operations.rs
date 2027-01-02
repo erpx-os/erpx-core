@@ -372,7 +372,7 @@ pub fn validate_command_key(key: &str) -> Result<(), erpx_platform_shared_server
 }
 
 pub fn validate_holding_id(value: &str) -> Result<(), erpx_platform_shared_server::public::BusinessError> {
-    if !(3..=HOLDING_ID_MAX).contains(&value.len())
+    if !(3..=HOLDING_ID_MAX).contains(&value.chars().count())
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
@@ -387,7 +387,7 @@ pub fn validate_holding_id(value: &str) -> Result<(), erpx_platform_shared_serve
 
 pub fn validate_slug(value: &str) -> Result<(), erpx_platform_shared_server::public::BusinessError> {
     let bytes = value.as_bytes();
-    if !(3..=SLUG_MAX).contains(&bytes.len())
+    if !(3..=SLUG_MAX).contains(&value.chars().count())
         || !bytes[0].is_ascii_lowercase()
         || !bytes
             .iter()
@@ -405,7 +405,7 @@ pub fn validate_display_name(
     value: &str,
 ) -> Result<String, erpx_platform_shared_server::public::BusinessError> {
     let trimmed = value.trim();
-    if !(2..=DISPLAY_NAME_MAX).contains(&trimmed.len()) {
+    if !(2..=DISPLAY_NAME_MAX).contains(&trimmed.chars().count()) {
         return Err(invalid(
             "VALIDATION_FAILED",
             "Enter a Holding display name between 2 and 120 characters.",
@@ -419,7 +419,7 @@ pub fn validate_reason(
     minimum: usize,
 ) -> Result<String, erpx_platform_shared_server::public::BusinessError> {
     let trimmed = value.trim();
-    if trimmed.len() < minimum || value.len() > REASON_MAX {
+    if trimmed.chars().count() < minimum || value.chars().count() > REASON_MAX {
         return Err(invalid(
             "VALIDATION_FAILED",
             if minimum >= 10 {
@@ -481,7 +481,7 @@ pub fn validate_recovery(
 ) -> Result<RecoverDeadLetterInput, erpx_platform_shared_server::public::BusinessError> {
     require_platform_admin(actor)?;
     validate_holding_id(holding_id)?;
-    if !(2..=EVENT_ID_MAX).contains(&input.event_id.len())
+    if !(2..=EVENT_ID_MAX).contains(&input.event_id.chars().count())
         || !input
             .event_id
             .bytes()
@@ -504,7 +504,7 @@ pub fn validate_recovery(
     if input
         .expected_last_error
         .as_ref()
-        .is_some_and(|error| error.len() > LAST_ERROR_MAX)
+        .is_some_and(|error| error.chars().count() > LAST_ERROR_MAX)
     {
         return Err(invalid(
             "VALIDATION_FAILED",
@@ -598,6 +598,7 @@ pub fn migration_digest(
 
 pub fn migration_run_result(
     receipt: &MigrationRunReceipt,
+    holding_id: &str,
 ) -> Result<RunHoldingMigrationResult, erpx_platform_shared_server::public::BusinessError> {
     match receipt.status {
         MigrationRunStatus::Succeeded => {
@@ -607,12 +608,26 @@ pub fn migration_run_result(
                     "The previous migration receipt is unavailable.",
                 )
             })?;
-            serde_json::from_str(retained).map_err(|_| {
-                unavailable(
+            let result: RunHoldingMigrationResult =
+                serde_json::from_str(retained).map_err(|_| {
+                    unavailable(
+                        "COMMAND_RECEIPT_INVALID",
+                        "The previous migration receipt is unavailable.",
+                    )
+                })?;
+            if result.status != MigrationRunStatus::Succeeded
+                || result.holding_id != holding_id
+                || result.track != MIGRATION_TRACK
+                || result.run_id.trim().is_empty()
+                || result.applied_before < 0
+                || result.applied_after < result.applied_before
+            {
+                return Err(unavailable(
                     "COMMAND_RECEIPT_INVALID",
                     "The previous migration receipt is unavailable.",
-                )
-            })
+                ));
+            }
+            Ok(result)
         }
         MigrationRunStatus::Running => Err(conflict(
             "MIGRATION_IN_PROGRESS",
@@ -1066,31 +1081,90 @@ mod tests {
             result_json: Some(serde_json::to_string(&result).unwrap()),
             error: None,
         };
-        assert_eq!(migration_run_result(&succeeded).unwrap(), result);
+        assert_eq!(migration_run_result(&succeeded, "h001").unwrap(), result);
         assert_eq!(
-            migration_run_result(&MigrationRunReceipt {
-                status: MigrationRunStatus::Succeeded,
-                result_json: None,
-                ..succeeded.clone()
-            })
+            migration_run_result(
+                &MigrationRunReceipt {
+                    status: MigrationRunStatus::Succeeded,
+                    result_json: None,
+                    ..succeeded.clone()
+                },
+                "h001"
+            )
             .unwrap_err()
             .code,
             "COMMAND_RECEIPT_INVALID"
         );
-        assert_eq!(
-            migration_run_result(&MigrationRunReceipt {
+        for changed in [
+            RunHoldingMigrationResult {
+                holding_id: "h002".into(),
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                track: "holding-read".into(),
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
                 status: MigrationRunStatus::Running,
-                ..succeeded.clone()
-            })
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                status: MigrationRunStatus::Failed,
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                applied_before: 5,
+                applied_after: 4,
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                applied_before: -1,
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                run_id: " ".into(),
+                ..result.clone()
+            },
+        ] {
+            assert_eq!(
+                migration_run_result(
+                    &MigrationRunReceipt {
+                        result_json: Some(serde_json::to_string(&changed).unwrap()),
+                        ..succeeded.clone()
+                    },
+                    "h001"
+                )
+                .unwrap_err()
+                .code,
+                "COMMAND_RECEIPT_INVALID"
+            );
+        }
+        assert_eq!(
+            migration_run_result(&succeeded, "h002")
+                .unwrap_err()
+                .code,
+            "COMMAND_RECEIPT_INVALID"
+        );
+        assert_eq!(
+            migration_run_result(
+                &MigrationRunReceipt {
+                    status: MigrationRunStatus::Running,
+                    ..succeeded.clone()
+                },
+                "h001"
+            )
             .unwrap_err()
             .code,
             "MIGRATION_IN_PROGRESS"
         );
         assert_eq!(
-            migration_run_result(&MigrationRunReceipt {
-                status: MigrationRunStatus::Failed,
-                ..succeeded
-            })
+            migration_run_result(
+                &MigrationRunReceipt {
+                    status: MigrationRunStatus::Failed,
+                    ..succeeded
+                },
+                "h001"
+            )
             .unwrap_err()
             .code,
             "MIGRATION_FAILED"
@@ -1100,5 +1174,31 @@ mod tests {
             Some(MigrationRunStatus::Succeeded)
         );
         assert_eq!(MigrationRunStatus::parse("unknown"), None);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert_eq!(
+            validate_display_name(&"ก".repeat(DISPLAY_NAME_MAX)).unwrap(),
+            "ก".repeat(DISPLAY_NAME_MAX)
+        );
+        assert!(validate_display_name(&"ก".repeat(DISPLAY_NAME_MAX + 1)).is_err());
+        assert!(validate_display_name(&"😀".repeat(DISPLAY_NAME_MAX)).is_ok());
+        assert!(validate_reason(&"ก".repeat(REASON_MAX), 10).is_ok());
+        assert!(validate_reason(&"ก".repeat(REASON_MAX + 1), 10).is_err());
+        assert!(validate_reason(&"😀".repeat(9), 10).is_err());
+        assert!(validate_reason(&"😀".repeat(10), 10).is_ok());
+        let recovery = RecoverDeadLetterInput {
+            event_id: "job-001".into(),
+            expected_attempts: 1,
+            expected_last_error: Some("ก".repeat(LAST_ERROR_MAX)),
+            reason: "Recover the failed job safely.".into(),
+        };
+        assert!(validate_recovery(&actor("platform_admin"), "h004", &recovery).is_ok());
+        let recovery = RecoverDeadLetterInput {
+            expected_last_error: Some("ก".repeat(LAST_ERROR_MAX + 1)),
+            ..recovery
+        };
+        assert!(validate_recovery(&actor("platform_admin"), "h004", &recovery).is_err());
     }
 }

@@ -62,7 +62,7 @@ describe('Talent read-tail r43 EXISTS source-witness head family', () => {
     expect(existsSync(resolve(adapters, 'talent-read-tail-r42-sources.ts'))).toBe(false);
     expect(existsSync(resolve(adapters, 'talent-read-tail-r43-sources.ts'))).toBe(false);
     expect(src('native_talent_read_sql.rs')).toContain("'ownerEligible',EXISTS(SELECT 1 FROM assignments owner_assignment");
-    expect(src('product-entry.ts')).toContain('talent_rd_assignment_version');
+    expect(src('product-entry.ts')).not.toContain('talent_rd_assignment_version');
   });
 
   test('keeps the talent owner SELECT KPI at 0 (r37 head deleted; r41 inlined; r36/r43/r27 TS heads deleted)', () => {

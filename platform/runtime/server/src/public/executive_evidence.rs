@@ -11,10 +11,10 @@ pub use crate::adapters::executive_evidence_read_http::{
     ExecutiveEvidenceSearchRequest, executive_evidence_read_http_router,
 };
 pub use crate::adapters::executive_evidence_read_postgres::{
-    ExecutiveEvidenceActorResolver, ExecutiveEvidenceAuditWrite, ExecutiveEvidenceDispatch,
-    ExecutiveEvidenceDispatchFuture, ExecutiveEvidenceReadActor, FailClosedEvidenceActorResolver,
-    FailClosedEvidenceDispatch, PgExecutiveEvidenceReadBackend, REPORT_ACCESS_SQL,
-    SHARE_ACCESS_SQL, SHARE_RECIPIENT_EFFECT_SQL,
+    DispatchRead, DispatchSearch, ExecutiveEvidenceActorResolver, ExecutiveEvidenceAuditWrite,
+    ExecutiveEvidenceDispatch, ExecutiveEvidenceDispatchFuture, ExecutiveEvidenceReadActor,
+    FailClosedEvidenceActorResolver, FailClosedEvidenceDispatch, PgExecutiveEvidenceReadBackend,
+    REPORT_ACCESS_SQL, SHARE_ACCESS_SQL, SHARE_RECIPIENT_EFFECT_SQL,
 };
 pub use crate::application::executive_evidence::{
     EvidenceAccessRepository, EvidenceActor, EvidenceInsert, EvidenceLedgerEntry,

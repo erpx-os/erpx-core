@@ -1,0 +1,14 @@
+pub mod adapters_menu_generation;
+pub mod adapters_menu_generation_http;
+pub mod adapters_supplementary_menu_http;
+pub mod application_supplementary_menu;
+pub mod domain_supplementary_menu;
+pub mod menu_impact;
+pub mod public_menu_generation;
+pub mod public_menu_generation_http;
+pub mod public_supplementary_menu;
+pub mod public_supplementary_menu_http;
+pub mod schema_projection;
+pub mod supplementary_menu_postgres;
+pub mod synthetic_rows;
+pub mod workspace_projection;

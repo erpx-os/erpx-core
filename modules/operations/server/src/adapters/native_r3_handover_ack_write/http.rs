@@ -10,7 +10,7 @@ use crate::application::native_r3_handover_ack::{
     HandoverAckRead, HandoverPostSource,
 };
 use crate::application::native_r3_handover_ack_write::{
-    AckCommandLedger, AckWriteHandler,
+    AckCommandLedger, AckRequest, AckWriteHandler, AckWriteStore,
 };
 use crate::domain::native_r3_handover_ack_write::{origin_forbidden, validate_key};
 use erpx_platform_runtime_server::public::http_support::{
@@ -35,6 +35,14 @@ pub struct AckWriteTarget {
     /// Exact browser origin; a missing or different Origin is refused.
     pub origin: String,
 }
+
+pub type AckWriteConfiguredTarget = (
+    AckWriteTarget,
+    Arc<dyn HandoverAckRead>,
+    Arc<dyn HandoverPostSource>,
+    Arc<dyn AckWriteStore>,
+    Arc<dyn AckCommandLedger>,
+);
 
 struct WriteState {
     company_id: String,
@@ -66,7 +74,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -125,13 +133,7 @@ fn bounded(body: serde_json::Value) -> Response {
 }
 
 pub fn configured(
-    targets: Vec<(
-        AckWriteTarget,
-        Arc<dyn HandoverAckRead>,
-        Arc<dyn HandoverPostSource>,
-        Arc<dyn crate::application::native_r3_handover_ack_write::AckWriteStore>,
-        Arc<dyn AckCommandLedger>,
-    )>,
+    targets: Vec<AckWriteConfiguredTarget>,
 ) -> Result<Router, BusinessError> {
     let owners = targets
         .into_iter()
@@ -171,19 +173,19 @@ async fn acknowledge(
         validate_key(&key)?;
         let value = target
             .handler
-            .acknowledge(
-                &company,
-                &slug,
-                &user,
-                &post_id,
-                &key,
-                unique_header(&headers, VERSION_HEADER)?,
-                std::time::SystemTime::now()
+            .acknowledge(AckRequest {
+                company: &company,
+                holding_slug: &slug,
+                user: &user,
+                post_id: &post_id,
+                key: &key,
+                version_header: unique_header(&headers, VERSION_HEADER)?,
+                now: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_err(|_| invalid())?
                     .as_millis()
                     .min(i64::MAX as u128) as i64,
-            )
+            })
             .await?;
         Ok::<_, BusinessError>(envelope(value))
     }

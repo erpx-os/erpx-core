@@ -1,5 +1,5 @@
 import { supportedModelProtocol } from "@erpx/platform-shared-ui/lib/ai/providers";
-import { sealAiKey } from "@erpx/agent-server/public/ai-transport";
+import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 
 type AiEnv = {
@@ -16,6 +16,48 @@ export type AiProviderSeed = {
   imageModel?: string;
   providerPreset?: "custom" | "opencode-zen" | "opencode-go";
 };
+
+export async function sealAiKey(
+  env: AiEnv,
+  companyId: string,
+  providerId: string,
+  key: string,
+) {
+  const keyId = env.AI_CREDENTIAL_KEY_ID ?? "v1";
+  let cryptoKey: CryptoKey;
+  try {
+    const ring: Record<string, string> = JSON.parse(env.AI_CREDENTIAL_KEYS ?? "{}");
+    const raw = Uint8Array.from(atob(ring[keyId] ?? ""), (c) => c.charCodeAt(0));
+    if (raw.length !== 32) throw Error();
+    cryptoKey = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+      "encrypt",
+      "decrypt",
+    ]);
+  } catch {
+    throw new ApiError(
+      503,
+      "AI_KEY_STORAGE_UNAVAILABLE",
+      "Encrypted credential storage needs deployment configuration.",
+    );
+  }
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    {
+      name: "AES-GCM",
+      iv: nonce,
+      additionalData: new TextEncoder().encode(`${companyId}:${providerId}`),
+    },
+    cryptoKey,
+    new TextEncoder().encode(key),
+  );
+  const encode = (bytes: Uint8Array) =>
+    btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+  return JSON.stringify({
+    keyId,
+    nonce: encode(nonce),
+    ciphertext: encode(new Uint8Array(ciphertext)),
+  });
+}
 
 /**
  * Owner-row seeding for tests that need a verified, active company provider.

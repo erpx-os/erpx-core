@@ -96,14 +96,14 @@ pub async fn lock_finance_withholding_month_workspace_sources(
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
 }
 
 fn valid_package(package: &str) -> Result<(), Error> {
-    if package.is_empty() || package.len() > 200 {
+    if package.is_empty() || package.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())

@@ -1,16 +1,14 @@
 use crate::domain::{
     command_json::{CommandJson, OrderedJson},
     record_identity::WorkflowRecordIdentity,
+    source_ordered_json::{
+        ScopedWorkAuthority, SourceOrderedFingerprintActor, SourceOrderedJson,
+        source_ordered_fingerprint_metadata,
+    },
 };
 use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CompanyId, UserId};
 use sha2::{Digest, Sha256};
-/// Presence is retained independently of JSON null, matching saved JS actors.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CommandField<T> {
-    Omitted,
-    Null,
-    Value(T),
-}
+pub use crate::domain::command_json::CommandField;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkAuthority {
     pub session_id: String,
@@ -35,7 +33,7 @@ pub struct CommandActor {
 impl CommandActor {
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.role.is_empty()
-            || self.role.len() > 128
+            || self.role.chars().count() > 128
             || self.role.chars().any(char::is_control)
             || !matches!(
                 self.assignment_scope_kind.as_str(),
@@ -196,6 +194,51 @@ pub fn command_fingerprint_source_ordered(
 ) -> Result<String, BusinessError> {
     command_fingerprint_value(actor, operation, record_id.logical_json()?.value()?, input)
 }
+/// Fingerprint metadata in the retained Workflow property order. A
+/// `CommandActor` is metadata, not proof of authority: composition must obtain
+/// it from the current Identity owner and validate it in the protected unit.
+pub fn source_ordered_command_fingerprint(
+    actor: &CommandActor,
+    operation: &str,
+    record_id: &str,
+    input: &SourceOrderedJson,
+) -> Result<String, BusinessError> {
+    actor.validate()?;
+    let branch = match &actor.branch_id {
+        CommandField::Omitted => CommandField::Omitted,
+        CommandField::Null => CommandField::Null,
+        CommandField::Value(v) => CommandField::Value(v.as_str()),
+    };
+    let department = match &actor.department_id {
+        CommandField::Omitted => CommandField::Omitted,
+        CommandField::Null => CommandField::Null,
+        CommandField::Value(v) => CommandField::Value(v.as_str()),
+    };
+    let authority = match &actor.authority {
+        CommandField::Omitted => CommandField::Omitted,
+        CommandField::Null => CommandField::Null,
+        CommandField::Value(a) => CommandField::Value(ScopedWorkAuthority {
+            session_id: &a.session_id,
+            revision: a.revision,
+            assignment_version: a.assignment_version,
+        }),
+    };
+    Ok(source_ordered_fingerprint_metadata(
+        &SourceOrderedFingerprintActor {
+            user_id: actor.user_id.as_str(),
+            assignment_id: actor.assignment_id.as_str(),
+            role: &actor.role,
+            company_id: actor.company_id.as_str(),
+            branch,
+            department,
+            authority,
+        },
+        operation,
+        record_id,
+        input,
+    ))
+}
+
 fn command_fingerprint_value(
     actor: &CommandActor,
     operation: &str,
@@ -279,4 +322,27 @@ pub(crate) fn historical_actor(actor: &CommandActor, saved: &CommandJson) -> Opt
         assignment_version: number("assignmentVersion")?,
     });
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_bound_counts_unicode_scalars() {
+        let actor = |role: String| CommandActor {
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            role,
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: CommandField::Omitted,
+            department_id: CommandField::Omitted,
+            authority: CommandField::Omitted,
+            iam: CommandField::Omitted,
+            assignment_scope_kind: "branch".into(),
+            assignment_scope_node_id: None,
+        };
+        assert!(actor("é".repeat(128)).validate().is_ok());
+        assert!(actor("é".repeat(129)).validate().is_err());
+    }
 }

@@ -10,15 +10,16 @@ import { recoverGatewayApps, inspectProcessIdentity, assertRetiredLeasePortsAvai
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {readContributorActionKey, type ContributorActionApp} from "./contributor-action-keys";
 import { appDefinitions, appDirectory, appForHost, unregisteredDevelopmentProductHost } from "@erpx/platform-contracts/apps";
-import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile} from '@erpx/platform-runtime-ui/lib/holding-hosts';
-import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile } from "@erpx/platform-contracts/holding-hosts";
-import { accountNativeRoute, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
+import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile,originProfileForEnvironment} from '@erpx/platform-runtime-ui/lib/holding-hosts';
+import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile, holdingHostForSlug } from "@erpx/platform-contracts/holding-hosts";
+import { accountGatewayRoute, accountLoginBundleUrl, accountNativeTransportOptions, accountRecoveryCanonicalLocation, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
+import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from "./edge-sso-proxy";
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
-import { isPlatformBillingForecastPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic } from "./native-api-proxy";
-import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
+import { isPlatformBillingForecastPath, isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, proxyShellBundle, pmsRecordPathSlug, respondToShellBundleMethod, supportPathSlug, assetsRegisterPathSlug, legalRecordPathSlug, customerPortalPathSlug, isAssetsRegisterShellPath, isLegalRecordShellPath, isCustomerPortalShellPath, projectsPagePathSlug, isProjectsPageShellPath } from "./native-api-proxy";
+import { financeReportsCompanyPageSlug, financeReportsCompanyRoute, financeSalesReceiptListRoute, financeSalesReceiptListSlug, financeSalesReceiptPagePath, financeSalesReceiptSlug, holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isFinanceReportsCompanyShortPath, isFinanceSalesReceiptListShortPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, marketingLandingPageSlug, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
 export function developmentApplicationBudget(configured:number,override:string|undefined){
@@ -36,7 +37,6 @@ export function developmentApplicationBundler(id:string,configured:string,enviro
  const contributor=environment.NODE_ENV==='development'&&environment.NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE==='container-localhost';
  return contributor&&["account","apps","service"].includes(id)?"webpack":configured;
 }
-
 export type WorkspaceGatewaySettings = { version: number; activeApps: string[]; maxApps: number; idleMinutes: number; bundlers: Record<string, string>; defaultBundler: string };
 type RunningApp = { id: string; port: number; child: ChildProcess; started: Promise<void>; requests: number; upgraded: Set<Duplex>; lastUsed: number; identity: ProcessIdentity; startupAttempt: number; ready: boolean; servedRequest: boolean; intentionalStop: boolean };
 export type WorkspaceGatewayOptions = {
@@ -54,6 +54,35 @@ if (process.version !== "v26.11.1" || !node || !node.startsWith("/") || execFile
 if (![3100,3104].includes(options.port)) throw new Error("OWNED_GATEWAY_PORT_REQUIRED");
 // Fail before lease recovery, file writes or app startup on premature cutover.
 settings();
+const edgeBase = environment.ERPX_DEV_EDGE_SSO === "enabled" ? edgeSsoBase(environment) : undefined;
+if (environment.ERPX_DEV_EDGE_SSO === "enabled" && !edgeBase) throw new Error("INVALID_DEV_EDGE_SSO_UPSTREAM");
+const financeReportsEdgeBase = ((): URL | undefined => {
+  if (environment.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY !== "enabled") return undefined;
+  const raw = environment.ERPX_DEV_FINANCE_REPORTS_EDGE;
+  if (raw === undefined || raw === "") return undefined;
+  let base: URL;
+  try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE"); }
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "" || Number(base.port || 80) === options.port) throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE");
+  return base;
+})();
+const financeSalesReceiptEdgeBase = ((): URL | undefined => {
+  if (environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT !== "enabled" && environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_ANY_HOLDING !== "enabled" && environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST !== "enabled") return undefined;
+  const raw = environment.ERPX_DEV_FINANCE_SALES_RECEIPT_EDGE;
+  if (raw === undefined || raw === "") return undefined;
+  let base: URL;
+  try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_FINANCE_SALES_RECEIPT_EDGE"); }
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "" || Number(base.port || 80) === options.port) throw new Error("INVALID_DEV_FINANCE_SALES_RECEIPT_EDGE");
+  return base;
+})();
+const marketingLandingEdgeBase = ((): URL | undefined => {
+  if (environment.ERPX_DEV_BRIDGE_MARKETING_LANDING !== "enabled") return undefined;
+  const raw = environment.ERPX_DEV_MARKETING_LANDING_EDGE;
+  if (raw === undefined || raw === "") return undefined;
+  let base: URL;
+  try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_MARKETING_LANDING_EDGE"); }
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "") throw new Error("INVALID_DEV_MARKETING_LANDING_EDGE");
+  return base;
+})();
 const assignedPorts = new Map(options.appPorts ?? appDefinitions.map(app=>[app.id,app.port] as [string,number]));
 const observedPorts = new Set<number>();
 for (const [id,port] of assignedPorts) {
@@ -180,6 +209,20 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
       }
     }
   }
+  if (id === 'forms' && holdingRoutingEnabled(environment) && environment.ERPX_ENVIRONMENT === 'local' && environment.ERPX_PRODUCT_ENVIRONMENT === 'development') {
+    const base = nativeApiBase(environment);
+    if (base && base.hostname === '127.0.0.1' && base.port && !base.username && !base.password) {
+      if (environment.ERPX_NATIVE_MARKETING_READ_CONFIG === undefined && environment.ERPX_NATIVE_MARKETING_CONFIG === undefined) {
+        childEnvironment.ERPX_NATIVE_MARKETING_READ_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          timeoutMs: 10000,
+          holdings: activeHoldingHosts(originProfileForEnvironment(environment)).map(({ hostname, holdingSlug, holdingId }) => ({
+            origin: `https://${hostname}`, holdingSlug, holdingId,
+          })),
+        });
+      }
+    }
+  }
   if (holdingRoutingEnabled(environment)) {
     const base = nativeApiBase(environment);
     if (base && base.hostname === '127.0.0.1' && base.port && !base.username && !base.password) {
@@ -215,6 +258,13 @@ async function acquire(id: string, startupAttempt = 0): Promise<RunningApp> {
       }
       if (!environment.ERPX_NATIVE_HOME_METRICS_CONFIG && firstHolding) {
         childEnvironment.ERPX_NATIVE_HOME_METRICS_CONFIG = JSON.stringify({
+          privateBaseUrl: base.origin,
+          timeoutMs: 10000,
+          holdings: [{ origin: `https://${firstHolding.hostname}`, holdingSlug: firstHolding.holdingSlug, holdingId: firstHolding.holdingId }],
+        });
+      }
+      if (!environment.ERPX_NATIVE_TALENT_READ_CONFIG && firstHolding) {
+        childEnvironment.ERPX_NATIVE_TALENT_READ_CONFIG = JSON.stringify({
           privateBaseUrl: base.origin,
           timeoutMs: 10000,
           holdings: [{ origin: `https://${firstHolding.hostname}`, holdingSlug: firstHolding.holdingSlug, holdingId: firstHolding.holdingId }],
@@ -330,6 +380,33 @@ function target(req: IncomingMessage) {
   if(app && (settings().activeApps.includes(app.id) || options.preview!==false && previewed))return app.id;
   throw new Error("HOST_OUTSIDE_DEVELOPMENT_PROFILE");
 }
+function erpxInternalRedirectLocation(req: IncomingMessage) {
+  if (options.port !== 3100 || environment.ERPX_ENVIRONMENT !== 'local' || environment.ERPX_PRODUCT_ENVIRONMENT !== 'development' || !holdingRoutingEnabled(environment) || originProfileForEnvironment(environment) !== 'public') return null;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return null;
+  if (req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === 'host').length !== 1) return null;
+  if (req.headers.host !== 'erpx-internal.jesadakorn.com') return null;
+  const canonical = holdingHostForSlug('erpx', 'public');
+  if (!canonical || canonical.holdingId !== 'h003' || canonical.holdingSlug !== 'erpx' || canonical.hostname !== 'admin.jesadakorn.com') return null;
+  const raw = req.url ?? '';
+  if (!raw || raw.includes('#')) return null;
+  const path = raw.split('?')[0] ?? '';
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('%') || /[\u0000-\u001f\u007f\\]/.test(path)) return null;
+  const seg = path.split('/').slice(1);
+  if (!seg.length || seg.some(segment => !segment || segment === '.' || segment === '..')) return null;
+  const listSlug = financeSalesReceiptListSlug(path);
+  const receiptSlug = financeSalesReceiptSlug(path);
+  const shortDetailId = seg.length === 5 && seg[0] === 'finance' && seg[1] === 'documents' && seg[2] === 'sales' && seg[3] === 'receipts' ? seg[4] : undefined;
+  const shortDetail = shortDetailId !== undefined && shortDetailId.length <= 128 && /^[A-Za-z0-9\-_.:]+$/.test(shortDetailId);
+  const allowed =
+    listSlug === 'erpx' ||
+    (receiptSlug === 'erpx' && listSlug === null) ||
+    financeReportsCompanyPageSlug(path) === 'erpx' ||
+    isFinanceSalesReceiptListShortPath(path) ||
+    shortDetail ||
+    isFinanceReportsCompanyShortPath(path);
+  if (!allowed) return null;
+  return `https://${canonical.hostname}${path}`;
+}
 function failed(res: ServerResponse, error: unknown) {
   if (error instanceof Error && error.message === 'HOLDING_ROUTE_NOT_FOUND' && !res.headersSent) { res.writeHead(404, {'Cache-Control':'private, no-store','Content-Type':'text/plain; charset=utf-8'});res.end('Not Found\n');return; }
   console.error(error instanceof Error ? error.message : "GATEWAY_REQUEST_FAILED");
@@ -337,8 +414,10 @@ function failed(res: ServerResponse, error: unknown) {
   else res.destroy();
 }
 const server = createServer(async (req, res) => {
+  const erpxInternalRedirect = erpxInternalRedirectLocation(req);
+  if (erpxInternalRedirect) { res.writeHead(307, { Location: erpxInternalRedirect, 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }); res.end(); return; }
   const profile = originProfile();
-  const browserAccount = accountNativeRoute(req.url ?? '/') && browserAccountTransportOptions(environment, options.port);
+  const browserAccount = accountGatewayRoute(req.url ?? '/', environment) && browserAccountTransportOptions(environment, options.port);
   if (browserAccount && req.headers.host === new URL(browserAccount.browserLoopbackOrigin).host) {
     await proxyNativeAccount({ ...browserAccount, req, res }).catch(error => failed(res, error));
     return;
@@ -360,13 +439,148 @@ const server = createServer(async (req, res) => {
     if(retired){settings();res.writeHead(retired.status,retired.headers);res.end(retired.body);return;}
   }catch(error){failed(res,error);return;}
   const nativeBase = nativeApiBase(environment);
+  const assetsBridgeEnabled = environment.ERPX_DEV_BRIDGE_ASSETS === "enabled";
+  const legalBridgeEnabled = environment.ERPX_DEV_BRIDGE_LEGAL === "enabled";
+  const customerPortalBridgeEnabled = environment.ERPX_DEV_BRIDGE_CUSTOMER_PORTAL === "enabled";
+  const projectsBridgeEnabled = environment.ERPX_DEV_BRIDGE_PROJECTS === "enabled";
+  const financeReportsCompanyBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY === "enabled";
+  const financeSalesReceiptBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT === "enabled";
+  const financeSalesReceiptAnyHoldingBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_ANY_HOLDING === "enabled";
+  const financeSalesReceiptListBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST === "enabled";
+  const marketingLandingBridgeEnabled = environment.ERPX_DEV_BRIDGE_MARKETING_LANDING === "enabled";
   const requestUrl = req.url ?? "/";
   if (nativeBase && readinessPath(requestUrl)) {
     try { target(req); } catch (error) { failed(res, error); return; }
     await proxyOperatorReadiness(nativeBase, req.method, res);
     return;
   }
-  if (accountNativeRoute(requestUrl)) {
+  const pmsRecordSlug = pmsRecordPathSlug(requestUrl);
+  const hostHeaderCount = req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === "host").length;
+  if (pmsRecordSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== pmsRecordSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const supportSlug = supportPathSlug(requestUrl);
+  if (supportSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== supportSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const assetsRegisterSlug = assetsBridgeEnabled ? assetsRegisterPathSlug(requestUrl) : null;
+  if (assetsRegisterSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== assetsRegisterSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const legalRecordSlug = legalBridgeEnabled ? legalRecordPathSlug(requestUrl) : null;
+  if (legalRecordSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== legalRecordSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const customerPortalSlug = customerPortalBridgeEnabled ? customerPortalPathSlug(requestUrl) : null;
+  if (customerPortalSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== customerPortalSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const projectsPageSlug = projectsBridgeEnabled ? projectsPagePathSlug(requestUrl) : null;
+  if (projectsPageSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== projectsPageSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const accountCanonicalLocation = accountRecoveryCanonicalLocation(requestUrl, accountDevelopmentOrigin(profile));
+  if (accountCanonicalLocation && req.headers.host === new URL(accountDevelopmentOrigin(profile)).host) {
+    if (hostHeaderCount !== 1) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    res.writeHead(303, { Location: accountCanonicalLocation, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
+    res.end();
+    return;
+  }
+  const accountLoginUrl = accountLoginBundleUrl(requestUrl);
+  if (accountLoginUrl && req.headers.host === new URL(accountDevelopmentOrigin(profile)).host) {
+    if (hostHeaderCount !== 1) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!nativeBase) { nativeApiError(res, 503, "NATIVE_ACCOUNT_LOGIN_UNAVAILABLE", "The native account login page is unavailable."); return; }
+    await proxyShellBundle({ base: nativeBase, req, res, url: accountLoginUrl }).catch(error => failed(res, error));
+    return;
+  }
+  if (isShellBundlePath(requestUrl)
+    || isPmsRecordShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)
+    || isSupportShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)
+    || (assetsBridgeEnabled && isAssetsRegisterShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))
+    || (legalBridgeEnabled && isLegalRecordShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))
+    || (customerPortalBridgeEnabled && isCustomerPortalShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))
+    || (projectsBridgeEnabled && isProjectsPageShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))) {
+    const loopbackHost = [`127.0.0.1:${options.port}`, `localhost:${options.port}`, `[::1]:${options.port}`].includes(req.headers.host ?? "");
+    const allowed = !!holdingHostForProfile(req.headers.host, profile) || !!appForHost(req.headers.host ?? "", environment, profile) || loopbackHost;
+    if (!allowed) { nativeApiError(res, 404, "NOT_FOUND", "Not found."); return; }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!nativeBase) { nativeApiError(res, 503, "NATIVE_SHELL_BUNDLE_UNAVAILABLE", "The native shell bundle is unavailable."); return; }
+    await proxyShellBundle({ base: nativeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
+    return;
+  }
+  if (edgeSsoDelegated(environment, req.headers.host, req.method, requestUrl)) {
+    await proxyEdgeSso({ base: edgeBase, req, res }).catch(error => failed(res, error));
+    return;
+  }
+  const reportsRoute = financeReportsCompanyRoute({ url: requestUrl, holdingSlug: holdingHostForProfile(req.headers.host, profile)?.holdingSlug, env: environment });
+  if (reportsRoute) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== reportsRoute.holdingSlug) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!financeReportsEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_REPORTS_COMPANY_UNAVAILABLE", "The native finance reports company page is unavailable."); return; }
+    await proxyShellBundle({ base: financeReportsEdgeBase, req, res, url: reportsRoute.url }).catch(error => failed(res, error));
+    return;
+  }
+  if (financeReportsCompanyBridgeEnabled && (financeReportsCompanyPageSlug(requestUrl) !== null || isFinanceReportsCompanyShortPath(requestUrl))) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  if (financeSalesReceiptBridgeEnabled && financeSalesReceiptPagePath(requestUrl)) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== 'acme') {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!financeSalesReceiptEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_SALES_RECEIPT_UNAVAILABLE", "The native finance sales receipt page is unavailable."); return; }
+    await proxyShellBundle({ base: financeSalesReceiptEdgeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
+    return;
+  }
+  const financeSalesReceiptAnyHoldingSlug = financeSalesReceiptAnyHoldingBridgeEnabled ? financeSalesReceiptSlug(requestUrl) : null;
+  if (financeSalesReceiptAnyHoldingSlug !== null) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== financeSalesReceiptAnyHoldingSlug) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!financeSalesReceiptEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_SALES_RECEIPT_UNAVAILABLE", "The native finance sales receipt page is unavailable."); return; }
+    await proxyShellBundle({ base: financeSalesReceiptEdgeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
+    return;
+  }
+  const receiptListRoute = financeSalesReceiptListRoute({ url: requestUrl, holdingSlug: holdingHostForProfile(req.headers.host, profile)?.holdingSlug, env: financeSalesReceiptListBridgeEnabled || financeSalesReceiptAnyHoldingBridgeEnabled ? { ...environment, ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST: "enabled" } : environment });
+  if (receiptListRoute && (financeSalesReceiptListBridgeEnabled || receiptListRoute.alias === 'scoped')) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== receiptListRoute.holdingSlug) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!financeSalesReceiptEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_SALES_RECEIPT_UNAVAILABLE", "The native finance sales receipt page is unavailable."); return; }
+    await proxyShellBundle({ base: financeSalesReceiptEdgeBase, req, res, url: receiptListRoute.url }).catch(error => failed(res, error));
+    return;
+  }
+  if ((financeSalesReceiptListBridgeEnabled && (financeSalesReceiptListSlug(requestUrl) !== null || isFinanceSalesReceiptListShortPath(requestUrl))) || (financeSalesReceiptAnyHoldingBridgeEnabled && financeSalesReceiptListSlug(requestUrl) !== null)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const marketingLandingSlug = marketingLandingBridgeEnabled ? marketingLandingPageSlug(requestUrl) : null;
+  if (marketingLandingSlug !== null) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== marketingLandingSlug) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!marketingLandingEdgeBase) { nativeApiError(res, 503, "NATIVE_MARKETING_LANDING_UNAVAILABLE", "The native marketing landing page is unavailable."); return; }
+    await proxyShellBundle({ base: marketingLandingEdgeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
+    return;
+  }
+  const accountRoute = accountGatewayRoute(requestUrl, environment);
+  const holdingPlatformAuthWrite = accountRoute === 'auth-write' && !!nativeBase
+    && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
+    && !!holdingHostForProfile(req.headers.host, profile)
+    && nativeApiPath(environment, requestUrl, req.headers.host, req.method);
+  if (accountRoute && !holdingPlatformAuthWrite) {
     const accountOrigin = accountDevelopmentOrigin(profile);
     const transport = accountNativeTransportOptions(environment.ERPX_NATIVE_ACCOUNT_SESSION_CONFIG, accountOrigin,
       activeHoldingHosts(profile).map(entry => `https://${entry.hostname}`));
@@ -466,7 +680,13 @@ const server = createServer(async (req, res) => {
     return;
   }
   const read = directHoldingResourceRoute(transport?.[2] ?? requestUrl, req.method);
-  if (read) {
+  const assetsNativeRead = !!read && read.resource === "assets" && !!nativeBase
+    && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
+    && !!holdingHostForProfile(req.headers.host, profile)
+    && holding?.holdingSlug === read.holdingSlug
+    && (transport?.[2] ?? requestUrl).split('?')[0] === `/api/v1/holdings/${read.holdingSlug}/assets`
+    && nativeApiPath(environment, transport?.[2] ?? requestUrl, req.headers.host, req.method);
+  if (read && !assetsNativeRead) {
     if (holding?.holdingSlug !== read.holdingSlug ||
         (transport && !directHoldingResourceAppAllowed(read.resource, transport[1]!))) {
       res.writeHead(404, { 'Cache-Control': 'private, no-store', 'Content-Type': 'text/plain; charset=utf-8' });
@@ -537,7 +757,13 @@ const server = createServer(async (req, res) => {
     }
     if (useLegacyMethods) return respondToSupplierBillPolicyMethod(res, req.method);
   }
-  if (cutover === "native-private-read") {
+  const priceListWorkspaceNativeRead = cutover === "native-private-read" && !!nativeBase
+    && req.headers.host !== new URL(accountDevelopmentOrigin(profile)).host
+    && !!holdingHostForProfile(req.headers.host, profile)
+    && !!scoped && !!holding
+    && scoped.url.split('?')[0] === `/api/v1/holdings/${holding.holdingSlug}/sales/price-list-workspace`
+    && nativeApiPath(environment, scoped.url, req.headers.host, req.method);
+  if (cutover === "native-private-read" && !priceListWorkspaceNativeRead) {
     nativeApiError(res, 404, "NOT_FOUND", "Not found.");
     return;
   }
@@ -590,11 +816,12 @@ const server = createServer(async (req, res) => {
         else if (cutover === "commerce-posting-setup") nativeApiError(res, 503, "COMMERCE_POSTING_SETUP_UNAVAILABLE", "The Commerce posting setup is unavailable.");
         else if (cutover === "manufacturing-posting-setup") nativeApiError(res, 503, "MANUFACTURING_POSTING_SETUP_UNAVAILABLE", "The Manufacturing posting setup is unavailable.");
         else if (cutover === "navigation-command") nativeApiError(res, 503, "NATIVE_WORK_NAVIGATION_UNAVAILABLE", "The native Work navigation is unavailable.");
+        else if (cutover === "crm-command") nativeApiError(res, 503, "NATIVE_CRM_UNAVAILABLE", "The native CRM service is unavailable.");
         else if (cutover === "quality-read" || cutover === "quality-command" || cutover === "quality-missing") nativeQualityUnavailable(res);
         else nativeApiError(res, 503, "NATIVE_RECORD_REGISTRY_UNAVAILABLE", "The native Records registry is unavailable.");
       } else {
         await proxyNativeApi({ base: nativeBase, environment, req, res, url: nativeUrl, workspace: cutover && scoped ? scoped.workspace : undefined,
-          contextGuard: cutover === "social" || cutover === "plugins" || cutover === "navigation-command" || cutover === "quotation-summary" || cutover === "commerce-order-transition" || cutover === "commerce-order-reservations" || cutover === "commerce-sales-service-products" || cutover === "commerce-posting-setup" || cutover === "manufacturing-posting-setup" || cutover === "request-preview" || cutover === "handover-ack" || cutover === "supplier-bill-policy" || cutover === "guided-intake" || cutover === "member-profile" || cutover === "member-profile-view" ? cutover : undefined,
+          contextGuard: cutover === "social" || cutover === "plugins" || cutover === "navigation-command" || cutover === "quotation-summary" || cutover === "commerce-order-transition" || cutover === "commerce-order-reservations" || cutover === "commerce-sales-service-products" || cutover === "commerce-posting-setup" || cutover === "manufacturing-posting-setup" || cutover === "request-preview" || cutover === "handover-ack" || cutover === "supplier-bill-policy" || cutover === "guided-intake" || cutover === "member-profile" || cutover === "member-profile-view" || cutover === "crm-command" ? cutover : undefined,
           requiresSession: (cutover === "routine-templates" || cutover === "routine-schedules") && ["GET", "HEAD"].includes(req.method ?? ""),
           recordAction: cutover === "record-action", routineCommand: cutover === "routine-command", qualityRead: cutover === "quality-read", qualityCommand: cutover === "quality-command", qualityMissing: cutover === "quality-missing" });
       }

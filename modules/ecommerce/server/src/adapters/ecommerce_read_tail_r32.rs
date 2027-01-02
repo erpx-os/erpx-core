@@ -31,7 +31,11 @@ pub fn ecommerce_read_tail_r32_sources() -> &'static EcommerceReadTailR32Sources
 /// target type is a closed discriminator; unknown targets stay unsupported.
 pub fn attachment_version_step(target_type: &str) -> Option<&'static str> {
     match target_type {
-        "ecommerce_listing" => Some(LISTING_VERSION_STEP),
+        "ecommerce_listing" => Some(
+            ecommerce_read_tail_r32_sources()
+                .ecommerce_listing_version_step
+                .as_str(),
+        ),
         _ => None,
     }
 }

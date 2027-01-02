@@ -47,7 +47,15 @@ describe('Identity access read-tail r23 project authority probe family', () => {
       'idNameEmailByUserIdsSql', 'publishedRoleSql', 'grantProbeSql',
       'sessionByUserSql', 'sessionExistsSql',
     ]) expect((helperSrc.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length, h).toBe(0);
-    expect((helperSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    const plan = readAbsent('adapters/control_read_plan.rs');
+    expect(plan).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe"');
+    expect(plan).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =');
+    expect(plan.match(/pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?');
+    expect(plan.match(/pub const SQL_REVOKED_SESSION_QUERY: &str =\s*\n\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g, '"')).toBe('SELECT 1 FROM iam_revoked_sessions WHERE session_id=$1 AND company_id=$2 AND user_id=$3');
+    const authority = readAbsent('adapters/record-source-authority.ts');
+    expect(authority).toContain("NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((authority.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r18.ts').match(/export const userAttributeByIdSql =/g) ?? []).length).toBe(0);
     expect((readAbsent('adapters/identity-user-projection-family-r21.ts').match(/export const userAttributeByIdExtendedSql =/g) ?? []).length).toBe(0);
   });

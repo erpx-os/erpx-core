@@ -1,4 +1,5 @@
 pub mod access_event;
+pub mod access_event_backend;
 pub mod approve_target;
 pub mod admin_command;
 pub mod admin_command_http;
@@ -22,6 +23,7 @@ pub mod forecast_read;
 pub mod holding_target_http;
 pub mod invoice;
 pub mod invoice_http;
+pub mod jobs;
 pub mod payment_command;
 pub mod payment_command_http;
 pub mod retry_job;
@@ -40,5 +42,6 @@ pub mod target_rollout;
 pub mod target_rollout_http;
 pub mod workspace;
 pub mod native_lane_38;
+pub mod owner_write_execute;
 pub mod native_r3_platform_billing_target { pub use crate::adapters::native_r3_platform_billing_target::*; }
 pub mod platform_accounts_http { pub use crate::adapters::platform_accounts_http::*; }

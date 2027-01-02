@@ -17,10 +17,11 @@ mod http;
 mod postgres;
 
 pub use application::{
-    BankPort, FailClosedBank, FailClosedJournal, FailClosedModule, FailClosedMoney,
-    FailClosedStatutory, JournalPort, ModulePort, MoneyPort, RemitFuture, RemitPorts, RemitReads,
-    RemitUnit, StatBankTxRow, StatutoryPort, ignore_bank_evidence, import_bank_evidence,
-    key_invalid, remit_other, remit_statutory,
+    BankPort, CommitIgnore, CommitImport, CommitOther, CommitStatutory, FailClosedBank,
+    FailClosedJournal, FailClosedModule, FailClosedMoney, FailClosedStatutory, JournalPort,
+    JournalReq, ModulePort, MoneyPort, MoneyReq, RemitFuture, RemitPorts, RemitReads, RemitUnit,
+    StatBankTxRow, StatutoryPort, ignore_bank_evidence, import_bank_evidence, key_invalid,
+    remit_other, remit_statutory,
 };
 pub use domain::{
     BANK_MARKER, Balance, BankIgnoreInput, BankIgnoreResult, BankImportInput, BankImportPlan,

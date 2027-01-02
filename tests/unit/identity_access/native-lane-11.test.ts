@@ -39,7 +39,7 @@ const config = (holdings: unknown = undefined) =>
       ],
   });
 
-const actor: NativeLane11Actor = { holdingId: "h001", holdingSlug: "acme", companyId: "acme:co" };
+const actor: NativeLane11Actor = { holdingId: "h001", holdingSlug: "acme", companyId: "acme:co", userId: "owner-1" };
 const identityIdsPayload = { identityIds: ["user", "alias"] };
 const principalsPayload = {
   principals: [
@@ -88,7 +88,16 @@ it("reads native identity ids from the WorkContext-selected Holding with the pin
   expect(headers.get("host")).toBe("acme.jesadakorn.com");
   expect(headers.get("origin")).toBe("https://acme.jesadakorn.com");
   expect(headers.get("x-erpx-context-company")).toBe("acme:co");
+  expect(headers.get("x-erpx-context-user")).toBe("owner-1");
   expect(JSON.parse(String(init.body))).toEqual({ ids: ["user"] });
+});
+
+it("omits the context user header when the actor carries no user id", async () => {
+  vi.stubEnv("ERPX_NATIVE_IDENTITY_ACCESS_LANE_11_CONFIG", config());
+  const fetchMock = stubTransport(identityIdsPayload);
+  await nativeIdentityIds({ holdingId: "h001", holdingSlug: "acme", companyId: "acme:co" }, ["user"]);
+  const init = fetchMock.mock.calls[0][1] as RequestInit;
+  expect((init.headers as Headers).get("x-erpx-context-user")).toBeNull();
 });
 
 it("selects each of the three registered Holdings and never a first-holding default", async () => {

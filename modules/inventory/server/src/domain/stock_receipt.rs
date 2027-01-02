@@ -296,7 +296,7 @@ fn optional(value: &Option<String>, max: usize) -> Result<Option<String>, Busine
         None => Ok(None),
         Some(text) if text.is_empty() => Ok(None),
         Some(text)
-            if text.len() <= max && super::service_initial_physical_count::valid_date(text) =>
+            if text.chars().count() <= max && super::service_initial_physical_count::valid_date(text) =>
         {
             Ok(Some(text.clone()))
         }
@@ -308,7 +308,7 @@ fn optional(value: &Option<String>, max: usize) -> Result<Option<String>, Busine
 }
 
 fn plan_id(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max
+    !value.is_empty() && value.chars().count() <= max
 }
 
 /// Revalidate a receipt plan at the write boundary. `prepare_stock_receipt`
@@ -582,7 +582,7 @@ pub fn prepare_stock_receipt(
             "The purchase order changed. Reload its current receipt sources.",
         ));
     }
-    if input.date.is_empty() || input.date.len() > 40 || input.date < source.order.order_date {
+    if input.date.is_empty() || input.date.chars().count() > 40 || input.date < source.order.order_date {
         return Err(invalid(
             "INVALID_COMPLETION_DATE",
             "The receipt date cannot precede the order date.",
@@ -823,18 +823,31 @@ pub fn prepare_stock_receipt(
     Ok(plan)
 }
 
+pub struct QualityRequestInput<'a> {
+    pub allocation_id: String,
+    pub fulfillment_id: &'a str,
+    pub command_key: &'a str,
+    pub line_index: usize,
+    pub actor_id: &'a str,
+    pub now: i64,
+    pub lot_id: String,
+}
+
 pub fn quality_request(
     plan: &StockReceiptPlan,
     line: &StockReceiptLinePlan,
     allocation: &StockReceiptAllocationPlan,
-    allocation_id: String,
-    fulfillment_id: &str,
-    command_key: &str,
-    line_index: usize,
-    actor_id: &str,
-    now: i64,
-    lot_id: String,
+    input: QualityRequestInput<'_>,
 ) -> Option<StockReceiptQualityRequest> {
+    let QualityRequestInput {
+        allocation_id,
+        fulfillment_id,
+        command_key,
+        line_index,
+        actor_id,
+        now,
+        lot_id,
+    } = input;
     if allocation.disposition != ReceiptDisposition::Quarantine {
         return None;
     }

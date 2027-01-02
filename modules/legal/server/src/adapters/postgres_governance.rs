@@ -84,23 +84,30 @@ async fn company_lock_sql(
 impl LegalGovernancePorts for PgLegalGovernance<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> GovernanceFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
+            if !crate::adapters::postgres_operations::receipt_matches(
+                &row,
+                actor,
+                request_hash,
+                operation,
+                aggregate,
+            ) {
                 return Err(conflict(
                     "IDEMPOTENCY_CONFLICT",
                     "This command key belongs to a different request.",
@@ -146,6 +153,23 @@ impl LegalGovernancePorts for PgLegalGovernance<'_> {
                 state: row.try_get("state")?,
                 version: row.try_get("version")?,
             }))
+        })
+    }
+
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        user_id: &'a str,
+    ) -> GovernanceFuture<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            let same: bool = sqlx::query_scalar("SELECT iam_same_person($1,$2,$3)")
+                .bind(actor.user_id.as_str())
+                .bind(user_id)
+                .bind(actor.company_id.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?;
+            Ok(same)
         })
     }
 

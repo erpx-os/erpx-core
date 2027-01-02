@@ -7,7 +7,7 @@ import {RecordScopeProvider} from "@erpx/records-ui/public/client";
 import {createElement as h,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {productNavigationHref,productHrefString,frontProductLaunchTarget,isProductHandoffHref,type ProductNavigationScope} from '@erpx/work-projection-ui/lib/product-navigation';
-import {AppsHomeLink,ProductLinkEnvironment,ProductWorkLinks,useProductNavigationScope} from '@erpx/platform-workplace/components/product-link-context';
+import {AppsHomeLink,ProductLinkEnvironment,ProductWorkLinks,useProductNavigationScope,useWorkspacePathname} from '@erpx/platform-workplace/components/product-link-context';
 import WorkspaceLink from '@erpx/platform-workplace/components/workspace-link';
 import {useRouter as useDestinationRouter} from '@erpx/platform-shared-ui/lib/destination-router';
 const linkMocks=vi.hoisted(()=>({push:vi.fn(),replace:vi.fn(),dirty:vi.fn(()=>false),dispatch:vi.fn()}));
@@ -461,4 +461,11 @@ it("retains selected subjects, repeated filters and fragments when legacy People
 
 it("keeps external team filters on the relationship owner instead of opening an employee team",()=>{
  expect(canonicalUiHref(`${base}/people?view=external&section=users&team=vendor-team&q=alex&status=active`)).toBe(`${base}/people-organization/people/external/users?team=vendor-team&q=alex&status=active`);
+});
+
+it('resolves the visible workspace path for scoped server navigation without replacing the unscoped route',()=>{
+ function Path(){return h('span',null,useWorkspacePathname());}
+ const scoped=h(ProductLinkEnvironment,{audience:null,holdingSlug:'acme',initialPathname:'/bangkok/accounting/finance',children:h(Path)});
+ expect(renderToStaticMarkup(scoped)).toBe('<span>/holdings/acme/branches/bangkok/departments/accounting/finance/documents</span>');
+ expect(renderToStaticMarkup(h(Path))).toBe('<span>/holdings/acme/services/assets/register</span>');
 });

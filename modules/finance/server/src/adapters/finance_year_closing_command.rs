@@ -32,10 +32,14 @@
 //!   (`package_id` FK to `finance_statement_packages`), which a
 //!   closing id cannot satisfy; this owner writes
 //!   `finance_year_closing_events` directly (FIND-1 / W-YC-EVENT).
-//! - the TS `prepareMoney` step on post builds a money-snapshot
-//!   statement and discards it (validation only); this owner runs
-//!   the same validation gate and writes no snapshot row
-//!   (FIND-2 / W-YC-MONEY).
+//! - the TS `prepareMoney` step on post discards the returned
+//!   sequencing statement after `snapshotMoney` has already
+//!   executed the snapshot insert through System; this owner
+//!   persists the same snapshot row on its own unit through the
+//!   shared money-snapshot producer. After flushing deferred
+//!   effects and verifying the saved receipt, it rechecks the
+//!   quote and snapshot so the journal, event and money roll back
+//!   together (FIND-2 / W-YC-MONEY).
 //! The post journal reuses the landed C5c posted-journal insert
 //! (`insert_posted_journal` in
 //! `finance_billing_correction_command`), inserted BEFORE the
@@ -54,7 +58,12 @@
 use super::finance_billing_correction_command::{
     insert_posted_journal, sha256_hex, JournalLineDraft,
 };
+use super::finance_deferred_effects::flush_finance_deferred_effects;
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
+use super::money_snapshot::{
+    MoneySnapshotInput, RetainedMoneySnapshot, lock_money_snapshot_sources,
+    prepare_money_snapshot,
+};
 use super::native_finance_lock_sql::{lock_statement, FINANCE_LOCK_REPORTING_REVISIONS_ROWU};
 use super::native_finance_read_sql::{
     guard_statement, read_statement, FINANCE_RD_REPORTING_SOURCE_LINES, FINANCE_RD_REPORT_TOTALS,
@@ -62,9 +71,10 @@ use super::native_finance_read_sql::{
     RD_REPORT_PROFILE, RD_REPORT_REVISION, RD_REPORT_YEAR_CLOSING,
 };
 use crate::application::finance_owner_write::{execute_command, OwnerWriteRepository};
-use crate::domain::company_money::{resolve_manual_rate, FinanceCollation};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, TimestampMillis,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, Row};
@@ -74,6 +84,14 @@ pub(crate) type Error = PgTransactionError<BusinessError>;
 const RECEIPT_KIND: &str = "finance_command_receipt";
 const MAX_SAFE: i128 = 9_007_199_254_740_991;
 const PREPARE_OPERATION: &str = "finance.year-close.prepare";
+
+struct FixedClock(TimestampMillis);
+
+impl Clock for FixedClock {
+    fn now(&self) -> TimestampMillis {
+        self.0
+    }
+}
 
 fn decide_operation(action: &str) -> String {
     format!("finance.year-close.{action}")
@@ -218,7 +236,7 @@ pub struct SourceLineRow {
     pub version: i64,
     pub entry_date: String,
     pub source_type: String,
-    pub source_id: String,
+    pub source_id: Option<String>,
     pub currency: String,
     pub fx_rate_micros: i64,
     pub line_id: String,
@@ -315,8 +333,9 @@ pub async fn lock_finance_year_closing_command_sources(c: &mut PgConnection) -> 
     sqlx::query(
         "LOCK TABLE finance_year_closings,finance_year_closing_events,finance_charts,finance_accounts,finance_accounting_profiles,finance_reporting_revisions,finance_periods,finance_journals,finance_journal_lines IN SHARE MODE",
     )
-    .execute(c)
+    .execute(&mut *c)
     .await?;
+    lock_money_snapshot_sources(c).await?;
     Ok(())
 }
 
@@ -335,7 +354,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && time::Date::parse(
             value,
             &time::macros::format_description!("[year]-[month]-[day]"),
@@ -605,7 +624,6 @@ fn authority_value(actor: &FinanceYearClosingCommandActor) -> Value {
 struct ReceiptRow {
     operation: String,
     request_hash: String,
-    record_id: String,
     result_json: String,
 }
 
@@ -625,7 +643,6 @@ async fn read_receipt(
             Ok(ReceiptRow {
                 operation: row.try_get("operation")?,
                 request_hash: row.try_get("request_hash")?,
-                record_id: row.try_get("record_id")?,
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")?
                     .ok_or_else(unavailable)?,
@@ -654,33 +671,48 @@ async fn replay(
     Ok(Some(receipt.result_json))
 }
 
+struct ReceiptCommit<'a, T> {
+    actor: &'a FinanceYearClosingCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 /// Commit the workflow receipt envelope through the admitted
 /// `finance_command_receipt` kind (landed C5c shape; the
 /// closing/event writes above use typed binds).
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &FinanceYearClosingCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
-) -> Result<T, Error>
+async fn commit_receipt<T>(c: &mut PgConnection, p: &ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = *p;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
+    let authority = authority_value(actor);
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
         envelope.record_id = Some(record_id.to_owned());
         envelope.request_hash = Some(request_hash.to_owned());
         envelope.result = Some(expected.clone());
-        envelope.authority = Some(authority_value(actor));
+        envelope.authority = Some(authority.clone());
     }
     let values = vec![
         json!(operation),
@@ -694,8 +726,38 @@ where
     ];
     let outcome = execute_command(RECEIPT_KIND, values, command.as_str(), now, &mut repository)
         .await
-        .map_err(Error::from)?;
+        .map_err(|error| {
+            if error.code == "FINANCE_OWNER_WRITE_UNAVAILABLE" {
+                unavailable()
+            } else {
+                Error::from(error)
+            }
+        })?;
     if outcome.result.as_ref() != Some(&expected) {
+        return Err(unavailable());
+    }
+
+    // Execute book projections before the remaining deferred triggers.
+    // The owner result echoes the envelope. Check the actual locked row
+    // before the caller rechecks the retained quote and snapshot.
+    flush_finance_deferred_effects(c).await?;
+    let saved = sqlx::query(
+        "SELECT 1 FROM public.command_receipts \
+         WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND request_hash=$4 \
+         AND record_id=$5 AND result_json::jsonb=$6::jsonb AND created_at=$7 \
+         AND authority_json::jsonb=$8::jsonb FOR UPDATE",
+    )
+    .bind(command.as_str())
+    .bind(operation)
+    .bind(&actor.user_id)
+    .bind(request_hash)
+    .bind(record_id)
+    .bind(&expected)
+    .bind(now)
+    .bind(&authority)
+    .fetch_optional(&mut *c)
+    .await?;
+    if saved.is_none() {
         return Err(unavailable());
     }
     Ok(result.clone())
@@ -726,7 +788,31 @@ async fn plan_sql(kind: &str, binds: usize) -> Result<String, Error> {
 
 /// Recheck one retained guard condition on this unit
 /// (landed D3 shape). A false condition fails closed 503.
-async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<&str>) -> Result<bool, Error> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GuardBind {
+    Text(String),
+    I64(i64),
+}
+
+impl From<&str> for GuardBind {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<String> for GuardBind {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<i64> for GuardBind {
+    fn from(value: i64) -> Self {
+        Self::I64(value)
+    }
+}
+
+async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<GuardBind>) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
@@ -734,7 +820,10 @@ async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<&str>) -> Result<
     let sql = format!("SELECT ({})", postgres_sql(guard.condition));
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for bind in binds {
-        query = query.bind(bind);
+        query = match bind {
+            GuardBind::Text(value) => query.bind(value),
+            GuardBind::I64(value) => query.bind(value),
+        };
     }
     let holds: bool = query.fetch_one(&mut *c).await?.try_get(0)?;
     Ok(holds)
@@ -763,34 +852,51 @@ async fn lock_revision_row(c: &mut PgConnection, chart_id: &str) -> Result<(), E
     Ok(())
 }
 
-/// TS `prepareMoney` validation gate on post (FIND-2): the TS
-/// step builds a money-snapshot statement and DISCARDS it, so
-/// only its validations are observable — the hardcoded scale
-/// 2 (unreachable after the journal scale gate) and a USD
-/// manual-rate existence check for non-USD base currencies.
-/// This gate replicates the rate existence check only and
-/// writes no snapshot row. The discarded conversion result
-/// (and any malformed-quote surface) is probed (W-YC-MONEY).
-async fn money_snapshot_gate(
+/// Persist the post money snapshot (FIND-2): preparation
+/// rejects a preexisting source row, `persist` rechecks
+/// absence before inserting, and the caller retains the row
+/// and rechecks it current after the receipt. The currency
+/// detail of `MANUAL_RATE_REQUIRED` is preserved.
+async fn persist_year_closing_money(
     c: &mut PgConnection,
     company: &str,
     currency: &str,
     end_date: &str,
-) -> Result<(), Error> {
-    if currency == "USD" {
-        return Ok(());
-    }
-    let rates = super::company_money_read::company_fx_rates(c, company).await?;
-    let collation = FinanceCollation::english().map_err(|_| unavailable())?;
-    resolve_manual_rate(&rates, currency, end_date, &collation).ok_or_else(|| {
-        invalid(
-            "MANUAL_RATE_REQUIRED",
-            leak(format!(
-                "A confirmed manual {currency}/USD rate is required."
-            )),
-        )
+    closing_id: &str,
+    profit_minor: i64,
+    now: i64,
+) -> Result<RetainedMoneySnapshot, Error> {
+    let company = CompanyId::new(company.to_owned()).map_err(|_| unavailable())?;
+    let clock = FixedClock(TimestampMillis::new(now));
+    let prepared = prepare_money_snapshot(
+        c,
+        &company,
+        MoneySnapshotInput {
+            source_type: "finance_year_closing".to_owned(),
+            source_id: closing_id.to_owned(),
+            amount_kind: "profit_transfer".to_owned(),
+            transaction_date: end_date.to_owned(),
+            currency: currency.to_owned(),
+            currency_scale: Some(2),
+            amount_units: profit_minor,
+        },
+        &clock,
+    )
+    .await
+    .map_err(|error| match error {
+        PgTransactionError::Business(business)
+            if business.code == "MANUAL_RATE_REQUIRED" =>
+        {
+            invalid(
+                "MANUAL_RATE_REQUIRED",
+                leak(format!(
+                    "A confirmed manual {currency}/USD rate is required."
+                )),
+            )
+        }
+        other => other,
     })?;
-    Ok(())
+    prepared.persist(c).await
 }
 
 async fn read_chart(
@@ -889,9 +995,7 @@ async fn read_totals(
                 closing_transfer_minor: row.try_get("closing_transfer_minor")?,
             })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::from)
-}
+        .collect::<Result<Vec<_>, _>>()}
 
 async fn read_evidence(
     c: &mut PgConnection,
@@ -923,9 +1027,7 @@ async fn read_evidence(
                 ordinal: row.try_get("ordinal")?,
             })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::from)
-}
+        .collect::<Result<Vec<_>, _>>()}
 
 async fn read_existing_closing(
     c: &mut PgConnection,
@@ -1212,38 +1314,36 @@ pub async fn prepare_year_closing(
         source_fingerprint: source_fingerprint.clone(),
     };
     let snapshot_json = serde_json::to_string(&snapshot).map_err(|_| unavailable())?;
-    let revision_text = source_revision.to_string();
-    let profile_version_text = profile.version.to_string();
-    let guards: Vec<(&str, Vec<&str>)> = vec![
+    let guards: Vec<(&str, Vec<GuardBind>)> = vec![
         (
             "finance_guard_reporting_revision",
-            vec![prepared.chart_id.as_str(), revision_text.as_str()],
+            vec![prepared.chart_id.as_str().into(), source_revision.into()],
         ),
         (
             "finance_guard_reporting_profile",
             vec![
-                profile.id.as_str(),
-                actor.company_id.as_str(),
-                prepared.chart_id.as_str(),
-                profile_version_text.as_str(),
+                profile.id.as_str().into(),
+                actor.company_id.as_str().into(),
+                prepared.chart_id.as_str().into(),
+                profile.version.into(),
             ],
         ),
         (
             "finance_guard_earlier_periods_closed",
             vec![
-                actor.company_id.as_str(),
-                prepared.period_id.as_str(),
-                prepared.end_date.as_str(),
-                prepared.start_date.as_str(),
+                actor.company_id.as_str().into(),
+                prepared.period_id.as_str().into(),
+                prepared.end_date.as_str().into(),
+                prepared.start_date.as_str().into(),
             ],
         ),
         (
             "finance_guard_year_draft_journals",
             vec![
-                actor.company_id.as_str(),
-                prepared.chart_id.as_str(),
-                prepared.start_date.as_str(),
-                prepared.end_date.as_str(),
+                actor.company_id.as_str().into(),
+                prepared.chart_id.as_str().into(),
+                prepared.start_date.as_str().into(),
+                prepared.end_date.as_str().into(),
             ],
         ),
     ];
@@ -1302,16 +1402,74 @@ pub async fn prepare_year_closing(
     let request_hash = fingerprint(actor, PREPARE_OPERATION, &id, &input_json);
     commit_receipt(
         c,
-        actor,
-        PREPARE_OPERATION,
-        &id,
-        1,
-        &request_hash,
-        command,
-        now,
-        &result,
+        &ReceiptCommit {
+            actor,
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct DecideYearClosing<'a> {
+    pub actor: &'a FinanceYearClosingCommandActor,
+    pub facts: &'a FinanceYearClosingCommandFacts,
+    pub command: &'a CommandKey,
+    pub closing_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ReportingDecisionInput,
+    pub now: i64,
+}
+
+/// Post-only commit guards (legacy `sourceGuards` plus the
+/// closing-period and earlier-periods guards): the final
+/// period must still be open ending on the fiscal year-end
+/// and no other overlapping period may remain unclosed.
+/// Legacy `reject`/`cancel` carry none of these; only the
+/// draft-version guard applies to them. Rechecked before
+/// the post journal insert, whose own rows would otherwise
+/// bump the reporting revision past `source_revision`.
+fn post_commit_guards(
+    action: &str,
+    row: &ClosingRow,
+    company: &str,
+) -> Vec<(&'static str, Vec<GuardBind>)> {
+    if action != "post" {
+        return Vec::new();
+    }
+    vec![
+        (
+            "finance_guard_reporting_revision",
+            vec![row.chart_id.clone().into(), row.source_revision.into()],
+        ),
+        (
+            "finance_guard_reporting_profile",
+            vec![
+                row.profile_id.clone().into(),
+                company.into(),
+                row.chart_id.clone().into(),
+                row.profile_version.into(),
+            ],
+        ),
+        (
+            "finance_guard_period_open_end_date",
+            vec![row.period_id.clone().into(), company.into(), row.end_date.clone().into()],
+        ),
+        (
+            "finance_guard_earlier_periods_closed",
+            vec![
+                company.into(),
+                row.period_id.clone().into(),
+                row.end_date.clone().into(),
+                row.start_date.clone().into(),
+            ],
+        ),
+    ]
 }
 
 /// Decide a fiscal year closing (`post` / `reject` / `cancel`)
@@ -1320,23 +1478,28 @@ pub async fn prepare_year_closing(
 /// schema validation, replay, closing row, draft +
 /// expected-version, independent approver (post/reject),
 /// cancel approve recheck, post-only revision recheck,
-/// snapshot parse + transfer lines, post journal (before the
-/// flip, FIND-3) + money gate (validation only, FIND-2),
-/// commit guards, predicated update, decision event (into
-/// `finance_year_closing_events`, FIND-1), receipt. Result
+/// snapshot parse + transfer lines, commit guards, post
+/// journal (before the flip, FIND-3) + money snapshot
+/// retained through deferred effects and receipt verification
+/// (FIND-2), predicated update, decision
+/// event (into `finance_year_closing_events`, FIND-1),
+/// receipt. Result
 /// `{id,status,version:next,profitMinor,journalId}` with
 /// `profitMinor` from the closing row (TS
 /// `Number(row.profit_minor)`).
 pub async fn decide_year_closing(
     c: &mut PgConnection,
-    actor: &FinanceYearClosingCommandActor,
-    facts: &FinanceYearClosingCommandFacts,
-    command: &CommandKey,
-    closing_id: &str,
-    action: &str,
-    input: &ReportingDecisionInput,
-    now: i64,
+    p: &DecideYearClosing<'_>,
 ) -> Result<DecidedYearClosingResult, Error> {
+    let DecideYearClosing {
+        actor,
+        facts,
+        command,
+        closing_id,
+        action,
+        input,
+        now,
+    } = *p;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1444,6 +1607,28 @@ pub async fn decide_year_closing(
             dimensions_json: "{}".to_owned(),
         });
     }
+    if !guard_ok(
+        c,
+        "finance_guard_year_closing_draft_version",
+        vec![
+            closing_id.into(),
+            actor.company_id.as_str().into(),
+            decision.expected_version.into(),
+        ],
+    )
+    .await?
+    {
+        return Err(unavailable());
+    }
+    if action == "post" {
+        lock_revision_row(c, &row.chart_id).await?;
+    }
+    for (kind, binds) in post_commit_guards(action, &row, &actor.company_id) {
+        if !guard_ok(c, kind, binds).await? {
+            return Err(unavailable());
+        }
+    }
+    let mut retained_money: Option<RetainedMoneySnapshot> = None;
     let journal_id = if action == "post" && !lines.is_empty() {
         let memo = format!("Fiscal closing {} to {}", row.start_date, row.end_date);
         let inserted = insert_posted_journal(
@@ -1462,67 +1647,22 @@ pub async fn decide_year_closing(
             now,
         )
         .await?;
-        money_snapshot_gate(c, &actor.company_id, &base_currency, &row.end_date).await?;
+        retained_money = Some(
+            persist_year_closing_money(
+                c,
+                &actor.company_id,
+                &base_currency,
+                &row.end_date,
+                closing_id,
+                snapshot_profit,
+                now,
+            )
+            .await?,
+        );
         Some(inserted)
     } else {
         None
     };
-    let expected_text = decision.expected_version.to_string();
-    if !guard_ok(
-        c,
-        "finance_guard_year_closing_draft_version",
-        vec![
-            closing_id,
-            actor.company_id.as_str(),
-            expected_text.as_str(),
-        ],
-    )
-    .await?
-    {
-        return Err(unavailable());
-    }
-    if action == "post" {
-        lock_revision_row(c, &row.chart_id).await?;
-        let revision_text = row.source_revision.to_string();
-        let profile_version_text = row.profile_version.to_string();
-        let guards: Vec<(&str, Vec<&str>)> = vec![
-            (
-                "finance_guard_reporting_revision",
-                vec![row.chart_id.as_str(), revision_text.as_str()],
-            ),
-            (
-                "finance_guard_reporting_profile",
-                vec![
-                    row.profile_id.as_str(),
-                    actor.company_id.as_str(),
-                    row.chart_id.as_str(),
-                    profile_version_text.as_str(),
-                ],
-            ),
-            (
-                "finance_guard_period_open_end_date",
-                vec![
-                    row.period_id.as_str(),
-                    actor.company_id.as_str(),
-                    row.end_date.as_str(),
-                ],
-            ),
-            (
-                "finance_guard_earlier_periods_closed",
-                vec![
-                    actor.company_id.as_str(),
-                    row.period_id.as_str(),
-                    row.end_date.as_str(),
-                    row.start_date.as_str(),
-                ],
-            ),
-        ];
-        for (kind, binds) in guards {
-            if !guard_ok(c, kind, binds).await? {
-                return Err(unavailable());
-            }
-        }
-    }
     let next = decision.expected_version + 1;
     let updated = sqlx::query(
         "UPDATE finance_year_closings SET status=$1,journal_id=$2,reviewed_by=$3,review_reason=$4,reviewed_at=$5,version=version+1,updated_at=$6 WHERE id=$7 AND company_id=$8 AND status='draft' AND version=$9",
@@ -1566,18 +1706,24 @@ pub async fn decide_year_closing(
         journal_id,
     };
     let request_hash = fingerprint(actor, &operation, closing_id, &input_json);
-    commit_receipt(
+    let result = commit_receipt(
         c,
-        actor,
-        &operation,
-        closing_id,
-        next,
-        &request_hash,
-        command,
-        now,
-        &result,
+        &ReceiptCommit {
+            actor,
+            operation: &operation,
+            record_id: closing_id,
+            version: next,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
     )
-    .await
+    .await?;
+    if let Some(retained) = retained_money {
+        retained.require_current(c).await?;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1704,5 +1850,47 @@ mod tests {
         assert_eq!(flex_i64(&json!("-7")), Some(-7));
         assert_eq!(flex_i64(&json!(1.5)), None);
         assert_eq!(flex_string(&json!("THB")), Some("THB".to_owned()));
+    }
+
+    #[test]
+    fn post_guards_cover_final_open_period_reject_cancel_have_none() {
+        let row = ClosingRow {
+            chart_id: "chart-1".to_owned(),
+            profile_id: "profile-1".to_owned(),
+            profile_version: 2,
+            period_id: "period-1".to_owned(),
+            retained_earnings_account_id: "account-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            source_revision: 3,
+            snapshot_json: "{}".to_owned(),
+            profit_minor: 0,
+            status: "draft".to_owned(),
+            prepared_by: "preparer".to_owned(),
+            version: 1,
+        };
+        let guards = post_commit_guards("post", &row, "company-1");
+        let kinds: Vec<&str> = guards.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "finance_guard_reporting_revision",
+                "finance_guard_reporting_profile",
+                "finance_guard_period_open_end_date",
+                "finance_guard_earlier_periods_closed",
+            ]
+        );
+        assert_eq!(
+            guards[2].1,
+            vec![
+                GuardBind::Text("period-1".to_owned()),
+                GuardBind::Text("company-1".to_owned()),
+                GuardBind::Text("2026-12-31".to_owned())
+            ]
+        );
+        assert_eq!(guards[0].1[1], GuardBind::I64(3));
+        assert_eq!(guards[1].1[3], GuardBind::I64(2));
+        assert!(post_commit_guards("reject", &row, "company-1").is_empty());
+        assert!(post_commit_guards("cancel", &row, "company-1").is_empty());
     }
 }

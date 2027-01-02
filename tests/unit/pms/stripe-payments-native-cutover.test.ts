@@ -13,12 +13,8 @@ const compat = 'apps/compat/src/app/api/v1/holdings/[holdingSlug]/pms/stripe-pay
 const pms = 'apps/pms/src/app/api/v1/holdings/[holdingSlug]/pms/stripe-payments/route.ts';
 
 describe('PromptPay payment-status Next route retirement', () => {
-  it('removes only the status GET from the shared handler and both app stubs', () => {
-    const source = read(route);
-    expect(source).not.toContain('export async function GET');
-    expect(source).not.toContain('nativePaymentStatus');
-    expect(source).toContain('export async function POST');
-    expect(source).toContain('createPmsStripePayment');
+  it('retires the shared Next handler and both app stubs while native owns the status GET', () => {
+    expect(exists(route), route).toBe(false);
     expect(exists(compat), compat).toBe(false);
     expect(exists(pms), pms).toBe(false);
     expect(read('platform/composition/src/private_development_api.rs')).toContain(
@@ -45,7 +41,7 @@ describe('PromptPay payment-status Next route retirement', () => {
     );
   });
 
-  it('keeps the browser status read on the same bounded GET URL while POST stays on Next', () => {
+  it('keeps the browser status read and create on the same bounded URL with the Next handler retired', () => {
     const browser = read('modules/pms/ui/src/components/promptpay-counter.tsx');
     expect(browser).toContain('/pms/stripe-payments?id=${encodeURIComponent(id)}');
     expect(browser).toContain('method: "POST"');

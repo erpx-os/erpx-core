@@ -1,12 +1,12 @@
 //! Portable Customer Authority duplicate-review contract.
-pub use crate::adapters::duplicates::PgCustomerDuplicateReview;
-pub use crate::application::duplicates::{
+pub use crate::duplicates::postgres::PgCustomerDuplicateReview;
+pub use crate::duplicates::app::{
     DuplicateAccessFuture, DuplicateReviewCommandRepository, DuplicateReviewReadRepository,
     change_duplicate_review, duplicate_review_detail, duplicate_review_work,
     duplicate_review_workspace, request_duplicate_review,
 };
-pub use crate::domain::access::AccessActor;
-pub use crate::domain::duplicates::{
+pub use crate::access::model::AccessActor;
+pub use crate::duplicates::model::{
     ChangePlan, DuplicateAction, DuplicateChange, DuplicateReceipt, DuplicateReviewCustomer,
     DuplicateReviewEventRow, DuplicateReviewRequest, DuplicateReviewRow, MAX_EVIDENCE,
     MAX_HISTORY_ROWS, MAX_WORKSPACE_ROWS, MergeBlockers, MergePartyFacts, MergePlan,

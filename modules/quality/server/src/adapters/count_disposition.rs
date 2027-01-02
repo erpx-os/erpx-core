@@ -108,6 +108,7 @@ struct Hold {
     disposition: Option<i64>,
     count_id: Option<String>,
     requester: Option<String>,
+    inspector: Option<String>,
     status: String,
     result: Option<String>,
     version: i64,
@@ -116,7 +117,7 @@ async fn read_hold(
     c: &mut PgConnection,
     facts: &QualityCountDispositionFacts,
 ) -> Result<Option<Hold>, Error> {
-    let row = sqlx::query("SELECT to_jsonb(h)::text image,id,company_id,branch_id,warehouse_id,product_id,reason,due_date,created_by,lot_id,source_type,source_id,spec_id,spec_version::bigint,held_quantity_milli::bigint held,disposition_quantity_milli::bigint disposition,disposition_count_id,disposition_requested_by,status,last_result,version::bigint FROM inventory_quality_holds h WHERE id=$1 AND company_id=$2 AND branch_id=$3 FOR UPDATE")
+    let row = sqlx::query("SELECT to_jsonb(h)::text image,id,company_id,branch_id,warehouse_id,product_id,reason,due_date,created_by,lot_id,source_type,source_id,spec_id,spec_version::bigint,held_quantity_milli::bigint held,disposition_quantity_milli::bigint disposition,disposition_count_id,disposition_requested_by,last_inspector,status,last_result,version::bigint FROM inventory_quality_holds h WHERE id=$1 AND company_id=$2 AND branch_id=$3 FOR UPDATE")
         .bind(&facts.hold_id).bind(&facts.company_id).bind(&facts.branch_id).fetch_optional(c).await?;
     row.map(|r| {
         Ok(Hold {
@@ -138,6 +139,7 @@ async fn read_hold(
             disposition: r.try_get("disposition")?,
             count_id: r.try_get("disposition_count_id")?,
             requester: r.try_get("disposition_requested_by")?,
+            inspector: r.try_get("last_inspector")?,
             status: r.try_get("status")?,
             result: r.try_get("last_result")?,
             version: r.try_get("version")?,
@@ -231,6 +233,15 @@ pub struct RetainedQualityCountDisposition<S: QualityCountDispositionSource> {
     posted_version: i64,
 }
 impl<S: QualityCountDispositionSource> PreparedQualityCountDisposition<S> {
+    pub fn creator_id(&self) -> &str {
+        &self.hold.created_by
+    }
+    pub fn requester_id(&self) -> Option<&str> {
+        self.hold.requester.as_deref()
+    }
+    pub fn inspector_id(&self) -> Option<&str> {
+        self.hold.inspector.as_deref()
+    }
     /// For a post, dispose the parent before Inventory adjusts stock. This UPDATE
     /// does not bump stock version under the current disposition trigger. For a
     /// reject this stage has no effect. The subsequent remaining-hold insert

@@ -14,7 +14,7 @@ function nativeServiceTeamHandlers(db: SqlDatabase) {
             [teamId, scope.company_id],
             db,
         )).results,
-        principals: async (companyId, ids, actor?: ServiceTeamActor) => (await import("@erpx/identity-access-server/public/iam-person")).currentPersonPrincipals(db, companyId, ids, actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId } : undefined), member: (scope, userId) => serviceMember(db, scope, userId) });
+        principals: async (companyId, ids, actor?: ServiceTeamActor) => (await import("@erpx/identity-access-server/public/iam-person")).currentPersonPrincipals(db, companyId, ids, actor?.holdingId && actor.holdingSlug ? { holdingId: actor.holdingId, holdingSlug: actor.holdingSlug, companyId: actor.companyId, userId: actor.userId } : undefined), member: (scope, userId) => serviceMember(db, scope, userId) });
 }
 export async function teamHandlers(db: SqlDatabase, scope: RecordScope, teamId: string | null, actor?: ServiceTeamActor) { return nativeServiceTeamHandlers(db)(scope, teamId, actor); }
 export async function resolveServiceTeam(db: SqlDatabase, scope: RecordScope, category: string, actor?: ServiceTeamActor) {

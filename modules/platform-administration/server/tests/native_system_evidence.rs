@@ -27,8 +27,7 @@ fn actor(permissions: &[&str]) -> SystemEvidenceActor {
 #[derive(Default)]
 struct FakePorts {
     locked: Option<(i64, String)>,
-    replay_result: Option<Value>,
-    replay_conflict: bool,
+    stored_replay: Option<StoredReplay>,
     calls: Mutex<Vec<String>>,
     prepared: Mutex<Vec<(String, String, i64, String)>>,
     advanced_now: Mutex<Vec<Option<i64>>>,
@@ -71,15 +70,10 @@ impl SystemEvidencePorts for FakePorts {
         _operation: &str,
         _record_id: &str,
         _payload: &'a Value,
-    ) -> SystemEvidenceFuture<'a, Option<Value>> {
+    ) -> SystemEvidenceFuture<'a, Option<StoredReplay>> {
         self.calls.lock().unwrap().push("replay".into());
-        Box::pin(async move {
-            if self.replay_conflict {
-                Err(idempotency_conflict())
-            } else {
-                Ok(self.replay_result.clone())
-            }
-        })
+        let stored = self.stored_replay.clone();
+        Box::pin(async move { Ok(stored) })
     }
     fn lock_target<'a>(
         &'a mut self,
@@ -92,15 +86,15 @@ impl SystemEvidencePorts for FakePorts {
     }
     fn prepare<'a>(
         &'a mut self,
-        _actor: &'a SystemEvidenceActor,
-        _target: SystemEvidenceTarget,
-        _id: &'a str,
-        _input: &'a SystemEvidenceInput,
-        version: i64,
-        purpose: &'a str,
-        binding_id: &'a str,
-        key: &'a str,
+        request: EvidencePrepare<'a>,
     ) -> SystemEvidenceFuture<'a, Value> {
+        let EvidencePrepare {
+            version,
+            purpose,
+            binding_id,
+            key,
+            ..
+        } = request;
         self.calls.lock().unwrap().push("prepare".into());
         self.prepared.lock().unwrap().push((
             purpose.to_owned(),
@@ -154,6 +148,27 @@ fn raw_input() -> Value {
         "attachmentSetIds": ["set-1", "set-2"],
         "reason": "Sanitized evidence attached."
     })
+}
+
+fn stored_replay(actor: &SystemEvidenceActor, result: Value) -> StoredReplay {
+    let payload = json!({
+        "id": "operation-1",
+        "expectedVersion": 3,
+        "attachmentSetIds": ["set-1", "set-2"],
+        "reason": "Sanitized evidence attached."
+    });
+    StoredReplay {
+        operation: SystemEvidenceTarget::PeopleProvisionOperation.operation().into(),
+        actor_id: actor.user_id.clone(),
+        record_id: "operation-1".into(),
+        request_hash: fingerprint(
+            actor,
+            SystemEvidenceTarget::PeopleProvisionOperation.operation(),
+            "operation-1",
+            &payload,
+        ),
+        result,
+    }
 }
 
 #[tokio::test]
@@ -310,14 +325,19 @@ async fn bind_fails_closed_on_missing_owner_stale_version_and_authority() {
 
 #[tokio::test]
 async fn bind_replays_stored_receipt_without_locking_or_preparing() {
-    let stored = json!({"id": "operation-1", "version": 4, "status": "pending", "manifest": []});
+    let actor = actor(&["iam.directory.apply"]);
+    let stored = stored_replay(
+        &actor,
+        json!({"id": "operation-1", "version": 4, "status": "pending", "manifest": []}),
+    );
+    let want = stored.result.clone();
     let mut ports = FakePorts {
-        replay_result: Some(stored.clone()),
+        stored_replay: Some(stored),
         ..FakePorts::found(3)
     };
     let result = bind_system_evidence(
         &mut ports,
-        &actor(&["iam.directory.apply"]),
+        &actor,
         SystemEvidenceTarget::PeopleProvisionOperation,
         "operation-1",
         &raw_input(),
@@ -326,7 +346,7 @@ async fn bind_replays_stored_receipt_without_locking_or_preparing() {
     )
     .await
     .unwrap();
-    assert_eq!(result, stored);
+    assert_eq!(result, want);
     assert_eq!(ports.calls(), vec!["mfa", "permission", "replay"]);
     assert!(ports.prepared.lock().unwrap().is_empty());
     assert!(ports.advanced_now.lock().unwrap().is_empty());
@@ -335,25 +355,70 @@ async fn bind_replays_stored_receipt_without_locking_or_preparing() {
 
 #[tokio::test]
 async fn bind_conflicts_when_the_key_belongs_to_another_request() {
-    let mut ports = FakePorts {
-        replay_conflict: true,
-        ..FakePorts::found(3)
-    };
-    let error = bind_system_evidence(
-        &mut ports,
-        &actor(&["iam.directory.apply"]),
-        SystemEvidenceTarget::PeopleProvisionOperation,
-        "operation-1",
-        &raw_input(),
-        "evidence-bind-key-1",
-        NOW,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
-    assert_eq!(error.kind, FailureKind::Conflict);
-    assert_eq!(ports.calls(), vec!["mfa", "permission", "replay"]);
-    assert!(ports.prepared.lock().unwrap().is_empty());
+    let actor = actor(&["iam.directory.apply"]);
+    let good = stored_replay(
+        &actor,
+        json!({"id": "operation-1", "version": 4, "status": "pending", "manifest": []}),
+    );
+    for altered in [
+        StoredReplay {
+            actor_id: "user-999".into(),
+            ..good.clone()
+        },
+        StoredReplay {
+            operation: SystemEvidenceTarget::IamReview.operation().into(),
+            ..good.clone()
+        },
+        StoredReplay {
+            record_id: "operation-999".into(),
+            ..good.clone()
+        },
+    ] {
+        let mut ports = FakePorts {
+            stored_replay: Some(altered),
+            ..FakePorts::found(3)
+        };
+        let error = bind_system_evidence(
+            &mut ports,
+            &actor,
+            SystemEvidenceTarget::PeopleProvisionOperation,
+            "operation-1",
+            &raw_input(),
+            "evidence-bind-key-1",
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(ports.calls(), vec!["mfa", "permission", "replay"]);
+        assert!(ports.prepared.lock().unwrap().is_empty());
+        assert!(ports.receipts.lock().unwrap().is_empty());
+    }
+    let mut other = actor.clone();
+    other.user_id = "user-999".into();
+    for (caller, record_id) in [(other, "operation-1"), (actor.clone(), "operation-999")] {
+        let mut ports = FakePorts {
+            stored_replay: Some(good.clone()),
+            ..FakePorts::found(3)
+        };
+        let error = bind_system_evidence(
+            &mut ports,
+            &caller,
+            SystemEvidenceTarget::PeopleProvisionOperation,
+            record_id,
+            &raw_input(),
+            "evidence-bind-key-1",
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(ports.calls(), vec!["mfa", "permission", "replay"]);
+        assert!(ports.prepared.lock().unwrap().is_empty());
+        assert!(ports.receipts.lock().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -620,6 +685,7 @@ fn files_prepare_request_and_fail_closed_port_are_wired() {
         &input,
         4,
         "evidence-bind-key-1",
+        1_700_000_000_123,
     );
     assert_eq!(request.binding_type, "people_provision_operation_evidence");
     assert_eq!(request.component_ref, "people_provision_operation:evidence");

@@ -74,7 +74,7 @@ pub async fn inspect_commerce_selected_pricing(
 ) -> Result<CurrentCommerceSelectedPricing, Error> {
     if [party, date, currency, selected.unwrap_or("")]
         .iter()
-        .any(|s| s.len() > 8192)
+        .any(|s| s.chars().count() > 8192)
     {
         return Err(limited());
     }

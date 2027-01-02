@@ -10,6 +10,7 @@ pub(crate) mod initial_count_history_source;
 pub(crate) mod landed_cost_record_purchase;
 pub(crate) mod marked_count_authority;
 pub(crate) mod movement_read;
+pub(crate) mod inventory_plan_execute;
 pub(crate) mod native_command_http;
 pub(crate) mod native_command_postgres;
 pub(crate) mod native_command_sql;
@@ -51,6 +52,7 @@ pub(crate) mod quality_stock_source;
 pub(crate) mod field_journal_consumption_marker;
 pub mod pos_consumption;
 
+pub(crate) mod attachment_read;
 pub(crate) mod count_attachment_command_boundary;
 pub(crate) mod count_attachment_purchase;
 pub(crate) mod counts;
@@ -66,6 +68,7 @@ pub(crate) mod transfer_work;
 pub(crate) mod transfers;
 pub(crate) mod transit;
 pub(crate) mod transit_work;
+pub(crate) mod transit_guard;
 
 pub(crate) mod sales_reservation;
 
@@ -75,6 +78,7 @@ pub(crate) mod finance_record_head;
 pub(crate) mod native_count_reads;
 pub(crate) mod native_initial_physical_commands;
 pub(crate) mod native_initial_physical_reads;
+pub(crate) mod native_inventory_detail_reads;
 pub(crate) mod native_landed_cost_detail;
 pub(crate) mod native_landed_options;
 pub mod native_lane_17;

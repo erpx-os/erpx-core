@@ -20,7 +20,7 @@ use erpx_learning_server::public::learning::{
     change_assignment, change_course, create_assignment, create_course, learning_detail,
     learning_workspace, revoke_certificate, utc_date,
 };
-use erpx_learning_server::public::native_lane_31::{
+use erpx_learning_server::public::executive_evidence::{
     CompletionBreakdown, LearningMetricAuthority, LearningMetricProjection, LearningMetricScope,
     LearningMetricSourceSelection, OverdueBreakdown, read_learning_metric_projection,
     read_learning_metric_sources,
@@ -1031,6 +1031,303 @@ async fn course_catalogue_is_independently_reviewed_versioned_and_evidenced() {
             .await
             .unwrap(),
             2
+        );
+        let rejected_course = run_create_course(
+            &pool,
+            author(),
+            "learning-course-0006",
+            course_input(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rejected_course,
+            serde_json::json!({"id":"learning-course-learning-course-0006","status":"draft","version":1})
+        );
+        let self_reject = run_change_course(
+            &pool,
+            author(),
+            "learning-course-learning-course-0006",
+            "learning-course-0007",
+            change(CourseAction::Reject, 1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(self_reject.code, "LEARNING_REVIEW_REQUIRED");
+        let rejected = run_change_course(
+            &pool,
+            reviewer(),
+            "learning-course-learning-course-0006",
+            "learning-course-0008",
+            change(CourseAction::Reject, 1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rejected,
+            serde_json::json!({"id":"learning-course-learning-course-0006","status":"rejected","version":2})
+        );
+        let rejected_row = sqlx::query(
+            "SELECT status,version,reviewed_by FROM learning_courses WHERE id=$1",
+        )
+        .bind("learning-course-learning-course-0006")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(rejected_row.get::<String, _>("status"), "rejected");
+        assert_eq!(rejected_row.get::<i64, _>("version"), 2);
+        assert_eq!(rejected_row.get::<String, _>("reviewed_by"), "reviewer");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_course_events WHERE course_id=$1 AND action='reject'"
+            )
+            .bind("learning-course-learning-course-0006")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        let self_retire = run_change_course(
+            &pool,
+            author(),
+            "learning-course-learning-course-0001",
+            "learning-course-0009",
+            change(CourseAction::Retire, 2),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(self_retire.code, "LEARNING_REVIEW_REQUIRED");
+        let retired = run_change_course(
+            &pool,
+            reviewer(),
+            "learning-course-learning-course-0001",
+            "learning-course-0010",
+            change(CourseAction::Retire, 2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            retired,
+            serde_json::json!({"id":"learning-course-learning-course-0001","status":"retired","version":3})
+        );
+        let retired_row = sqlx::query(
+            "SELECT status,version,reviewed_by FROM learning_courses WHERE id=$1",
+        )
+        .bind("learning-course-learning-course-0001")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(retired_row.get::<String, _>("status"), "retired");
+        assert_eq!(retired_row.get::<i64, _>("version"), 3);
+        assert_eq!(retired_row.get::<String, _>("reviewed_by"), "reviewer");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_course_events WHERE course_id=$1 AND action='retire'"
+            )
+            .bind("learning-course-learning-course-0001")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+
+        let mut replaced = author();
+        replaced.assignment_id = AssignmentId::new("assignment-revoked-author").unwrap();
+        let replaced_replay =
+            run_create_course(&pool, replaced, "learning-course-0001", course_input())
+                .await
+                .unwrap_err();
+        assert_eq!(replaced_replay.code, "LEARNING_IDEMPOTENCY_CONFLICT");
+        let mut expired = author();
+        expired.expires_at = NOW;
+        let expired_create =
+            run_create_course(&pool, expired.clone(), "learning-course-0017", course_input())
+                .await
+                .unwrap_err();
+        assert_eq!(expired_create.code, "WORK_CONTEXT_CHANGED");
+        let expired_workspace = run_workspace(&pool, expired, false).await.unwrap_err();
+        assert_eq!(expired_workspace.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_courses WHERE id=$1"
+            )
+            .bind("learning-course-learning-course-0017")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM command_receipts WHERE command_id=$1"
+            )
+            .bind("learning-course-0017")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+
+        let conflict_course =
+            run_create_course(&pool, author(), "learning-course-0012", course_input())
+                .await
+                .unwrap();
+        assert_eq!(
+            conflict_course,
+            serde_json::json!({"id":"learning-course-learning-course-0012","status":"draft","version":1})
+        );
+        let mut changed_input = course_input();
+        changed_input.title = "Changed after the first submission".into();
+        let create_conflict =
+            run_create_course(&pool, author(), "learning-course-0012", changed_input)
+                .await
+                .unwrap_err();
+        assert_eq!(create_conflict.code, "LEARNING_IDEMPOTENCY_CONFLICT");
+        let foreign_conflict = run_create_course(
+            &pool,
+            actor(
+                "foreign-author",
+                "foreign",
+                None,
+                None,
+                &["records.read", "records.write", "records.review"],
+            ),
+            "learning-course-0012",
+            course_input(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(foreign_conflict.code, "LEARNING_IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM learning_courses WHERE company_id='foreign' AND id=$1"
+            )
+            .bind("learning-course-learning-course-0012")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        let published_conflict_course = run_change_course(
+            &pool,
+            reviewer(),
+            "learning-course-learning-course-0012",
+            "learning-course-0013",
+            change(CourseAction::Publish, 1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            published_conflict_course,
+            serde_json::json!({"id":"learning-course-learning-course-0012","status":"published","version":2})
+        );
+        let change_conflict = run_change_course(
+            &pool,
+            reviewer(),
+            "learning-course-learning-course-0012",
+            "learning-course-0013",
+            change(CourseAction::Publish, 2),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(change_conflict.code, "LEARNING_IDEMPOTENCY_CONFLICT");
+        let conflict_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM learning_courses WHERE id='learning-course-learning-course-0012'),\
+             (SELECT count(*) FROM learning_course_events WHERE course_id='learning-course-learning-course-0012'),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='learning-course-0012'),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='learning-course-0013'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='learning-course-0013')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(conflict_counts, (1, 2, 1, 1, 1));
+        assert_eq!(
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT status,version FROM learning_courses WHERE id=$1"
+            )
+            .bind("learning-course-learning-course-0012")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            ("published".to_owned(), 2)
+        );
+
+        let (first_create, second_create) = tokio::join!(
+            run_create_course(&pool, author(), "learning-course-0014", course_input()),
+            run_create_course(&pool, author(), "learning-course-0014", course_input()),
+        );
+        let concurrent_course =
+            serde_json::json!({"id":"learning-course-learning-course-0014","status":"draft","version":1});
+        for result in [&first_create, &second_create] {
+            match result {
+                Ok(value) => assert_eq!(*value, concurrent_course),
+                Err(error) => assert_eq!(error.code, "LEARNING_IDEMPOTENCY_CONFLICT"),
+            }
+        }
+        assert!(first_create.is_ok() || second_create.is_ok());
+        let concurrent_create_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM learning_courses WHERE id='learning-course-learning-course-0014'),\
+             (SELECT count(*) FROM learning_course_events WHERE course_id='learning-course-learning-course-0014' AND action='create'),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='learning-course-0014'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='learning-course-0014'),\
+             (SELECT count(*) FROM outbox_events WHERE command_id='learning-course-0014')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(concurrent_create_counts, (1, 1, 1, 1, 1));
+
+        run_create_course(&pool, author(), "learning-course-0015", course_input())
+            .await
+            .unwrap();
+        let (first_review, second_review) = tokio::join!(
+            run_change_course(
+                &pool,
+                reviewer(),
+                "learning-course-learning-course-0015",
+                "learning-course-0016",
+                change(CourseAction::Publish, 1),
+            ),
+            run_change_course(
+                &pool,
+                reviewer(),
+                "learning-course-learning-course-0015",
+                "learning-course-0016",
+                change(CourseAction::Publish, 1),
+            ),
+        );
+        let reviewed_course = serde_json::json!({"id":"learning-course-learning-course-0015","status":"published","version":2});
+        for result in [&first_review, &second_review] {
+            match result {
+                Ok(value) => assert_eq!(*value, reviewed_course),
+                Err(error) => assert!(
+                    error.code == "LEARNING_IDEMPOTENCY_CONFLICT"
+                        || error.code == "LEARNING_COURSE_CHANGED"
+                ),
+            }
+        }
+        assert!(first_review.is_ok() || second_review.is_ok());
+        let concurrent_review_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM learning_course_events WHERE course_id='learning-course-learning-course-0015'),\
+             (SELECT count(*) FROM learning_course_events WHERE course_id='learning-course-learning-course-0015' AND action='publish'),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='learning-course-0016'),\
+             (SELECT count(*) FROM audit_events WHERE command_id='learning-course-0016'),\
+             (SELECT count(*) FROM outbox_events WHERE command_id='learning-course-0016')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(concurrent_review_counts, (2, 1, 1, 1, 1));
+        assert_eq!(
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT status,version FROM learning_courses WHERE id=$1"
+            )
+            .bind("learning-course-learning-course-0015")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            ("published".to_owned(), 2)
         );
     })
     .await;

@@ -9,13 +9,11 @@ use serde_json::Value;
 
 /// Maximum positional values admitted on one command (matches the ingress).
 pub const MAX_VALUES: usize = 64;
-/// Maximum serialized size of a single bound value.
-pub const MAX_VALUE_BYTES: usize = 16 * 1024;
+pub const MAX_VALUE_SCALARS: usize = 16 * 1024;
 /// Maximum serialized size of one guard-plan bind. The expense authority
 /// snapshot guard binds the full captured authority image, which grows with
 /// Company size and can approach the 64 KiB ingress body cap; write commands
-/// keep the stricter [`MAX_VALUE_BYTES`] bound.
-pub const MAX_GUARD_VALUE_BYTES: usize = 60 * 1024;
+pub const MAX_GUARD_VALUE_SCALARS: usize = 60 * 1024;
 /// Maximum follow-up statements carried by one fixed multi-statement command.
 pub const MAX_STATEMENTS: usize = 64;
 
@@ -54,33 +52,33 @@ impl NativeCommand {
     /// a single Idempotency-Key before decoding. Write commands always bind at
     /// least one positional value.
     pub fn parse(raw: &Value) -> Result<Self, BusinessError> {
-        Self::parse_inner(raw, false, MAX_VALUE_BYTES)
+        Self::parse_inner(raw, false, MAX_VALUE_SCALARS)
     }
 
     /// Strict parse of a guard-plan envelope. Registered guard kinds bind
     /// fixed-arity caller facts; the authority-snapshot image is the one
     /// legitimately large bind, still capped by the ingress body limit.
     pub fn parse_guard(raw: &Value) -> Result<Self, BusinessError> {
-        Self::parse_inner(raw, false, MAX_GUARD_VALUE_BYTES)
+        Self::parse_inner(raw, false, MAX_GUARD_VALUE_SCALARS)
     }
 
     /// Strict parse of an allow-listed owner read envelope. Owner reads include
     /// schema probes that bind no positional values; bind arity is still
     /// checked by the read-plan ingress against the registered statement.
     pub fn parse_read(raw: &Value) -> Result<Self, BusinessError> {
-        Self::parse_inner(raw, true, MAX_VALUE_BYTES)
+        Self::parse_inner(raw, true, MAX_VALUE_SCALARS)
     }
 
     fn parse_inner(
         raw: &Value,
         allow_empty: bool,
-        max_value_bytes: usize,
+        max_value_scalars: usize,
     ) -> Result<Self, BusinessError> {
         let Some(kind) = raw.get("kind").and_then(Value::as_str) else {
             return Err(invalid());
         };
         if kind.is_empty()
-            || kind.len() > 120
+            || kind.chars().count() > 120
             || !kind
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -94,7 +92,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         for value in values {
-            if serialized_len(value) > max_value_bytes {
+            if serialized_len(value) > max_value_scalars {
                 return Err(invalid());
             }
         }
@@ -125,7 +123,7 @@ impl NativeCommand {
         }
         let request_hash = envelope_string(raw, "requestHash", 128)?;
         if let Some(value) = request_hash.as_deref()
-            && (value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()))
+            && (value.chars().count() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err(invalid());
         }
@@ -142,7 +140,7 @@ impl NativeCommand {
                             return Err(invalid());
                         };
                         if fk.is_empty()
-                            || fk.len() > 120
+                            || fk.chars().count() > 120
                             || !fk
                                 .bytes()
                                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -156,7 +154,7 @@ impl NativeCommand {
                             return Err(invalid());
                         }
                         for value in fv {
-                            if serialized_len(value) > max_value_bytes {
+                            if serialized_len(value) > max_value_scalars {
                                 return Err(invalid());
                             }
                         }
@@ -197,7 +195,7 @@ impl NativeCommand {
             return Err(invalid());
         }
         Ok(CommandPlan {
-            kind: &statement.kind,
+            kind: statement.kind,
             sql: statement.sql,
             values: &self.values,
             now: self.now,
@@ -220,7 +218,7 @@ fn envelope_string(
 ) -> Result<Option<String>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) if value.len() <= max => Ok(Some(value.clone())),
+        Some(Value::String(value)) if value.chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
@@ -232,17 +230,16 @@ fn envelope_value(
 ) -> Result<Option<Value>, BusinessError> {
     match raw.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) if value.to_string().len() <= max => Ok(Some(value.clone())),
+        Some(value) if value.to_string().chars().count() <= max => Ok(Some(value.clone())),
         Some(_) => Err(invalid()),
     }
 }
 
 fn serialized_len(value: &Value) -> usize {
-    // Cheap upper bound without allocating for the common scalar cases.
     match value {
-        Value::String(text) => text.len() + 2,
+        Value::String(text) => text.chars().count() + 2,
         Value::Null | Value::Bool(_) | Value::Number(_) => 32,
-        other => other.to_string().len(),
+        other => other.to_string().chars().count(),
     }
 }
 
@@ -335,5 +332,30 @@ mod tests {
         let oversized: Vec<Value> = (0..super::MAX_VALUES + 1).map(|_| json!(1)).collect();
         assert!(NativeCommand::parse_read(&json!({"kind":"x","values":oversized})).is_err());
         assert!(NativeCommand::parse_read(&json!({"kind":"x","values":[1],"now":-1})).is_err());
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let at_limit = NativeCommand::parse(
+            &json!({"kind":"tech_provision_stmt_4","values":["é".repeat(200)],"recordId":"é".repeat(200),"now":1}),
+        )
+        .expect("200-scalar record id");
+        assert_eq!(at_limit.record_id.as_deref().map(str::len), Some(400));
+        assert!(NativeCommand::parse(
+            &json!({"kind":"tech_provision_stmt_4","values":["é".repeat(200)],"recordId":"é".repeat(201),"now":1}),
+        )
+        .is_err());
+        assert!(NativeCommand::parse(
+            &json!({"kind":"tech_provision_stmt_4","values":["x"],"requestHash":"é".repeat(64),"now":1}),
+        )
+        .is_err());
+        assert!(NativeCommand::parse(
+            &json!({"kind":"tech_provision_stmt_4","values":["😀".repeat(MAX_VALUE_SCALARS - 2)],"now":1}),
+        )
+        .is_ok());
+        assert!(NativeCommand::parse(
+            &json!({"kind":"tech_provision_stmt_4","values":["😀".repeat(MAX_VALUE_SCALARS - 1)],"now":1}),
+        )
+        .is_err());
     }
 }

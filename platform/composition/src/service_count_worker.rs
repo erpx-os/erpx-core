@@ -32,6 +32,20 @@ pub(crate) const COUNT_SCOPE: ProjectionScope<'static> = ProjectionScope {
     eligible: erpx_inventory_server::public::service_count_outbox::SERVICE_COUNT_OUTBOX_ELIGIBLE,
     ambiguous: erpx_inventory_server::public::service_count_outbox::SERVICE_COUNT_OUTBOX_AMBIGUOUS,
 };
+fn source_code(ambiguous: bool) -> &'static str {
+    if ambiguous {
+        "SOURCE_AMBIGUOUS"
+    } else {
+        "SOURCE_INVALID"
+    }
+}
+fn require_applied(applied: bool) -> Result<(), sqlx::Error> {
+    if applied {
+        Ok(())
+    } else {
+        Err(sqlx::Error::RowNotFound)
+    }
+}
 pub(crate) async fn run_once_with_scope(
     write: &PgPool,
     read: &PgPool,
@@ -49,25 +63,21 @@ pub(crate) async fn run_once_with_scope(
             let ambiguous = match eligible(&mut connection, scope.ambiguous, &event).await {
                 Ok(value) => value,
                 Err(error) => {
-                    fail(&mut connection, &event, now, "SOURCE_CHECK_FAILED").await?;
+                    require_applied(
+                        fail(&mut connection, &event, now, "SOURCE_CHECK_FAILED").await?,
+                    )?;
                     return Err(error);
                 }
             };
-            fail(
-                &mut connection,
-                &event,
-                now,
-                if ambiguous {
-                    "SOURCE_AMBIGUOUS"
-                } else {
-                    "SOURCE_INVALID"
-                },
-            )
-            .await?;
+            require_applied(
+                fail(&mut connection, &event, now, source_code(ambiguous)).await?,
+            )?;
             return Ok(true);
         }
         Err(error) => {
-            fail(&mut connection, &event, now, "SOURCE_CHECK_FAILED").await?;
+            require_applied(
+                fail(&mut connection, &event, now, "SOURCE_CHECK_FAILED").await?,
+            )?;
             return Err(error);
         }
     }
@@ -94,13 +104,11 @@ pub(crate) async fn run_once_with_scope(
     let mut connection = write.acquire().await?;
     let clock = now.saturating_add(i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX));
     match result {
-        Ok(()) => {
-            if !complete(&mut connection, &event, clock).await? {
-                return Err(sqlx::Error::RowNotFound);
-            }
-        }
+        Ok(()) => require_applied(complete(&mut connection, &event, clock).await?)?,
         Err(error) => {
-            fail(&mut connection, &event, clock, "PROJECTION_FAILED").await?;
+            require_applied(
+                fail(&mut connection, &event, clock, "PROJECTION_FAILED").await?,
+            )?;
             return Err(error);
         }
     }
@@ -140,11 +148,7 @@ impl OutboxJobHandler for ProjectionHandler {
                     let ambiguous = eligible(&mut connection, &self.ambiguous, &event)
                         .await
                         .map_err(|_| worker_failure("SOURCE_CHECK_FAILED"))?;
-                    return Ok(WorkerOutcome::Fail(if ambiguous {
-                        "SOURCE_AMBIGUOUS"
-                    } else {
-                        "SOURCE_INVALID"
-                    }));
+                    return Ok(WorkerOutcome::Fail(source_code(ambiguous)));
                 }
                 Err(_) => return Err(worker_failure("SOURCE_CHECK_FAILED")),
             }
@@ -185,10 +189,14 @@ pub(crate) async fn run_with_scope(
             }),
         })
         .collect::<Vec<_>>();
-    let Ok(supervisor) = WorkerSupervisor::new(targets, std::time::Duration::from_millis(10))
+    let supervisor = match WorkerSupervisor::new(targets, std::time::Duration::from_millis(10))
         .and_then(|value| value.with_lease_refresh(std::time::Duration::from_secs(15)))
-    else {
-        return;
+    {
+        Ok(value) => value,
+        Err(code) => {
+            eprintln!("scoped outbox projection worker unavailable: {code}");
+            return;
+        }
     };
     tokio::pin!(shutdown);
     loop {
@@ -210,5 +218,31 @@ pub(crate) async fn run_with_scope(
             _ = &mut shutdown => break,
             _ = tokio::time::sleep(std::time::Duration::from_millis(if worked { 10 } else { 1000 })) => {},
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{COUNT_SCOPE, require_applied, source_code};
+    #[test]
+    fn source_code_prefers_ambiguous() {
+        assert_eq!(source_code(true), "SOURCE_AMBIGUOUS");
+        assert_eq!(source_code(false), "SOURCE_INVALID");
+    }
+    #[test]
+    fn require_applied_rejects_lost_lease() {
+        assert!(require_applied(true).is_ok());
+        assert!(matches!(
+            require_applied(false),
+            Err(sqlx::Error::RowNotFound)
+        ));
+    }
+    #[test]
+    fn count_scope_predicates_are_distinct() {
+        assert!(!COUNT_SCOPE.quarantine.trim().is_empty());
+        assert!(!COUNT_SCOPE.eligible.trim().is_empty());
+        assert!(!COUNT_SCOPE.ambiguous.trim().is_empty());
+        assert_ne!(COUNT_SCOPE.quarantine, COUNT_SCOPE.eligible);
+        assert_ne!(COUNT_SCOPE.quarantine, COUNT_SCOPE.ambiguous);
+        assert_ne!(COUNT_SCOPE.eligible, COUNT_SCOPE.ambiguous);
     }
 }

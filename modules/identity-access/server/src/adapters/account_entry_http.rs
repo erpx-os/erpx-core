@@ -18,7 +18,7 @@ use crate::adapters::native_r3_quick_access_ports::{
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
-    StatusCode, body::to_bytes, header, routing::get, routing::post, serde_json,
+    StatusCode, body::to_bytes, header, routing::any, routing::get, routing::post, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use url::Url;
 
 pub type AccountEntryFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -79,10 +80,10 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -99,17 +100,24 @@ fn unique_header<'a>(
 
 fn valid_command_key(key: &str) -> bool {
     // `serviceCommandBody`: /^[a-zA-Z0-9:_.-]{8,180}$/
-    (8..=KEY_BODY_LIMIT).contains(&key.len())
+    (8..=KEY_BODY_LIMIT).contains(&key.chars().count())
         && key
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
+}
+
+fn valid_port(digits: &str) -> bool {
+    !digits.is_empty()
+        && digits.chars().count() <= 5
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u16>().is_ok_and(|value| value > 0)
 }
 
 fn registered_origin_ok(origin: &str, host: &str) -> bool {
     if host.is_empty()
         || host
             .bytes()
-            .any(|b| matches!(b, b'/' | b':' | b' ' | b'?' | b'#' | b'@'))
+            .any(|b| matches!(b, b'/' | b' ' | b'?' | b'#' | b'@'))
     {
         return false;
     }
@@ -119,17 +127,14 @@ fn registered_origin_ok(origin: &str, host: &str) -> bool {
     else {
         return false;
     };
+    if let Some((name, port)) = host.split_once(':') {
+        return !name.is_empty() && !port.contains(':') && valid_port(port) && rest == host;
+    }
     if rest == host {
         return true;
     }
-    rest.strip_prefix(host).is_some_and(|port| {
-        port.strip_prefix(':').is_some_and(|digits| {
-            !digits.is_empty()
-                && digits.len() <= 5
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && digits.parse::<u16>().is_ok_and(|value| value > 0)
-        })
-    })
+    rest.strip_prefix(host)
+        .is_some_and(|port| port.strip_prefix(':').is_some_and(valid_port))
 }
 
 fn query_pairs(request: &Request) -> Result<Vec<(String, String)>, BusinessError> {
@@ -242,8 +247,8 @@ fn required_string(
             "String must contain at least 1 character(s)",
         ));
     }
-    if let Some(maximum) = maximum {
-        if length > maximum {
+    if let Some(maximum) = maximum
+        && length > maximum {
             return Err(validation_failed(match maximum {
                 50 => "String must contain at most 50 character(s)",
                 128 => "String must contain at most 128 character(s)",
@@ -252,7 +257,6 @@ fn required_string(
                 _ => "String must contain at most 2000 character(s)",
             }));
         }
-    }
     Ok(text.clone())
 }
 
@@ -1254,9 +1258,328 @@ pub fn front_quick_access_router(
         .with_state(Arc::new(FrontQuickAccessState { targets: map })))
 }
 
+const LAUNCH_CREDENTIALS: [&str; 5] = ["code", "state", "token", "session_token", "_rsc"];
+const LAUNCH_SELF_PATHS: [&str; 3] = ["/my-access", "/security", "/my-profile"];
+
+fn bad_chars(value: &str, whitespace: bool) -> bool {
+    value.chars().any(|c| {
+        c == '\\'
+            || (c as u32) <= 0x1f
+            || (c as u32) == 0x7f
+            || (whitespace && (c.is_whitespace() || c == '\u{feff}'))
+    })
+}
+
+fn uri_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let byte = u8::from_str_radix(value.get(index + 1..index + 3)?, 16).ok()?;
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn strip_credentials(url: &mut Url) {
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| {
+            let key: &str = key;
+            !LAUNCH_CREDENTIALS.contains(&key)
+        })
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(kept.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+}
+
+fn account_workspace_target(value: &str) -> Option<String> {
+    if value.is_empty()
+        || utf16_len(value) > 2000
+        || !value.starts_with('/')
+        || value.starts_with("//")
+        || bad_chars(value, true)
+    {
+        return None;
+    }
+    let decoded = uri_decode(value)?;
+    if decoded.starts_with("//") || bad_chars(&decoded, false) {
+        return None;
+    }
+    let mut url = Url::parse(&format!("https://account.invalid{value}")).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("account.invalid") {
+        return None;
+    }
+    let pathname = url.path().to_owned();
+    if !LAUNCH_SELF_PATHS.contains(&pathname.as_str())
+        || value.split(['?', '#']).next() != Some(pathname.as_str())
+    {
+        return None;
+    }
+    strip_credentials(&mut url);
+    let mut target = pathname;
+    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
+        target.push('?');
+        target.push_str(query);
+    }
+    if let Some(fragment) = url.fragment().filter(|fragment| !fragment.is_empty()) {
+        target.push('#');
+        target.push_str(fragment);
+    }
+    Some(target)
+}
+
+fn safe_product_return_path(value: &str) -> String {
+    if value.is_empty()
+        || utf16_len(value) > 4096
+        || !value.starts_with('/')
+        || value.starts_with("//")
+        || bad_chars(value, true)
+    {
+        return "/".to_owned();
+    }
+    let Some(decoded) = uri_decode(value) else {
+        return "/".to_owned();
+    };
+    if decoded.starts_with("//") || bad_chars(&decoded, false) {
+        return "/".to_owned();
+    }
+    let Ok(mut url) = Url::parse(&format!("https://product.invalid{value}")) else {
+        return "/".to_owned();
+    };
+    if url.scheme() != "https" || url.host_str() != Some("product.invalid") {
+        return "/".to_owned();
+    }
+    let pathname = uri_decode(url.path()).unwrap_or_default();
+    if ["sso", "api/auth", "login", "product-entry"]
+        .iter()
+        .any(|prefix| {
+            pathname == format!("/{prefix}") || pathname.starts_with(&format!("/{prefix}/"))
+        })
+    {
+        return "/".to_owned();
+    }
+    strip_credentials(&mut url);
+    let mut out = url.path().to_owned();
+    if let Some(query) = url.query().filter(|query| !query.is_empty()) {
+        out.push('?');
+        out.push_str(query);
+    }
+    out
+}
+
+fn account_workspace_login_return(value: &str) -> Option<String> {
+    let mut target = account_workspace_target(value);
+    if target.is_none() && value.starts_with("/account/launch?") && utf16_len(value) <= 4096 {
+        let url = Url::parse(&format!("https://account.invalid{value}")).ok()?;
+        uri_decode(value)?;
+        if url.path() != "/account/launch"
+            || url.fragment().is_some_and(|fragment| !fragment.is_empty())
+        {
+            return None;
+        }
+        let mut next: Option<String> = None;
+        let mut count = 0;
+        for (key, val) in url.query_pairs() {
+            let key: &str = &key;
+            if key != "next" {
+                return None;
+            }
+            count += 1;
+            next = Some(val.into_owned());
+        }
+        if count != 1 {
+            return None;
+        }
+        target = account_workspace_target(&next?);
+    }
+    let target = target?;
+    let encoded: String = url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+    let next = safe_product_return_path(&format!("/account/launch?next={encoded}"));
+    if next == "/" {
+        None
+    } else {
+        Some(next)
+    }
+}
+
+pub trait AccountLaunchBackend: Send + Sync {
+    fn execute<'a>(
+        &'a self,
+        request: AccountLaunchRequest<'a>,
+    ) -> AccountEntryFuture<'a, ()>;
+}
+
+pub struct AccountLaunchRequest<'a> {
+    pub host: &'a str,
+    pub headers: &'a HeaderMap,
+}
+
+pub struct AccountLaunchTarget {
+    pub host: String,
+    pub origin: String,
+    pub backend: Arc<dyn AccountLaunchBackend>,
+}
+
+struct AccountLaunchState {
+    targets: BTreeMap<String, AccountLaunchTarget>,
+}
+
+fn launch_configuration_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "ACCOUNT_LAUNCH_HTTP_CONFIGURATION_INVALID",
+        "Use exact distinct registered Account Host targets.",
+    )
+}
+
+fn launch_headers(response: &mut Response) {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    response.headers_mut().insert(
+        HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+}
+
+fn launch_plain(status: StatusCode, body: &'static str) -> Response {
+    let mut response = (status, body).into_response();
+    launch_headers(&mut response);
+    response
+}
+
+fn launch_redirect(location: &str) -> Option<Response> {
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    launch_headers(&mut response);
+    response.headers_mut().insert(
+        header::LOCATION,
+        HeaderValue::from_str(location).ok()?,
+    );
+    Some(response)
+}
+
+async fn launch_handler(
+    State(state): State<Arc<AccountLaunchState>>,
+    request: Request,
+) -> Response {
+    let not_found = || launch_plain(StatusCode::NOT_FOUND, "Not found");
+    let invalid = || {
+        launch_plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid account destination",
+        )
+    };
+    let headers = request.headers().clone();
+    let method_ok = matches!(request.method().as_str(), "GET" | "HEAD");
+    let Some(host) = unique_header(&headers, header::HOST)
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+    else {
+        return not_found();
+    };
+    let Some(target) = state.targets.get(host) else {
+        return not_found();
+    };
+    let uri = request.uri();
+    if uri.path() != "/account/launch" {
+        return not_found();
+    }
+    if let Some(authority) = uri.authority().map(|authority| authority.as_str()) {
+        if authority != host {
+            return not_found();
+        }
+        if let Some(scheme) = uri.scheme()
+            && format!("{}://{authority}", scheme.as_str()) != target.origin
+        {
+            return not_found();
+        }
+    }
+    if !method_ok {
+        let mut response = launch_plain(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        response.headers_mut().insert(
+            HeaderName::from_static("allow"),
+            HeaderValue::from_static("GET"),
+        );
+        return response;
+    }
+    let pairs = match query_pairs(&request) {
+        Ok(pairs) => pairs,
+        Err(_) => return invalid(),
+    };
+    if pairs.len() != 1 || pairs[0].0.as_str() != "next" {
+        return invalid();
+    }
+    let Some(destination) = account_workspace_target(&pairs[0].1) else {
+        return invalid();
+    };
+    let host = host.to_owned();
+    match target
+        .backend
+        .execute(AccountLaunchRequest {
+            host: &host,
+            headers: &headers,
+        })
+        .await
+    {
+        Ok(()) => launch_redirect(&format!("{}{destination}", target.origin))
+            .unwrap_or_else(invalid),
+        Err(error)
+            if error.kind == FailureKind::Unauthenticated
+                || error.message == "UNAUTHENTICATED" =>
+        {
+            match account_workspace_login_return(&destination) {
+                Some(next) => {
+                    let encoded: String =
+                        url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
+                    launch_redirect(&format!("{}/login?next={encoded}", target.origin))
+                        .unwrap_or_else(invalid)
+                }
+                None => invalid(),
+            }
+        }
+        Err(error) => {
+            let mut response = error_response(error);
+            launch_headers(&mut response);
+            response
+        }
+    }
+}
+
+pub fn account_launch_router(
+    targets: Vec<AccountLaunchTarget>,
+) -> Result<Router, BusinessError> {
+    let mut map = BTreeMap::new();
+    for target in targets {
+        if !registered_origin_ok(&target.origin, &target.host)
+            || map.insert(target.host.clone(), target).is_some()
+        {
+            return Err(launch_configuration_invalid());
+        }
+    }
+    Ok(Router::new()
+        .route("/account/launch", any(launch_handler))
+        .with_state(Arc::new(AccountLaunchState { targets: map })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
 
     fn object(body: &str) -> Map<String, Value> {
         serde_json::from_str::<Value>(body)
@@ -1322,6 +1645,57 @@ mod tests {
             "account.example.test"
         ));
         assert!(!registered_origin_ok("https://account.example.test", ""));
+        assert!(registered_origin_ok(
+            "https://account.erpx.localhost:3443",
+            "account.erpx.localhost:3443"
+        ));
+        assert!(registered_origin_ok(
+            "http://account.erpxbrowser.test:3102",
+            "account.erpxbrowser.test:3102"
+        ));
+        assert!(registered_origin_ok(
+            "http://acme.erpxbrowser.test:3103",
+            "acme.erpxbrowser.test:3103"
+        ));
+        for (origin, host) in [
+            ("https://account.example.test", "account.example.test:3102"),
+            (
+                "https://account.example.test:3103",
+                "account.example.test:3102",
+            ),
+            (
+                "https://account.example.test:3102/evil",
+                "account.example.test:3102",
+            ),
+            (
+                "https://account.example.test:3102:9999",
+                "account.example.test:3102",
+            ),
+            (
+                "https://account.example.test:3102:3103",
+                "account.example.test:3102:3103",
+            ),
+            ("https://account.example.test:0", "account.example.test:0"),
+            (
+                "https://account.example.test:65536",
+                "account.example.test:65536",
+            ),
+            (
+                "https://account.example.test:3102",
+                "account.example.test:",
+            ),
+            ("https://account.example.test:3102", ":3102"),
+            ("https://account.example.test:0", "account.example.test"),
+            (
+                "https://account.example.test:65536",
+                "account.example.test",
+            ),
+        ] {
+            assert!(
+                !registered_origin_ok(origin, host),
+                "origin={origin} host={host}"
+            );
+        }
         assert!(valid_command_key("save-account-0001"));
         assert!(!valid_command_key("short"));
         assert!(!valid_command_key("bad key with spaces"));
@@ -1341,5 +1715,299 @@ mod tests {
             status(FailureKind::Forbidden, "ORIGIN_FORBIDDEN"),
             StatusCode::FORBIDDEN
         );
+    }
+
+    struct LaunchStub {
+        error: Option<BusinessError>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl AccountLaunchBackend for LaunchStub {
+        fn execute<'a>(
+            &'a self,
+            _request: AccountLaunchRequest<'a>,
+        ) -> AccountEntryFuture<'a, ()> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                match &self.error {
+                    Some(error) => Err(error.clone()),
+                    None => Ok(()),
+                }
+            })
+        }
+    }
+
+    fn launch_router(error: Option<BusinessError>) -> (Router, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let router = account_launch_router(vec![AccountLaunchTarget {
+            host: "account.example.test".to_owned(),
+            origin: "https://account.example.test".to_owned(),
+            backend: Arc::new(LaunchStub {
+                error,
+                calls: Arc::clone(&calls),
+            }),
+        }])
+        .unwrap();
+        (router, calls)
+    }
+
+    fn launch_request(uri: &str) -> Request {
+        Request::builder()
+            .uri(uri)
+            .header(header::HOST, "account.example.test")
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    #[test]
+    fn account_workspace_target_admits_only_self_paths_and_strips_credentials() {
+        for path in LAUNCH_SELF_PATHS {
+            let expected = format!("{path}?tag=one&tag=two#details");
+            assert_eq!(
+                account_workspace_target(&format!(
+                    "{path}?code=private&state=secret&token=secret&session_token=secret&_rsc=private&tag=one&tag=two#details"
+                ))
+                .as_deref(),
+                Some(expected.as_str())
+            );
+        }
+        for value in [
+            "/",
+            "/my-profile/other",
+            "/my-profile/",
+            "/holdings/acme/people-organization/profiles/user/overview",
+            "/api/v1/account/profile",
+            "/sso/callback",
+            "/account/launch?next=/security",
+            "https://evil.test/my-access",
+            "//evil.test/my-access",
+            "/x/../my-access",
+            "/%6dy-access",
+            "/my-access%2fother",
+            "/my-access?x=%00",
+            "/security?x=%5c",
+            "/my-access?bad=%zz",
+        ] {
+            assert_eq!(account_workspace_target(value), None, "value={value}");
+        }
+    }
+
+    #[test]
+    fn account_workspace_login_return_preserves_clean_target() {
+        let next =
+            account_workspace_login_return("/security?code=secret&tag=one&tag=two#sessions");
+        assert_eq!(
+            next.as_deref(),
+            Some("/account/launch?next=%2Fsecurity%3Ftag%3Done%26tag%3Dtwo%23sessions")
+        );
+        assert_eq!(
+            account_workspace_login_return(next.as_deref().unwrap()),
+            next
+        );
+        for value in [
+            "/holdings/acme/work",
+            "/platform/users",
+            "https://evil.test/security",
+            "/account/launch?next=/security&next=/my-access",
+            "/account/launch?next=/api/v1/account/profile",
+            "/account/launch?next=/security#override",
+            "/account/launch?next=/security&code=private",
+        ] {
+            assert_eq!(
+                account_workspace_login_return(value),
+                None,
+                "value={value}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn account_workspace_signed_in_redirects_to_clean_self_target() {
+        let (router, calls) = launch_router(None);
+        let response = router
+            .oneshot(launch_request(
+                "/account/launch?next=%2Fsecurity%3Fcode%3Dsecret%26tag%3Done%26tag%3Dtwo%23sessions",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers().get(header::LOCATION).unwrap(),
+            "https://account.example.test/security?tag=one&tag=two#sessions"
+        );
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(HeaderName::from_static("referrer-policy"))
+                .unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn account_workspace_head_mirrors_get_redirect() {
+        let (router, calls) = launch_router(None);
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/account/launch?next=%2Fsecurity")
+                    .header(header::HOST, "account.example.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers().get(header::LOCATION).unwrap(),
+            "https://account.example.test/security"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn account_workspace_signed_out_redirects_through_login_bridge() {
+        for error in [
+            BusinessError::new(
+                FailureKind::Unauthenticated,
+                "SESSION_REVOKED",
+                "Sign in again",
+            ),
+            BusinessError::new(
+                FailureKind::Unauthenticated,
+                "UNAUTHENTICATED",
+                "UNAUTHENTICATED",
+            ),
+        ] {
+            let (router, calls) = launch_router(Some(error));
+            let response = router
+                .oneshot(launch_request(
+                    "/account/launch?next=%2Fmy-profile%3Ftoken%3Dsecret%26tag%3Done%26tag%3Dtwo%23profile",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                response.headers().get(header::LOCATION).unwrap(),
+                "https://account.example.test/login?next=%2Faccount%2Flaunch%3Fnext%3D%252Fmy-profile%253Ftag%253Done%2526tag%253Dtwo%2523profile"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn account_workspace_rejects_bad_destinations_and_methods_before_session() {
+        let (router, calls) = launch_router(None);
+        for uri in [
+            "/account/launch?next=/my-access&next=/security",
+            "/account/launch?next=/my-access&token=secret",
+            "/account/launch?next=/api/v1/account/profile",
+            "/account/launch?next=//evil.test/security",
+            "/account/launch",
+        ] {
+            let response = router
+                .clone()
+                .oneshot(launch_request(uri))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "uri={uri}"
+            );
+        }
+        let mutation = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/account/launch?next=/my-access")
+                    .header(header::HOST, "account.example.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mutation.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            mutation
+                .headers()
+                .get(HeaderName::from_static("allow"))
+                .unwrap(),
+            "GET"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn account_workspace_denies_foreign_hosts_and_propagates_session_denial() {
+        let (router, calls) = launch_router(Some(BusinessError::new(
+            FailureKind::Forbidden,
+            "FORBIDDEN",
+            "Denied",
+        )));
+        let foreign = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("https://evil.test/account/launch?next=/my-access")
+                    .header(header::HOST, "account.example.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+        let wrong_host = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("https://account.example.test/account/launch?next=/my-access")
+                    .header(header::HOST, "evil.test")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong_host.status(), StatusCode::NOT_FOUND);
+        let denied = router
+            .oneshot(launch_request("/account/launch?next=/my-access"))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert!(denied.headers().get(header::LOCATION).is_none());
+        assert_eq!(
+            denied.headers().get(header::CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            denied
+                .headers()
+                .get(HeaderName::from_static("referrer-policy"))
+                .unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(
+            denied
+                .headers()
+                .get(HeaderName::from_static("x-content-type-options"))
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(account_launch_router(vec![AccountLaunchTarget {
+            host: "account.example.test".to_owned(),
+            origin: "https://evil.test".to_owned(),
+            backend: Arc::new(LaunchStub {
+                error: None,
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+        }])
+        .is_err());
     }
 }

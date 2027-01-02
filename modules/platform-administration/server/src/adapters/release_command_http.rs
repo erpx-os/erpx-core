@@ -95,7 +95,7 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 
 fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
-        && origin.len() > 8
+        && origin.chars().count() > 8
         && !origin.ends_with('/')
         && !origin[8..].contains('/')
         && !origin.contains('@')
@@ -103,7 +103,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))

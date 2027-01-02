@@ -69,6 +69,7 @@ fn item(binding_id: &str) -> erpx_customer_360_server::public::customer_portal::
             action: "acknowledge_delivery".into(),
             created_at: NOW,
         }],
+        pending_refunds: Vec::new(),
         shared_files: Vec::new(),
         purchase: None,
         support_threads: None,
@@ -741,6 +742,76 @@ async fn command_records_once_with_effects_in_order() {
     );
     assert_eq!(effects.audited, vec!["event-1"]);
     assert_eq!(effects.outboxed, vec![("event-2".into(), 1)]);
+}
+
+#[tokio::test]
+async fn command_records_cancellation_request_only_for_confirmed_orders_with_a_reason() {
+    let actor = actor();
+    let mut repo = Repo {
+        binding: Some(binding()),
+        identity: true,
+        ..Repo::default()
+    };
+    let mut effects = Effects::default();
+    let mut requested = input(PortalAction::RequestCancellation);
+    requested.note = "Changed plans".into();
+    let outcome = customer_portal_command(
+        &actor,
+        &requested,
+        "command-key-0001",
+        &"a".repeat(64),
+        "customer-portal-action-1",
+        NOW,
+        &mut repo,
+        &mut effects,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.action, "request_cancellation");
+    assert_eq!(repo.recorded.len(), 1);
+    assert!(effects.notified[0].contains("requested cancellation"));
+
+    let mut blank = input(PortalAction::RequestCancellation);
+    blank.note = "  ".into();
+    let error = customer_portal_command(
+        &actor,
+        &blank,
+        "command-key-0002",
+        &"a".repeat(64),
+        "customer-portal-action-2",
+        NOW,
+        &mut repo,
+        &mut effects,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "CUSTOMER_PORTAL_CANCELLATION_REASON_REQUIRED");
+    assert_eq!(repo.recorded.len(), 1);
+
+    let mut fulfilled = binding();
+    fulfilled.state = "fulfilled".into();
+    let mut repo = Repo {
+        binding: Some(fulfilled),
+        identity: true,
+        ..Repo::default()
+    };
+    let mut effects = Effects::default();
+    let mut reasoned = input(PortalAction::RequestCancellation);
+    reasoned.note = "Changed plans".into();
+    let error = customer_portal_command(
+        &actor,
+        &reasoned,
+        "command-key-0003",
+        &"a".repeat(64),
+        "customer-portal-action-3",
+        NOW,
+        &mut repo,
+        &mut effects,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "CUSTOMER_PORTAL_SOURCE_UNAVAILABLE");
+    assert!(repo.recorded.is_empty());
 }
 
 #[tokio::test]

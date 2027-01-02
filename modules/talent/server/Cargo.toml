@@ -11,6 +11,7 @@ autotests = false
 path = "src/lib.rs"
 
 [dependencies]
+erpx-finance-server.workspace = true
 erpx-platform-shared-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 serde.workspace = true
@@ -71,3 +72,11 @@ path = "../../../tests/unit/talent/rust-talent-work.test.rs"
 [[test]]
 name = "talent_work_postgres"
 path = "../../../tests/integration/talent/rust-talent-work-postgres.test.rs"
+
+[[test]]
+name = "talent_attachment_lease"
+path = "../../../tests/unit/talent/rust-talent-attachment-lease.test.rs"
+
+[[test]]
+name = "recruit_live_witness_postgres"
+path = "../../../tests/integration/talent/rust-recruit-live-witness-postgres.test.rs"

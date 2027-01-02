@@ -211,7 +211,7 @@ pub fn generic_descriptor_precheck(
     kind: GenericDescriptorTargetKind,
     operation: Operation,
 ) -> Result<(), BusinessError> {
-    if !actor.has_permission(&generic_descriptor_required_permission(
+    if !actor.has_permission(generic_descriptor_required_permission(
         kind,
         operation.is_read(),
     )) {

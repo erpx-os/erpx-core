@@ -10,12 +10,12 @@
 //! implemented here; composition supplies it through the staging trait,
 //! and this repository lends its own connection to the staging hooks so
 //! they share this transaction (`staging_connection`).
-use crate::adapters::native_command_postgres::bind_batch;
+use crate::adapters::native_command_postgres::bind_batch_typed;
 use crate::adapters::native_command_sql::statement;
 use crate::adapters::native_r3_rfq_read::DETAIL_SQL;
 use crate::application::native_r3_rfq::{
-    RfqCommitPlan, RfqFuture, RfqInsertPlan, RfqOfferInsertPlan, RfqWriteRepository,
-    StoredRfqReceipt,
+    RfqCommitPlan, RfqEventInsert, RfqFuture, RfqInsertPlan, RfqOfferInsertPlan,
+    RfqOfferLineInsert, RfqWriteRepository, StoredRfqReceipt,
 };
 use crate::domain::native_r3_rfq::{
     current_offers, source_blocked, RfqActor, RfqConfigFact, RfqDemand, RfqProductFact,
@@ -39,7 +39,7 @@ impl<'c> PgRfqWrite<'c> {
 
     /// Composition-owned cross-owner staging shares the caller transaction.
     pub fn connection(&mut self) -> &mut PgConnection {
-        &mut self.connection
+        self.connection
     }
 
     async fn ready(&mut self) -> Result<(), Error> {
@@ -61,7 +61,8 @@ impl<'c> PgRfqWrite<'c> {
     ) -> Result<u64, Error> {
         self.ready().await?;
         let stmt = statement(kind).expect("registered RFQ statement");
-        let query = bind_batch(sqlx::query(AssertSqlSafe(stmt.sql)), values);
+        let query =
+            bind_batch_typed(sqlx::query(AssertSqlSafe(stmt.sql)), values, stmt.int_nulls);
         let result = query
             .execute(&mut *self.connection)
             .await
@@ -446,25 +447,19 @@ impl RfqWriteRepository for PgRfqWrite<'_> {
 
     fn insert_offer_line<'a>(
         &'a mut self,
-        offer_id: &'a str,
-        index: usize,
-        line_id: &'a str,
-        price_minor: i64,
-        tax_bps: i64,
-        subtotal: i64,
-        tax: i64,
+        line: &'a RfqOfferLineInsert<'a>,
     ) -> RfqFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.execute_statement(
                 "procurement_stmt_16",
                 vec![
-                    json!(format!("{offer_id}-{index}")),
-                    json!(offer_id),
-                    json!(line_id),
-                    json!(price_minor),
-                    json!(tax_bps),
-                    json!(subtotal),
-                    json!(tax),
+                    json!(format!("{}-{}", line.offer_id, line.index)),
+                    json!(line.offer_id),
+                    json!(line.line_id),
+                    json!(line.price_minor),
+                    json!(line.tax_bps),
+                    json!(line.subtotal),
+                    json!(line.tax),
                 ],
             )
             .await?;
@@ -529,27 +524,20 @@ impl RfqWriteRepository for PgRfqWrite<'_> {
 
     fn insert_event<'a>(
         &'a mut self,
-        actor: &'a RfqActor,
-        key: &'a str,
-        id: &'a str,
-        version: i64,
-        action: &'a str,
-        evidence: &'a str,
-        offer_id: Option<&'a str>,
-        now: TimestampMillis,
+        event: &'a RfqEventInsert<'a>,
     ) -> RfqFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.execute_statement(
                 "procurement_stmt_11",
                 vec![
-                    json!(format!("rfq-event-{key}")),
-                    json!(id),
-                    json!(version),
-                    json!(action),
-                    json!(actor.user_id),
-                    json!(evidence),
-                    json!(offer_id),
-                    json!(now.get()),
+                    json!(format!("rfq-event-{}", event.key)),
+                    json!(event.id),
+                    json!(event.version),
+                    json!(event.action),
+                    json!(event.actor.user_id),
+                    json!(event.evidence),
+                    json!(event.offer_id),
+                    json!(event.now.get()),
                 ],
             )
             .await?;

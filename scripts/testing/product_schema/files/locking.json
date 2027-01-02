@@ -1,0 +1,210 @@
+[
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "receipt_assertion",
+    "table": "command_assertions",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "receipt_assertion",
+    "table": "command_receipts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan",
+    "table": "command_assertions",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan",
+    "table": "command_receipts",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan",
+    "table": "audit_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan",
+    "table": "command_receipts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan",
+    "table": "outbox_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan_envelope",
+    "table": "command_receipts",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan_envelope",
+    "table": "audit_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan_envelope",
+    "table": "command_receipts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "plan_envelope",
+    "table": "outbox_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "PostgresFilesCommandPort::execute",
+    "table": "command_receipts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "PostgresFilesCommandPort::execute",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "PostgresFilesCommandPort::execute",
+    "table": "command_receipts",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "PostgresFilesCommandPort::execute",
+    "table": "audit_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/files_wave1b_postgres.rs",
+    "symbol": "PostgresFilesCommandPort::execute",
+    "table": "outbox_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "attachment_publications",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "attachment_scan_attempts",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "FILES_LOCK_PLANS_JSON",
+    "table": "command_receipts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "lock_plan",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_files_lock_sql.rs",
+    "symbol": "lock_plan",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  }
+]

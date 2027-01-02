@@ -8,10 +8,11 @@ import {hireHandoffWorkspace} from "@erpx/people-payroll-server/public/hire-hand
 import {pageError} from "@erpx/work-projection-server/public/page-error";
 import {HireHandoffEditor} from "@erpx/talent-ui/components/hire-handoff-editor";
 import {talentProductPresentationOptions} from "@erpx/talent-server/public/product-presentation-request";
+import {createNextNativeTalentReader} from "../adapters/server/next-native-talent";
 
 export async function HireHandoffPage({params}:{params:Promise<{holdingSlug:string;id:string}>}){
  const {holdingSlug,id}=await params,actor=await requireWorkContext(holdingSlug);
- let data;try{data=await hireHandoffWorkspace(actor,id,await talentProductPresentationOptions("hire"));}catch(error){return pageError(error,holdingSlug);}
+ let data;try{data=await hireHandoffWorkspace(actor,id,await createNextNativeTalentReader()((incoming)=>talentProductPresentationOptions("hire",incoming)));}catch(error){return pageError(error,holdingSlug);}
  return <FeaturePage className="ui-page-content" data-source="live">
   <Link href={configuredProductHandoff("apps")??"/apps"} prefetch={false}>← Apps</Link>
   <p>Accepted hire handoff</p><h1>{data.handoff.legalName}</h1>

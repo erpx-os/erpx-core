@@ -59,7 +59,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -68,7 +68,7 @@ fn valid_slug(slug: &str) -> bool {
 fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -83,6 +83,14 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
     first
         .map(|value| value.to_str().map_err(|_| invalid()))
         .transpose()
+}
+
+fn optional_id(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
+    match unique_header(headers, name)? {
+        None => Ok(None),
+        Some(value) if valid_id(value) => Ok(Some(value.to_owned())),
+        Some(_) => Err(invalid()),
+    }
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -195,12 +203,8 @@ async fn read(
             .filter(|value| valid_id(value))
             .ok_or_else(invalid)?
             .to_owned();
-        let branch = unique_header(&headers, WORKSPACE_BRANCH)?
-            .filter(|value| valid_id(value))
-            .map(str::to_owned);
-        let department = unique_header(&headers, WORKSPACE_DEPARTMENT)?
-            .filter(|value| valid_id(value))
-            .map(str::to_owned);
+        let branch = optional_id(&headers, WORKSPACE_BRANCH)?;
+        let department = optional_id(&headers, WORKSPACE_DEPARTMENT)?;
         let value = read_workspace_lists(reader.as_ref(), company, branch, department).await?;
         Ok::<_, BusinessError>(value)
     }
@@ -236,15 +240,14 @@ async fn read_rows(State(state): State<Arc<AppState>>, request: Request) -> Resp
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))
             .ok_or_else(invalid)?;
-        let branch = unique_header(&headers, WORKSPACE_BRANCH)?.filter(|value| valid_id(value));
-        let department =
-            unique_header(&headers, WORKSPACE_DEPARTMENT)?.filter(|value| valid_id(value));
+        let branch = optional_id(&headers, WORKSPACE_BRANCH)?;
+        let department = optional_id(&headers, WORKSPACE_DEPARTMENT)?;
         let scope = WorkspaceScope {
             company_id: company,
-            branch_id: branch,
-            department_id: department,
+            branch_id: branch.as_deref(),
+            department_id: department.as_deref(),
         };
-        Ok::<_, BusinessError>(read_workspace_rows(reader.as_ref(), scope).await?)
+        read_workspace_rows(reader.as_ref(), scope).await
     }
     .await;
     match result {
@@ -256,6 +259,31 @@ async fn read_rows(State(state): State<Arc<AppState>>, request: Request) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_scope_header_fails_closed_on_present_invalid_values() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(optional_id(&headers, WORKSPACE_BRANCH).unwrap(), None);
+        headers.insert(
+            WORKSPACE_BRANCH,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "branch-1",
+            ),
+        );
+        assert_eq!(
+            optional_id(&headers, WORKSPACE_BRANCH).unwrap(),
+            Some("branch-1".to_owned())
+        );
+        let mut bad = HeaderMap::new();
+        bad.insert(
+            WORKSPACE_BRANCH,
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static("bad id"),
+        );
+        assert_eq!(
+            optional_id(&bad, WORKSPACE_BRANCH).unwrap_err().code,
+            "ECOMMERCE_WORKSPACE_LIST_REQUEST_INVALID"
+        );
+    }
 
     #[test]
     fn validation_helpers_reject_bad_targets_and_identities() {

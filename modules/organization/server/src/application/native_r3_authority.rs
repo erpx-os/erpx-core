@@ -49,6 +49,17 @@ fn envelope(data: Value) -> Value {
     json!({"data": data})
 }
 
+#[derive(Clone, Copy)]
+pub struct CatchAllRequest<'a> {
+    pub method: &'a str,
+    pub segments: &'a [&'a str],
+    pub origin: Option<&'a str>,
+    pub expected_origin: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    pub cookie: Option<&'a str>,
+    pub raw: &'a Value,
+}
+
 /// Mirrors the retained route: GET needs no origin or key guard and
 /// ignores the path; POST refuses a foreign origin (`403`), then a
 /// missing Idempotency-Key (`422`), then serves the three operations or
@@ -56,14 +67,17 @@ fn envelope(data: Value) -> Value {
 /// before dispatch, as `requireWorkContext` precedes the operation call.
 pub async fn handle_catch_all<P: AuthorityCatchAllPorts + ?Sized>(
     ports: &P,
-    method: &str,
-    segments: &[&str],
-    origin: Option<&str>,
-    expected_origin: Option<&str>,
-    idempotency_key: Option<&str>,
-    cookie: Option<&str>,
-    raw: &Value,
+    request: &CatchAllRequest<'_>,
 ) -> Result<CatchAllResponse, BusinessError> {
+    let CatchAllRequest {
+        method,
+        segments,
+        origin,
+        expected_origin,
+        idempotency_key,
+        cookie,
+        raw,
+    } = *request;
     if method == "POST"
         && origin.is_some()
         && origin != expected_origin
@@ -210,7 +224,7 @@ pub async fn decide_department_override<P: DepartmentOverridePorts + ?Sized>(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     struct Ports {
         gated: AtomicBool,
@@ -234,7 +248,18 @@ mod tests {
     #[tokio::test]
     async fn get_overview_envelopes_and_sets_cache_header() {
         let ports = Ports { gated: AtomicBool::new(false) };
-        let response = handle_catch_all(&ports, "GET", &["anything"], None, None, None, None, &Value::Null)
+        let response = handle_catch_all(
+            &ports,
+            &CatchAllRequest {
+                method: "GET",
+                segments: &["anything"],
+                origin: None,
+                expected_origin: None,
+                idempotency_key: None,
+                cookie: None,
+                raw: &Value::Null,
+            },
+        )
             .await
             .unwrap();
         assert_eq!(response.cache_control, Some("private, no-store"));
@@ -245,20 +270,46 @@ mod tests {
     async fn post_guards_fire_before_the_not_found_branch() {
         let ports = Ports { gated: AtomicBool::new(false) };
         let foreign = handle_catch_all(
-            &ports, "POST", &["unknown"], Some("https://evil.example"), Some("https://app.example"),
-            Some("key-123456"), None, &Value::Null,
+            &ports,
+            &CatchAllRequest {
+                method: "POST",
+                segments: &["unknown"],
+                origin: Some("https://evil.example"),
+                expected_origin: Some("https://app.example"),
+                idempotency_key: Some("key-123456"),
+                cookie: None,
+                raw: &Value::Null,
+            },
         )
         .await
         .unwrap_err();
         assert_eq!((foreign.kind, foreign.code), (FailureKind::Forbidden, "ORIGIN_FORBIDDEN"));
         let keyless = handle_catch_all(
-            &ports, "POST", &["unknown"], None, None, None, None, &Value::Null,
+            &ports,
+            &CatchAllRequest {
+                method: "POST",
+                segments: &["unknown"],
+                origin: None,
+                expected_origin: None,
+                idempotency_key: None,
+                cookie: None,
+                raw: &Value::Null,
+            },
         )
         .await
         .unwrap_err();
         assert_eq!(keyless.code, "IDEMPOTENCY_KEY_REQUIRED");
         let unknown = handle_catch_all(
-            &ports, "POST", &["flows", "preview"], None, None, Some("key-123456"), None, &Value::Null,
+            &ports,
+            &CatchAllRequest {
+                method: "POST",
+                segments: &["flows", "preview"],
+                origin: None,
+                expected_origin: None,
+                idempotency_key: Some("key-123456"),
+                cookie: None,
+                raw: &Value::Null,
+            },
         )
         .await
         .unwrap_err();

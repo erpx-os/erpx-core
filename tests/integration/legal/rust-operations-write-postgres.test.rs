@@ -5,8 +5,11 @@
 mod fixture;
 
 use erpx_legal_server::public::auxiliary::LegalAuxiliaryActor;
+use erpx_legal_server::public::legal_records::{
+    LegalRecordsActor, LegalRegisterQuery, read_legal_register,
+};
 use erpx_legal_server::public::operations::{
-    OperationsError, execute_operations_write, preview_import,
+    OperationsError, execute_operations, execute_operations_write, preview_import,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
@@ -36,6 +39,24 @@ fn manager() -> LegalAuxiliaryActor {
 
 fn key(value: &str) -> CommandKey {
     CommandKey::new(value).unwrap()
+}
+
+fn records_actor() -> LegalRecordsActor {
+    LegalRecordsActor {
+        holding_id: HoldingId::new("holding-a").unwrap(),
+        holding_slug: "acme".into(),
+        company_id: CompanyId::new("company-a").unwrap(),
+        user_id: UserId::new("user-one").unwrap(),
+        assignment_id: AssignmentId::new("assignment-user-one").unwrap(),
+        branch_id: None,
+        department_id: None,
+        role: "legal_manager".into(),
+        permissions: ["legal.read", "legal.create", "legal.edit"]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect(),
+        actor_json: "{}".into(),
+    }
 }
 
 async fn setup(pool: &DatabasePool) {
@@ -81,7 +102,7 @@ fn business_code(error: OperationsError) -> String {
     }
 }
 
-async fn scalar(pool: &DatabasePool, sql: &str) -> i64 {
+async fn scalar(pool: &DatabasePool, sql: &'static str) -> i64 {
     sqlx::query_scalar::<_, i64>(sql)
         .fetch_one(pool.raw())
         .await
@@ -282,6 +303,283 @@ async fn import_commit_creates_previewed_rows_and_replays() {
 }
 
 #[tokio::test]
+async fn thailand_pack_preview_commit_reread_counts_match() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let rows = json!([
+            {
+                "kind": "rule",
+                "title": "ไทย · ตรวจอากรแสตมป์",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "source": "https://www.rd.go.th/2593.html",
+                    "applicability": "ตรวจประเภทตราสาร คู่สัญญา ประเทศที่ทำตราสาร และข้อยกเว้นตามข้อเท็จจริง",
+                    "procedure": "ระบุประเภทตราสารและฐานคำนวณจากฉบับที่จะลงนาม ตรวจอัตราและกำหนดชำระจากแหล่งทางการ บันทึกผู้มีหน้าที่ชำระ ยื่นผ่านช่องทางที่ได้รับอนุญาต แนบใบเสร็จและรหัสรับรอง ห้ามใช้กำหนดวันที่คาดเดา",
+                    "effectiveDate": "",
+                    "reviewNote": "",
+                },
+            },
+            {
+                "kind": "rule",
+                "title": "ไทย · อำนาจนิติบุคคลและมติ",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "source": "https://ebiz.dbd.go.th/eservice-web/index.xhtml",
+                    "applicability": "นิติบุคคลไทยที่เป็นคู่สัญญาหรือ Company ของเรื่อง",
+                    "procedure": "ใช้ Company เดิม ตรวจหนังสือรับรองล่าสุด เงื่อนไขกรรมการและตราประทับ เชื่อมมติหรือหนังสือมอบอำนาจฉบับที่ตรวจแล้ว บันทึกวงเงิน วันเริ่มและวันสิ้นสุด ให้ผู้ตรวจอิสระรับรองก่อนลงนาม",
+                    "effectiveDate": "",
+                    "reviewNote": "",
+                },
+            },
+            {
+                "kind": "rule",
+                "title": "ไทย · ใบอนุญาตโรงแรม",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "source": "https://multi.dopa.go.th/omd3/assets/modules/work_manual/uploads/2466e86bf2e71dc019d68c84fb681bcf67aec3acf17da2188687223106266222.pdf",
+                    "applicability": "สถานประกอบการที่ฝ่ายกฎหมายประเมินว่าอยู่ในขอบเขตกฎหมายโรงแรม",
+                    "procedure": "ตรวจประเภทและข้อยกเว้นของสถานประกอบการ ระบุผู้รับใบอนุญาต สถานที่ หน่วยงาน และเงื่อนไขจากใบอนุญาตจริง บันทึกวันหมดอายุและกำหนดยื่นที่ผู้ตรวจยืนยัน แนบคำขอและผลรับเรื่อง ติดตามการต่ออายุและเงื่อนไขที่ต้องแก้ไข",
+                    "effectiveDate": "",
+                    "reviewNote": "",
+                },
+            },
+            {
+                "kind": "rule",
+                "title": "ไทย · ใบอนุญาตค้าปลีกสินค้าเฉพาะ",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "source": "https://www.excise.go.th/excise2017/SERVICE/E-SERVICE/index.htm",
+                    "applicability": "ร้านที่จำหน่ายสินค้าซึ่งต้องขออนุญาต เช่น สุราหรือยาสูบ ตามผลประเมินของฝ่ายกฎหมาย",
+                    "procedure": "ตรวจชนิดสินค้า ประเภทใบอนุญาต สถานที่ ผู้รับอนุญาต และข้อกำหนดที่ใช้จริง ลงทะเบียนใบอนุญาตและหลักฐานการชำระค่าธรรมเนียม ตั้งงานต่ออายุจากวันที่ที่ตรวจรับแล้ว ตรวจเงื่อนไขระดับท้องถิ่นเพิ่มเติม",
+                    "effectiveDate": "",
+                    "reviewNote": "",
+                },
+            },
+            {
+                "kind": "rule",
+                "title": "ไทย · ความเป็นส่วนตัว",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "source": "https://www.ocs.go.th/searchlaw/law-index/item/224",
+                    "applicability": "กิจกรรมข้อมูลที่ผู้ตรวจยืนยันว่าอยู่ภายใต้กฎหมายคุ้มครองข้อมูลส่วนบุคคลและกฎหมายเฉพาะที่เกี่ยวข้อง",
+                    "procedure": "ระบุบทบาทผู้ควบคุมหรือผู้ประมวลผล วัตถุประสงค์ ฐานกฎหมาย กลุ่มข้อมูล ผู้รับ ระยะเก็บ และมาตรการ แยกงานคำขอเจ้าของข้อมูลและเหตุละเมิด ตรวจตัวตนหรือผลกระทบ ให้ผู้ตรวจยืนยันกำหนดแจ้งก่อนตั้งงาน และเก็บหลักฐานการตอบหรือแจ้ง",
+                    "effectiveDate": "",
+                    "reviewNote": "",
+                },
+            },
+            {
+                "kind": "rule",
+                "title": "ไทย · การลงนามอิเล็กทรอนิกส์",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "source": "https://erc.etda.or.th/th/article/law-e-contract?category=digital-business",
+                    "applicability": "เอกสารที่ฝ่ายกฎหมายยืนยันว่าสามารถใช้วิธีลงนามอิเล็กทรอนิกส์ที่เลือกได้",
+                    "procedure": "ตรวจประเภทเอกสาร ความเหมาะสมของวิธีพิสูจน์ตัวตน อำนาจผู้ลงนาม และความยินยอม ล็อกฉบับที่อนุมัติ เก็บ hash และหลักฐานเหตุการณ์ หากตรวจ PDF ให้แยกความสมบูรณ์ chain การเพิกถอน วันหมดอายุและ timestamp ผลทางเทคนิคไม่แทนข้อวินิจฉัยผลทางกฎหมาย",
+                    "effectiveDate": "",
+                    "reviewNote": "",
+                },
+            },
+            {
+                "kind": "template",
+                "title": "ร่างสัญญาบริการธุรกิจ",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "templateType": "template",
+                    "variables": "company\ncounterparty\nservices\nfee\nterm\nnotice",
+                    "body": "สัญญาบริการระหว่าง {{company}} และ {{counterparty}}\n\n1. ขอบเขตบริการ\n{{services}}\n\n2. ค่าบริการและเงื่อนไขการชำระ\n{{fee}}\n\n3. ระยะเวลาและการส่งมอบ\n{{term}}\n\n4. การแจ้งและการเลิกสัญญา\n{{notice}}\n\nฉบับร่างนี้ต้องให้ฝ่ายกฎหมายตรวจข้อกำหนดด้านความรับผิด ข้อมูล ทรัพย์สินทางปัญญา ข้อพิพาท และกฎหมายที่ใช้ก่อนอนุมัติ",
+                },
+            },
+            {
+                "kind": "template",
+                "title": "ร่างข้อกำหนดรักษาความลับ",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "templateType": "template",
+                    "variables": "purpose\ninformation\nrecipients\nduration\nreturn",
+                    "body": "วัตถุประสงค์ที่อนุญาต: {{purpose}}\nขอบเขตข้อมูล: {{information}}\nผู้รับข้อมูลที่ได้รับอนุญาต: {{recipients}}\nระยะเวลาผูกพัน: {{duration}}\nการคืนหรือทำลายข้อมูล: {{return}}\nผู้ตรวจต้องกำหนดข้อยกเว้น การเปิดเผยตามกฎหมาย และความสัมพันธ์กับ legal hold ก่อนใช้",
+                },
+            },
+            {
+                "kind": "template",
+                "title": "ร่างบริการโรงแรมและจัดงาน",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "templateType": "template",
+                    "variables": "hotel\ncustomer\nevent\nprice\ncancellation",
+                    "body": "ผู้ให้บริการ {{hotel}}\nลูกค้า {{customer}}\nรายละเอียดห้องพักหรือการจัดงาน {{event}}\nราคาและการชำระ {{price}}\nการเปลี่ยนแปลง ยกเลิก และคืนเงิน {{cancellation}}\nฝ่ายกฎหมายต้องตรวจนโยบายข้อมูลผู้เข้าพัก ข้อจำกัดความรับผิด และใบอนุญาตที่เกี่ยวข้อง",
+                },
+            },
+            {
+                "kind": "template",
+                "title": "ร่างจัดซื้อสินค้าค้าปลีก",
+                "ownerId": "user-one",
+                "description": "TH-2026-09-19.1 · รอตรวจรับ",
+                "data": {
+                    "templateType": "template",
+                    "variables": "buyer\nsupplier\ngoods\ndelivery\nacceptance\npayment",
+                    "body": "ผู้ซื้อ {{buyer}}\nผู้ขาย {{supplier}}\nรายการและคุณสมบัติสินค้า {{goods}}\nกำหนดและสถานที่ส่งมอบ {{delivery}}\nการตรวจรับ คืนสินค้า และรับประกัน {{acceptance}}\nราคาและการชำระ {{payment}}\nฝ่ายกฎหมายต้องตรวจสิทธิในเครื่องหมาย การเรียกคืนสินค้า ความปลอดภัย และความรับผิดก่อนใช้",
+                },
+            },
+        ]);
+        let preview_body = json!({"action": "import.preview", "rows": rows});
+        let preview = execute_operations(
+            &pool,
+            &manager(),
+            &key("thailand-pack-preview-1"),
+            "hash-th-preview",
+            &preview_body,
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview["count"], 10);
+        assert_eq!(preview["errors"], json!([]));
+        let preview_count = preview["rows"].as_array().unwrap().len();
+        assert_eq!(preview_count, 10);
+        let digest = preview["digest"].as_str().unwrap().to_owned();
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_items WHERE id LIKE 'thailand-pack-commit-1:%'",
+            )
+            .await,
+            0
+        );
+        let commit_body = json!({
+            "action": "import.commit",
+            "rows": preview["rows"].clone(),
+            "digest": digest,
+        });
+        let out = execute(
+            &pool,
+            &manager(),
+            "thailand-pack-commit-1",
+            "hash-th-commit",
+            &commit_body,
+        )
+        .await
+        .unwrap();
+        let items = out["items"].as_array().unwrap();
+        assert_eq!(items.len(), preview_count);
+        for (index, item) in items.iter().enumerate() {
+            let expected = format!("thailand-pack-commit-1:{index}");
+            assert_eq!(item["id"], expected.as_str());
+            assert_eq!(item["version"], 1);
+        }
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_items WHERE id LIKE 'thailand-pack-commit-1:%'",
+            )
+            .await,
+            10
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_items WHERE id LIKE 'thailand-pack-commit-1:%' AND kind='rule' AND state='draft' AND version=1",
+            )
+            .await,
+            6
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_items WHERE id LIKE 'thailand-pack-commit-1:%' AND kind='template' AND state='draft' AND version=1",
+            )
+            .await,
+            4
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_rules WHERE item_id LIKE 'thailand-pack-commit-1:%'",
+            )
+            .await,
+            6
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_templates WHERE item_id LIKE 'thailand-pack-commit-1:%'",
+            )
+            .await,
+            4
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM command_receipts WHERE operation='legal.create'",
+            )
+            .await,
+            10
+        );
+        let reader = records_actor();
+        let rules = read_legal_register(
+            &pool,
+            &reader,
+            LegalRegisterQuery::parse(Some("rule"), "", "", 1, false).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rules.total, 6);
+        let mut rule_ids: Vec<String> = rules
+            .records
+            .iter()
+            .map(|record| record.id.clone())
+            .collect();
+        rule_ids.sort();
+        assert_eq!(
+            rule_ids,
+            (0..6)
+                .map(|index| format!("thailand-pack-commit-1:{index}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(rules
+            .records
+            .iter()
+            .all(|record| record.kind == "rule"
+                && record.state == "draft"
+                && record.company_id == "company-a"));
+        let templates = read_legal_register(
+            &pool,
+            &reader,
+            LegalRegisterQuery::parse(Some("template"), "", "", 1, false).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(templates.total, 5);
+        let mut template_ids: Vec<String> = templates
+            .records
+            .iter()
+            .map(|record| record.id.clone())
+            .collect();
+        template_ids.sort();
+        for index in 6..10 {
+            let expected = format!("thailand-pack-commit-1:{index}");
+            assert!(template_ids.contains(&expected));
+        }
+        assert!(templates
+            .records
+            .iter()
+            .all(|record| record.kind == "template"
+                && record.company_id == "company-a"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn request_convert_creates_matter_and_links_derived() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
@@ -441,6 +739,66 @@ async fn revision_create_copies_links_amends_and_replays() {
             .await
             .unwrap_err();
         assert_eq!(business_code(error), "LEGAL_VERSION_CONFLICT");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revision_create_denies_non_editor_and_replay() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let body = json!({
+            "action": "revision.create", "id": "contract-1", "expectedVersion": 3,
+            "title": "Revised supply agreement",
+            "reason": "The parties amended the renewal terms."
+        });
+        let out = execute(&pool, &manager(), "revision-create-key-1", "hash-r1", &body)
+            .await
+            .unwrap();
+        assert_eq!(out, json!({"id": "revision-create-key-1:create", "version": 1}));
+        let outsider = actor("user-two", &["legal.read", "legal.create", "legal.edit"]);
+        let fresh = json!({
+            "action": "revision.create", "id": "contract-1", "expectedVersion": 4,
+            "title": "Revised supply agreement",
+            "reason": "The parties amended the renewal terms."
+        });
+        let denied = execute(&pool, &outsider, "revision-create-key-2", "hash-r2", &fresh)
+            .await
+            .unwrap_err();
+        assert_eq!(business_code(denied), "LEGAL_EDITOR_REQUIRED");
+        let replay_denied =
+            execute(&pool, &outsider, "revision-create-key-1", "hash-r1", &body)
+                .await
+                .unwrap_err();
+        assert_eq!(business_code(replay_denied), "LEGAL_EDITOR_REQUIRED");
+        assert_eq!(
+            scalar(&pool, "SELECT version::bigint FROM legal_items WHERE id='contract-1'").await,
+            4
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_items WHERE description='The parties amended the renewal terms.'",
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM legal_links WHERE source_id='contract-1' AND target_id='revision-create-key-1:create' AND relation='amends'",
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            scalar(
+                &pool,
+                "SELECT count(*) FROM command_receipts WHERE operation='legal.revision' AND record_id='contract-1'",
+            )
+            .await,
+            1
+        );
     })
     .await;
 }

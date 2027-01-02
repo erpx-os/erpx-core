@@ -14,7 +14,8 @@ use crate::application::project_wbs::ProjectWbsReadRepository;
 use crate::domain::project_commands::ProjectCommandProject;
 use crate::domain::project_graph::{GraphActual, GraphTask};
 use crate::domain::project_structure::{
-    ApprovedCost, ApprovedTime, ProjectHandoffFact, ProjectPackageFact, ProjectStructureReceipt,
+    ActualSourceKind, ApprovedCost, ApprovedTime, ProjectHandoffFact, ProjectPackageFact,
+    ProjectStructureReceipt,
     ProjectStructureTask, ProjectTaskBinding, StoredStructureReceipt, StructurePlan,
     StructurePlanAction, cost_source_changed, handoff_changed, handoff_decided,
     handoff_incomplete, idempotency_conflict, missing_handoff, missing_project, package_changed,
@@ -343,16 +344,20 @@ async fn recipient_member(
     .await?)
 }
 
+struct ReceiptRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    request_fingerprint: &'a str,
+    record_id: &'a str,
+    authority_json: &'a str,
+    now: i64,
+}
+
 async fn write_receipt(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    request_fingerprint: &str,
-    record_id: &str,
+    req: &ReceiptRequest<'_>,
     receipt: &ProjectStructureReceipt,
-    authority_json: &str,
-    now: i64,
 ) -> Result<(), Error> {
     let result_json = serde_json::to_string(receipt).map_err(|_| {
         BusinessError::new(
@@ -365,14 +370,14 @@ async fn write_receipt(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
          result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(actor_id)
-    .bind(request_fingerprint)
-    .bind(record_id)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.actor_id)
+    .bind(req.request_fingerprint)
+    .bind(req.record_id)
     .bind(result_json)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await
     .map_err(sql_error)?;
@@ -464,20 +469,21 @@ impl ProjectStructureCommandRepository for PgProjectStructureCommands<'_> {
     ) -> ProjectStructureFuture<'a, Option<StoredStructureReceipt>, Self::Error> {
         Box::pin(async move {
             serializable_checked(&mut *self.connection).await?;
-            sqlx::query_as::<_, (String, String, String, Option<String>)>(
-                "SELECT operation,record_id,request_hash,result_json FROM command_receipts \
+            sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
+                "SELECT operation,record_id,request_hash,result_json,authority_json FROM command_receipts \
                  WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
             .await
             .map(|row| {
-                row.map(|(operation, record_id, request_fingerprint, result_json)| {
+                row.map(|(operation, record_id, request_fingerprint, result_json, authority_json)| {
                     StoredStructureReceipt {
                         operation,
                         record_id,
                         request_fingerprint,
                         result_json,
+                        authority_json,
                     }
                 })
             })
@@ -771,6 +777,38 @@ impl ProjectStructureCommandRepository for PgProjectStructureCommands<'_> {
                     if package.version != *milestone_version {
                         return Err(package_changed().into());
                     }
+                    match source_kind {
+                        ActualSourceKind::WorkLog => {
+                            let source = approved_time(
+                                &mut *self.connection,
+                                &plan.company_id,
+                                &plan.project_id,
+                                source_id,
+                                *source_version,
+                            )
+                            .await?
+                            .ok_or_else(time_source_changed)?;
+                            if *minutes != Some(source.minutes) {
+                                return Err(time_source_changed().into());
+                            }
+                        }
+                        ActualSourceKind::CostAllocation => {
+                            let source = approved_cost(
+                                &mut *self.connection,
+                                &plan.company_id,
+                                &plan.project_id,
+                                source_id,
+                                *source_version,
+                            )
+                            .await?
+                            .ok_or_else(cost_source_changed)?;
+                            if *amount_minor != Some(source.amount_minor)
+                                || currency.as_deref() != Some(source.currency.as_str())
+                            {
+                                return Err(cost_source_changed().into());
+                            }
+                        }
+                    }
                     sqlx::query(
                         "INSERT INTO staff_project_package_actuals(id,company_id,project_id,\
                          milestone_id,source_kind,source_id,source_version,minutes,amount_minor,\
@@ -944,14 +982,16 @@ impl ProjectStructureCommandRepository for PgProjectStructureCommands<'_> {
             .map_err(sql_error)?;
             write_receipt(
                 &mut *self.connection,
-                plan.key.as_str(),
-                &plan.operation,
-                &plan.actor_id,
-                &plan.request_fingerprint,
-                &plan.project_id,
+                &ReceiptRequest {
+                    command_id: plan.key.as_str(),
+                    operation: &plan.operation,
+                    actor_id: &plan.actor_id,
+                    request_fingerprint: &plan.request_fingerprint,
+                    record_id: &plan.project_id,
+                    authority_json: &plan.authority_json,
+                    now: plan.now,
+                },
                 &plan.result,
-                &plan.authority_json,
-                plan.now,
             )
             .await?;
             let payload = serde_json::json!({

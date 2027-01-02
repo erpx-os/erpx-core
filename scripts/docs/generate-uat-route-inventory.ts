@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { appDefinitions } from "@erpx/platform-contracts/apps";
 
@@ -13,6 +13,7 @@ const catalogueRoot = resolve(root, "tests/catalogue");
 const check = process.argv.includes("--check");
 
 function walk(directory: string): string[] {
+  if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = resolve(directory, entry.name);
     return entry.isDirectory() ? walk(path) : [path];

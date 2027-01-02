@@ -25,7 +25,7 @@ use crate::executive_report_commands::{
     query_metric_read, report_access_on_conn, require_author_current, validate_share_candidate,
 };
 use erpx_collaboration_server::public::executive_report_http::{
-    ExecutiveActor, ExecutiveReportBackend, ExecutiveReportFuture, ExecutiveReportHttpTarget,
+    ExecutiveActor, ExecutiveReportFuture, ExecutiveReportHttpTarget,
     ExecutiveReportPorts, Filters, IamRoleInfo, IamSnapshot, PgExecutiveReportBackend, metric_key,
     missing, pg_executive_report_backend, previous_period,
 };
@@ -191,7 +191,7 @@ fn resolve_target<'a, C>(
     } else {
         let mut candidates = targets
             .iter()
-            .filter(|((h, s, _), _)| h == &host && s == holding_slug);
+            .filter(|((h, s, _), _)| h == host && s == holding_slug);
         let (_, target) = candidates.next().ok_or_else(missing_target)?;
         if candidates.next().is_some() {
             return Err(BusinessError::new(
@@ -925,7 +925,7 @@ async fn execute_preview<C: Clock + Send + Sync + 'static>(
                         std::collections::HashMap::new();
                     for widget in &candidate.widgets {
                         let key = metric_key(&widget.metric, widget.breakdown.as_deref());
-                        if !metrics.contains_key(&key) {
+                        if let std::collections::hash_map::Entry::Vacant(e) = metrics.entry(key) {
                             let breakdown = widget.breakdown.as_deref().unwrap_or("default");
                             let value = match query_metric_read(
                                 connection,
@@ -945,7 +945,7 @@ async fn execute_preview<C: Clock + Send + Sync + 'static>(
                                     now,
                                 ),
                             };
-                            metrics.insert(key, value);
+                            e.insert(value);
                         }
                         if widget.compare_period.is_some() {
                             let value = if !metric_supports_comparison(&widget.metric) {
@@ -982,7 +982,7 @@ async fn execute_preview<C: Clock + Send + Sync + 'static>(
                                     }
                                     Err(error) => metric_unavailable_value(
                                         &widget.metric,
-                                        &error.message,
+                                        error.message,
                                         "unavailable",
                                         &input.filters.currency,
                                         now,
@@ -1628,6 +1628,7 @@ pub fn executive_report_read_target(
     pool: DatabasePool,
     clock: Arc<dyn Clock + Send + Sync>,
 ) -> ExecutiveReportHttpTarget {
+    let company_id = company.as_str().to_owned();
     let ports: Arc<dyn ExecutiveReportPorts> = Arc::new(ExecutiveReportReadPorts::new(
         host.clone(),
         holding_slug.clone(),
@@ -1643,6 +1644,7 @@ pub fn executive_report_read_target(
         origin: format!("https://{host}"),
         host,
         holding_slug,
+        company: company_id,
         backend: Arc::new(pg_executive_report_backend(pool, ports)),
     }
 }
@@ -1677,11 +1679,13 @@ struct ExecutiveEventsEntry {
 pub fn executive_events_backend(
     targets: Vec<ExecutiveEventsTarget>,
 ) -> Result<Arc<dyn ExecutiveEventsBackend>, BusinessError> {
-    let mut configured: BTreeMap<(String, String), ExecutiveEventsEntry> = BTreeMap::new();
+    let mut configured: BTreeMap<(String, String, String), ExecutiveEventsEntry> =
+        BTreeMap::new();
     for target in targets {
         if target.host.is_empty() || target.holding_slug.is_empty() {
             return Err(unavailable());
         }
+        let company_id = target.company.as_str().to_owned();
         let ports = Arc::new(ExecutiveReportReadPorts::new(
             target.host.clone(),
             target.holding_slug.clone(),
@@ -1699,7 +1703,11 @@ pub fn executive_events_backend(
         ));
         if configured
             .insert(
-                (target.host.clone(), target.holding_slug.clone()),
+                (
+                    target.host.clone(),
+                    target.holding_slug.clone(),
+                    company_id,
+                ),
                 ExecutiveEventsEntry {
                     ports,
                     service,
@@ -1717,7 +1725,7 @@ pub fn executive_events_backend(
 }
 
 struct ExecutiveEventsBackendImpl {
-    targets: BTreeMap<(String, String), ExecutiveEventsEntry>,
+    targets: BTreeMap<(String, String, String), ExecutiveEventsEntry>,
 }
 
 impl ExecutiveEventsBackendImpl {
@@ -1734,7 +1742,11 @@ impl ExecutiveEventsBackendImpl {
             .ok_or_else(unavailable)?;
         let entry = self
             .targets
-            .get(&(host.to_owned(), parsed.holding_slug.clone()))
+            .get(&(
+                host.to_owned(),
+                parsed.holding_slug.clone(),
+                parsed.company_id.clone(),
+            ))
             .ok_or_else(missing_target)?;
         Ok((entry, parsed))
     }
@@ -1808,10 +1820,31 @@ impl ExecutiveEventsBackend for ExecutiveEventsBackendImpl {
     ) -> ExecutiveEventsBackendFuture<'a, EventsActor> {
         Box::pin(async move {
             let host = unique_request_header(headers, "host")?.ok_or_else(missing_target)?;
-            let entry = self
-                .targets
-                .get(&(host.to_owned(), holding_slug.to_owned()))
-                .ok_or_else(missing_target)?;
+            let entry = if let Some(company) =
+                unique_request_header(headers, "x-erpx-context-company")?
+            {
+                self.targets
+                    .get(&(
+                        host.to_owned(),
+                        holding_slug.to_owned(),
+                        company.to_owned(),
+                    ))
+                    .ok_or_else(missing_target)?
+            } else {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, entry) = candidates.next().ok_or_else(missing_target)?;
+                if candidates.next().is_some() {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_COMPANY_REQUIRED",
+                        "Select the Company before reading this Holding workspace.",
+                    ));
+                }
+                entry
+            };
             let resolved = entry
                 .ports
                 .resolve_actor(headers, host, holding_slug)
@@ -1827,6 +1860,7 @@ impl ExecutiveEventsBackend for ExecutiveEventsBackendImpl {
 #[cfg(test)]
 mod read_tests {
     use super::*;
+    use erpx_collaboration_server::public::executive_report_http::ExecutiveReportBackend;
     use erpx_platform_runtime_server::public::http_support::routing::get;
     use std::net::SocketAddr;
 
@@ -1923,6 +1957,7 @@ mod read_tests {
             vec![ExecutiveReportHttpTarget {
                 host: "acme.example.test".into(),
                 holding_slug: "acme".into(),
+                company: "company-1".into(),
                 origin: "https://acme.example.test".into(),
                 backend: Arc::new(StubBackend),
             }],
@@ -1971,6 +2006,20 @@ mod read_tests {
         }
         let _merged = read_router().merge(siblings());
         let _merged = siblings().merge(read_router());
+    }
+
+    #[test]
+    fn two_companies_one_holding_register_on_read_router() {
+        use erpx_collaboration_server::public::executive_report_http::executive_report_router;
+        let make = |company: &str| ExecutiveReportHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company: company.into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(StubBackend),
+        };
+        assert!(executive_report_router(vec![make("company-1"), make("company-2")]).is_ok());
+        assert!(executive_report_router(vec![make("company-1"), make("company-1")]).is_err());
     }
 
     #[tokio::test]

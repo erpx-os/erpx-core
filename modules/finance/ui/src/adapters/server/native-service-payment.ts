@@ -2,7 +2,7 @@ import type {FinancePurchaseControls} from '@erpx/platform-contracts/finance-pur
 import {nativeFinancePurchaseControls} from './native-finance-presentation';
 import 'server-only';
 import {cache} from 'react';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import type {FinanceRenderedWorkContext} from '@erpx/platform-contracts/finance-journal-read';
 import {createNativeServiceReceiptRead,NativeFinanceReadError,type NativeFinanceReadTransport,type NativeJournalReadInput} from './native-journal-detail';
 import {nativeFinanceConfiguration,type NativeJournalPageContext} from './native-journal-page';
@@ -53,7 +53,7 @@ export function createNativeServicePaymentReader(raw:string,transport?:NativeFin
 export const nativeServicePaymentWorkspace=cache(async(actor:NativeJournalPageContext,holdingSlug:string,id:string)=>{
  const raw=process.env.ERPX_NATIVE_FINANCE_SERVICE_PAYMENT_CONFIG;
  if(raw===undefined)throw new NativeFinanceReadError('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
- return createNativeServicePaymentReader(raw)(actor,await headers(),holdingSlug,id);
+ return createNativeServicePaymentReader(raw)(actor,(await currentSession()).requestHeaders,holdingSlug,id);
 });
 
 /** The existing REST read uses the same native projection as SSR, fail-closed. */

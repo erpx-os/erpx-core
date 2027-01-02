@@ -154,6 +154,7 @@ pub trait LegalAiPorts {
     ) -> OperationsFuture<'a, LegalRecord>;
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -352,7 +353,7 @@ pub async fn execute_ai_apply_command<P: LegalAiPorts>(
     require_ai(actor).map_err(OperationsError::from)?;
     let item = ports.access(actor, id, EDIT_PERMISSION).await?;
     if let Some(prior) = ports
-        .replay(key, request_hash, AI_APPLY_OPERATION, &item.id, raw)
+        .replay(actor, key, request_hash, AI_APPLY_OPERATION, &item.id, raw)
         .await?
     {
         return Ok(prior);
@@ -490,6 +491,7 @@ mod tests {
     struct Fake {
         item: Option<LegalRecord>,
         replay: Option<Value>,
+        replay_actor: Option<String>,
         enabled: bool,
         proposal: Option<ProposedAi>,
         calls: Vec<&'static str>,
@@ -508,6 +510,7 @@ mod tests {
         }
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _: &'a CommandKey,
             _: &'a str,
             _: &'a str,
@@ -515,6 +518,7 @@ mod tests {
             _: &'a Value,
         ) -> OperationsFuture<'a, Option<Value>> {
             self.calls.push("replay");
+            self.replay_actor = Some(actor.company_id.as_str().to_owned());
             let replay = self.replay.clone();
             Box::pin(async move { Ok(replay) })
         }
@@ -680,6 +684,7 @@ mod tests {
         .unwrap();
         let mut denied = Fake {
             item: Some(item("draft")),
+            replay_actor: None,
             enabled: true,
             ..Fake::default()
         };
@@ -698,6 +703,7 @@ mod tests {
 
         let mut disabled = Fake {
             item: Some(item("draft")),
+            replay_actor: None,
             enabled: false,
             ..Fake::default()
         };
@@ -726,6 +732,7 @@ mod tests {
         let mut replayed = Fake {
             item: Some(item("draft")),
             replay: Some(json!({"id": "item-1", "version": 4})),
+            replay_actor: None,
             ..Fake::default()
         };
         let prior = execute_ai_apply_command(
@@ -741,9 +748,11 @@ mod tests {
         .unwrap();
         assert_eq!(prior, json!({"id": "item-1", "version": 4}));
         assert_eq!(replayed.calls, ["access", "replay"]);
+        assert_eq!(replayed.replay_actor.as_deref(), Some("company-1"));
 
         let mut stale = Fake {
             item: Some(item("draft")),
+            replay_actor: None,
             proposal: Some(ProposedAi {
                 source_version: 2,
                 source_hash: "other".into(),
@@ -775,6 +784,7 @@ mod tests {
         let current = item("draft");
         let mut fake = Fake {
             item: Some(current.clone()),
+            replay_actor: None,
             proposal: Some(ProposedAi {
                 source_version: 3,
                 source_hash: item_hash(&current).unwrap(),
@@ -793,6 +803,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result, json!({"id": "item-1", "version": 4}));
+        assert_eq!(fake.replay_actor.as_deref(), Some("company-1"));
         assert_eq!(
             fake.calls,
             [

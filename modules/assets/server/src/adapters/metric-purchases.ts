@@ -6,12 +6,12 @@ import {nativeAssetsPlan,nativeAssetsReadFirst} from "./native-assets-read";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 const metrics={"active-assets":{module:"assets",table:"operational_assets",capability:"assets.register"},"asset-condition-location":{module:"assets",table:"operational_assets",capability:"assets.register"},"asset-retirements":{module:"assets",table:"operational_assets",capability:"assets.register"},"open-work-orders":{module:"maintenance",table:"maintenance_work_orders",capability:"assets.maintenance"},"blocked-maintenance":{module:"maintenance",table:"maintenance_work_orders",capability:"assets.maintenance"},"asset-downtime":{module:"maintenance",table:"maintenance_work_orders",capability:"assets.downtime"}} as const;
 type AssetMetricId=keyof typeof metrics;
 export async function assetMetricHistoryAccess(database:SqlDatabase,actor:WorkContext){
  const mode=await assetsPackageEnforcementMode(),access=await readPurchasedAccesses(database,mode,actor.companyId,["assets.register","assets.maintenance","assets.downtime"]);if(mode!=="enforced")return Object.fromEntries(Object.keys(metrics).map(id=>[id,true]));
- const probe=await nativeAssetsReadFirst<{allowed:boolean}>("asset-metric-permission",{assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role,companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId},database),current=hasPermission(actor,"records.read")&&!!probe?.allowed;
+ const probe=await nativeAssetsReadFirst<{allowed:boolean}>("asset-metric-permission",{},database),current=hasPermission(actor,"records.read")&&!!probe?.allowed;
  return Object.fromEntries(Object.entries(metrics).map(([id,definition])=>[id,current&&hasModuleAccess(actor.modules,definition.module)&&access[definition.capability].history]));
 }
 /** Aggregate values and paginated source facts use the same owner rows and
@@ -27,6 +27,6 @@ export async function assetMetricSource(database:SqlDatabase,actor:WorkContext,i
  const kind=enforced
   ? assetsTable?"asset-metric-source-enforced-operational-assets":"asset-metric-source-enforced-maintenance-work"
   : assetsTable?"asset-metric-source-open-operational-assets":"asset-metric-source-open-maintenance-work";
- const planned=await nativeAssetsPlan(kind,enforced?{assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role}:{});
- return {sql:planned.sql,args:[...planned.values] as (string|number|null)[]};
+ const planned=await nativeAssetsPlan(kind,{});
+ return {sql:planned.sql??"",args:(enforced?[actor.assignmentId,actor.userId,actor.role]:[]) as (string|number|null)[]};
 }

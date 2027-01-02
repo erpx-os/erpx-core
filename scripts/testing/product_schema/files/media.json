@@ -1,0 +1,106 @@
+[
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "SQL_MEMBER_PROFILE_MEDIA_AVATAR",
+    "table": "member_profiles",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0361_member_profiles.sql"
+  },
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "SQL_MEMBER_PROFILE_MEDIA_COVER",
+    "table": "member_profiles",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0361_member_profiles.sql"
+  },
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "sql",
+    "table": "member_profiles",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0361_member_profiles.sql"
+  },
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "sql",
+    "table": "member_profiles",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0361_member_profiles.sql"
+  },
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "ledger_caller",
+    "table": "command_receipts",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "ledger_caller",
+    "table": "audit_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/organization/server/src/adapters/organization_owner_write.rs",
+    "symbol": "ledger_caller",
+    "table": "outbox_events",
+    "access": "write",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/identity-access/server/src/adapters/control_read_plan.rs",
+    "symbol": "SQL_ACTIVE_HOLDING_PROFILE_MEMBER",
+    "table": "assignments",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/identity-access/server/src/adapters/control_read_plan.rs",
+    "symbol": "SQL_ACTIVE_HOLDING_PROFILE_MEMBER",
+    "table": "organization_nodes",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_r3_profile_media.rs",
+    "symbol": "read_receipt",
+    "table": "command_receipts",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_r3_public_content.rs",
+    "symbol": "CONTENT_LOCK_SQL",
+    "table": "attachment_publications",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_r3_public_content.rs",
+    "symbol": "IMAGE_SQL",
+    "table": "attachment_publications",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_r3_public_content.rs",
+    "symbol": "APPROVED_SQL",
+    "table": "attachment_publications",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  }
+]

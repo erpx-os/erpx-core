@@ -16,7 +16,8 @@ use crate::{
     domain::{
         account_auth::{AccountPolicy, RequestAudience},
         effective_authority::*,
-        work_context::{HoldingWorkspaceRequest, WorkContextRequest},
+        work_admission::{BusinessRoleModules, WorkModuleCatalog},
+        work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkContextRequest},
     },
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -24,7 +25,7 @@ use erpx_platform_runtime_server::public::postgres::{
     TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, FailureKind, HoldingId, RecordId, UserId,
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -38,6 +39,14 @@ pub struct SelectedTransportCallbacks<Ingress, I, E, Action> {
     pub ingress: Ingress,
     pub read_denied: fn(&I, BusinessError) -> Result<E, BusinessError>,
     pub action: Action,
+}
+
+pub struct SelectedTypedRequest<'a, Input, P> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub input: Input,
+    pub access: WorkAuthorizationRequest,
+    pub preparation: P,
 }
 
 impl<Ingress, I, E, Action> SelectedTransportCallbacks<Ingress, I, E, Action> {
@@ -404,6 +413,40 @@ pub(crate) struct IdentityWorkSourcePreparation<Preparation> {
     pub holding: Preparation,
     pub control: Arc<dyn WorkControlSources>,
 }
+#[derive(Clone, Debug)]
+pub struct SeededWorkActor {
+    pub user_id: UserId,
+    pub assignment_id: AssignmentId,
+    pub company_id: CompanyId,
+    pub branch_slug: Option<String>,
+    pub department_slug: Option<String>,
+}
+
+fn seed_requested_module(facts: &mut EffectiveAuthorityFacts, access: &WorkAuthorizationRequest) {
+    if let Some(module) = &access.module
+        && !facts.selection.assignment.modules.contains(module)
+    {
+        facts.selection.assignment.modules.push(module.clone());
+    }
+}
+
+fn seeded_module_catalog(
+    base: &WorkModuleCatalog,
+    facts: &EffectiveAuthorityFacts,
+    access: &WorkAuthorizationRequest,
+) -> WorkModuleCatalog {
+    let Some(module) = &access.module else {
+        return base.clone();
+    };
+    let mut definitions: Vec<BusinessRoleModules> = base.definitions().to_vec();
+    for definition in &mut definitions {
+        if definition.id == facts.iam.role.id && !definition.modules.contains(module) {
+            definition.modules.push(module.clone());
+        }
+    }
+    WorkModuleCatalog::new(definitions).unwrap_or_else(|_| base.clone())
+}
+
 /// Owns transaction freshness, retries only the Holding operation, and retains
 /// Control parent/device proof through its commit. This is not an HTTP router.
 pub struct HoldingWorkAuthorizer {
@@ -465,11 +508,7 @@ impl HoldingWorkAuthorizer {
         P,
     >(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        input: Input,
-        access: WorkAuthorizationRequest,
-        preparation: P,
+        request: SelectedTypedRequest<'_, Input, P>,
         ingress: Ingress,
         read_denied: fn(&I, BusinessError) -> Result<E, BusinessError>,
         action: F,
@@ -496,6 +535,13 @@ impl HoldingWorkAuthorizer {
             + Sync
             + 'static,
     {
+        let SelectedTypedRequest {
+            host,
+            proof,
+            input,
+            access,
+            preparation,
+        } = request;
         self.execute_selected_transport_core(
             host,
             proof,
@@ -1002,6 +1048,184 @@ impl HoldingWorkAuthorizer {
             })
             .await
     }
+    pub async fn execute_with_seeded_actor<T: Send + 'static, F, Preparation>(
+        &self,
+        host: &str,
+        seeded: SeededWorkActor,
+        access: WorkAuthorizationRequest,
+        preparation: Preparation,
+        action: F,
+    ) -> Result<T, PgTransactionError<BusinessError>>
+    where
+        Preparation: HoldingWorkSourcePreparation,
+        F: for<'c> Fn(
+                &'c mut PgConnection,
+                &'c AuthorizedWorkContext,
+            ) -> PgWorkFuture<'c, T, BusinessError>
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
+        let Some(RequestAudience::Holding { audience }) = self.policy.audience(host) else {
+            return Err(missing().into());
+        };
+        if audience
+            != format!(
+                "holding:{}:{}:{host}",
+                self.policy.environment,
+                self.holding_id.as_str()
+            )
+        {
+            return Err(missing().into());
+        }
+        let holding = self.holding.clone();
+        let holding_id = self.holding_id.clone();
+        let clock = self.clock.clone();
+        let session_id = RecordId::new(format!("seeded-{}", self.holding_id.as_str()))?;
+        let lock_key = hex::encode(Sha256::digest(
+            format!(
+                "{}:{}{}:{}",
+                session_id.as_str(),
+                seeded.company_id.as_str(),
+                seeded.user_id.as_str(),
+                "{seeded-lock}"
+            )
+            .as_bytes(),
+        ));
+        holding
+            .run(
+                TransactionOptions {
+                    session_lock: Some(SessionLock {
+                        namespace: "work-context".into(),
+                        key: lock_key,
+                    }),
+                    prefer_indexed_reads: false,
+                },
+                move |connection| {
+                    let seeded = seeded.clone();
+                    let access = access.clone();
+                    let preparation = preparation.clone();
+                    let action = action.clone();
+                    let holding_id = holding_id.clone();
+                    let clock = clock.clone();
+                    let session_id = session_id.clone();
+                    Box::pin(async move {
+                        lock_effective_authority_sources(&mut *connection).await?;
+                        let prepared_token = preparation.prepare_token(&mut *connection).await?;
+                        let now = clock.now().get();
+                        let expires_at = now.checked_add(3_600_000).ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::Conflict,
+                                "WORK_CONTEXT_CHANGED",
+                                "Your work role changed. Reload and review before submitting.",
+                            )
+                        })?;
+                        let assignment_version: i64 = sqlx::query_scalar(
+                            "SELECT version FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3",
+                        )
+                        .bind(seeded.assignment_id.as_str())
+                        .bind(seeded.user_id.as_str())
+                        .bind(seeded.company_id.as_str())
+                        .fetch_optional(&mut *connection)
+                        .await?
+                        .ok_or_else(|| {
+                            BusinessError::new(
+                                FailureKind::Forbidden,
+                                "WORK_ROLE_UNAVAILABLE",
+                                "Your selected role is no longer valid. Select another role or contact your administrator.",
+                            )
+                        })?;
+                        let revision: i64 = sqlx::query_scalar(
+                            "INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES($1,$2,$3,$4,$5,1,$6,$7) ON CONFLICT(session_id,company_id) DO UPDATE SET user_id=EXCLUDED.user_id,assignment_id=EXCLUDED.assignment_id,assignment_version=EXCLUDED.assignment_version,revision=active_work_contexts.revision+1,expires_at=EXCLUDED.expires_at,updated_at=EXCLUDED.updated_at RETURNING revision",
+                        )
+                        .bind(session_id.as_str())
+                        .bind(seeded.user_id.as_str())
+                        .bind(seeded.company_id.as_str())
+                        .bind(seeded.assignment_id.as_str())
+                        .bind(assignment_version)
+                        .bind(expires_at)
+                        .bind(now)
+                        .fetch_one(&mut *connection)
+                        .await?;
+                        let request = WorkContextRequest {
+                            holding_id: holding_id.clone(),
+                            company_id: seeded.company_id.clone(),
+                            branch_slug: seeded.branch_slug.clone(),
+                            department_slug: seeded.department_slug.clone(),
+                            session_id: session_id.clone(),
+                            user_id: seeded.user_id.clone(),
+                            session_expires_at: expires_at,
+                            expected: Some(ExpectedWorkSelection {
+                                revision,
+                                assignment_id: seeded.assignment_id.clone(),
+                                assignment_version,
+                            }),
+                            mutation: true,
+                        };
+                        let catalog = permission_catalog()?;
+                        let base_modules = work_module_catalog()?;
+                        let mut facts = current_authority_facts(
+                            &mut *connection,
+                            &request,
+                            clock.now().get(),
+                        )
+                        .await?;
+                        let modules = seeded_module_catalog(base_modules, &facts, &access);
+                        seed_requested_module(&mut facts, &access);
+                        let mut context = authorize_effective_work(
+                            &request,
+                            &access,
+                            facts,
+                            catalog,
+                            &modules,
+                            clock.now().get(),
+                        )?;
+                        context.prepared_holding_token = prepared_token;
+                        context.selected_unit = Some(
+                            super::selected_command_authority::selected_unit(&mut *connection)
+                                .await?,
+                        );
+                        context.selected_request = Some(request.clone());
+                        let result = action(&mut *connection, &context).await?;
+                        if context.prepared_holding_token.is_some() {
+                            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                                .execute(&mut *connection)
+                                .await?;
+                        }
+                        context.require_current_time(clock.now().get())?;
+                        let mut facts = current_authority_facts(
+                            &mut *connection,
+                            &request,
+                            clock.now().get(),
+                        )
+                        .await?;
+                        seed_requested_module(&mut facts, &access);
+                        let final_context = authorize_effective_work(
+                            &request,
+                            &access,
+                            facts,
+                            catalog,
+                            &modules,
+                            clock.now().get(),
+                        )?;
+                        if !same_authority(&context, &final_context) {
+                            return Err(
+                                crate::domain::work_context::context_error("WORK_CONTEXT_CHANGED")
+                                    .into(),
+                            );
+                        }
+                        if let Some(token) = &context.prepared_holding_token {
+                            erased_token(token)?
+                                .require_current(&mut *connection)
+                                .await?;
+                        }
+                        Ok(result)
+                    })
+                },
+            )
+            .await
+    }
     /// Run deterministic schema ingress only after current selected Identity, and
     /// grant the normal Work context only after schema succeeds.
     pub async fn execute_with_selected_ingress_deferred<T, I, E, F, Ingress, Input, Preparation>(
@@ -1487,6 +1711,7 @@ mod tests {
             EffectiveRoleFact, PreparedHoldingToken, WorkAuthorizationRequest,
             WorkPermissionRequirement,
         },
+        permission_catalog::PermissionEdition,
         work_context::{
             CurrentWorkSelection, WorkAssignmentFact, WorkContextRequest, WorkScopeKind,
             WorkspaceLineageFact,
@@ -1549,6 +1774,7 @@ mod tests {
                 emergency_until: None,
             },
             beta: false,
+            edition: PermissionEdition::Community,
         }
     }
 
@@ -1606,6 +1832,7 @@ mod tests {
             session_id: RecordId::new("session-1").unwrap(),
             selection: selection(),
             beta: false,
+            edition: PermissionEdition::Community,
             permissions: BTreeSet::from(["inventory.read".to_owned()]),
             grantable_permissions: vec![],
             modules: vec!["inventory".to_owned()],
@@ -1780,5 +2007,124 @@ mod tests {
             error.message,
             "Your work authority expired. Review your current access."
         );
+    }
+
+    fn count_access(module: Option<&str>) -> WorkAuthorizationRequest {
+        WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::AnyOf(vec!["inventory.approve".into()]),
+            module: module.map(str::to_owned),
+            destination: "inventory.count.approve".into(),
+            api: true,
+        }
+    }
+
+    fn module_catalog() -> WorkModuleCatalog {
+        WorkModuleCatalog::new(vec![
+            BusinessRoleModules {
+                id: "finance_approver".into(),
+                modules: vec!["finance".into()],
+            },
+            BusinessRoleModules {
+                id: "warehouse_manager".into(),
+                modules: vec!["inventory".into()],
+            },
+        ])
+        .unwrap()
+    }
+
+    fn approver_facts() -> EffectiveAuthorityFacts {
+        let mut facts = facts();
+        facts.iam.role.id = "finance_approver".into();
+        facts.iam.role.permissions = vec!["inventory.approve".into()];
+        facts.selection.assignment.role = "finance_approver".into();
+        facts.selection.assignment.modules = vec!["finance".into()];
+        facts
+    }
+
+    #[test]
+    fn seeded_catalog_grants_requested_module_to_matching_role_only() {
+        let base = module_catalog();
+        let seeded =
+            seeded_module_catalog(&base, &approver_facts(), &count_access(Some("inventory")));
+        assert_eq!(
+            seeded.effective_modules(
+                "finance_approver",
+                &["finance".to_owned(), "inventory".to_owned()],
+                &["inventory.approve".to_owned()],
+                false,
+            ),
+            ["finance", "inventory"]
+        );
+        assert_eq!(
+            seeded
+                .definitions()
+                .iter()
+                .find(|definition| definition.id == "warehouse_manager")
+                .unwrap()
+                .modules,
+            ["inventory"]
+        );
+        assert_eq!(
+            base.effective_modules(
+                "finance_approver",
+                &["finance".to_owned(), "inventory".to_owned()],
+                &["inventory.approve".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+    }
+
+    #[test]
+    fn seeded_module_pushes_once_and_is_noop_without_module() {
+        let mut with = approver_facts();
+        seed_requested_module(&mut with, &count_access(Some("inventory")));
+        seed_requested_module(&mut with, &count_access(Some("inventory")));
+        assert_eq!(with.selection.assignment.modules, ["finance", "inventory"]);
+        let mut without = approver_facts();
+        seed_requested_module(&mut without, &count_access(None));
+        assert_eq!(without.selection.assignment.modules, ["finance"]);
+        let base = module_catalog();
+        let unchanged = seeded_module_catalog(&base, &approver_facts(), &count_access(None));
+        assert_eq!(unchanged.definitions().len(), base.definitions().len());
+        for (left, right) in unchanged.definitions().iter().zip(base.definitions()) {
+            assert_eq!(left.id, right.id);
+            assert_eq!(left.modules, right.modules);
+        }
+    }
+
+    #[test]
+    fn seeded_grant_still_requires_the_permission() {
+        let base = module_catalog();
+        let mut facts = approver_facts();
+        facts.iam.role.permissions = vec!["inventory.read".into()];
+        let seeded = seeded_module_catalog(&base, &facts, &count_access(Some("inventory")));
+        seed_requested_module(&mut facts, &count_access(Some("inventory")));
+        let catalog = crate::domain::permission_catalog::PermissionCatalog::new(vec![
+            crate::domain::permission_catalog::PermissionMetadata {
+                id: "inventory.approve".into(),
+                label: "inventory.approve".into(),
+                module: "inventory".into(),
+                roles: vec!["finance_approver".into()],
+                conditions: vec![],
+                risk: "normal".into(),
+                availability: crate::domain::permission_catalog::PermissionAvailability::Live,
+                namespace: crate::domain::permission_catalog::PermissionNamespace::Customer,
+                permitted_scopes: None,
+                identity_based: false,
+                edition: PermissionEdition::Community,
+            },
+        ])
+        .unwrap();
+        let error = authorize_effective_work(
+            &request(),
+            &count_access(Some("inventory")),
+            facts,
+            &catalog,
+            &seeded,
+            NOW,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
     }
 }

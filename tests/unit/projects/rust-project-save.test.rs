@@ -275,12 +275,17 @@ async fn replay_returns_the_retained_receipt_and_requires_history() {
     let stored = repository.saved.clone().unwrap();
     let fingerprint = stored.request_fingerprint.clone();
 
+    let mut issued = project();
+    issued.id = receipt.id.clone();
+    issued.version = receipt.version;
     let mut replay = Repo {
+        project: Some(issued),
         stored: Some(StoredProjectReceipt {
             operation: "project.create".into(),
             record_id: receipt.id.clone(),
             request_fingerprint: fingerprint,
             result_json: Some(serde_json::to_string(&receipt).unwrap()),
+            authority_json: Some("{\"companyId\":\"company\"}".into()),
         }),
         ..Repo::default()
     };
@@ -288,8 +293,7 @@ async fn replay_returns_the_retained_receipt_and_requires_history() {
         .await
         .unwrap();
     assert_eq!(value, receipt);
-    // A replay reads no project and writes nothing.
-    assert_eq!(replay.calls, 1);
+    assert_eq!(replay.calls, 2);
     assert_eq!(replay.saves, 0);
 
     let mut no_history = actor();
@@ -300,6 +304,7 @@ async fn replay_returns_the_retained_receipt_and_requires_history() {
             record_id: receipt.id.clone(),
             request_fingerprint: stored.request_fingerprint,
             result_json: Some(serde_json::to_string(&receipt).unwrap()),
+            authority_json: Some("{\"companyId\":\"company\"}".into()),
         }),
         ..Repo::default()
     };
@@ -309,7 +314,108 @@ async fn replay_returns_the_retained_receipt_and_requires_history() {
     assert_eq!(error.kind, erpx_platform_shared_server::public::FailureKind::Forbidden);
     assert_eq!(error.code, "PACKAGE_REQUIRED");
     assert!(error.message.contains("retained history"));
+    assert_eq!(replay.calls, 1);
     assert_eq!(replay.saves, 0);
+}
+
+#[tokio::test]
+async fn replay_is_bound_to_the_issued_project_actor_and_company() {
+    let mut repository = repo();
+    let receipt = save_project(&actor(), &mut repository, None, &input(), "command-1", NOW)
+        .await
+        .unwrap();
+    let fingerprint = repository.saved.unwrap().request_fingerprint;
+    let stored = || StoredProjectReceipt {
+        operation: "project.create".into(),
+        record_id: receipt.id.clone(),
+        request_fingerprint: fingerprint.clone(),
+        result_json: Some(serde_json::to_string(&receipt).unwrap()),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
+    };
+    let issued = |mut found: ProjectCommandProject| {
+        found.id = receipt.id.clone();
+        found.version = receipt.version;
+        found
+    };
+
+    let mut missing = Repo {
+        stored: Some(stored()),
+        ..Repo::default()
+    };
+    let error = save_project(&actor(), &mut missing, None, &input(), "command-1", NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(missing.calls, 2);
+    assert_eq!(missing.saves, 0);
+
+    let mut member_found = issued(project());
+    member_found.is_owner = false;
+    let mut member = Repo {
+        project: Some(member_found),
+        stored: Some(stored()),
+        ..Repo::default()
+    };
+    let error = save_project(&actor(), &mut member, None, &input(), "command-1", NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PROJECT_OWNER_REQUIRED");
+    assert_eq!(member.saves, 0);
+
+    let mut foreign_found = issued(project());
+    foreign_found.company_id = "foreign".into();
+    let mut foreign = Repo {
+        project: Some(foreign_found),
+        stored: Some(stored()),
+        ..Repo::default()
+    };
+    let error = save_project(&actor(), &mut foreign, None, &input(), "command-1", NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(foreign.saves, 0);
+
+    let mut wrong_found = issued(project());
+    wrong_found.id = "project-other".into();
+    let mut wrong = Repo {
+        project: Some(wrong_found),
+        stored: Some(stored()),
+        ..Repo::default()
+    };
+    let error = save_project(&actor(), &mut wrong, None, &input(), "command-1", NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(wrong.saves, 0);
+}
+
+#[tokio::test]
+async fn replay_with_a_foreign_stored_company_exposes_no_receipt() {
+    let mut repository = repo();
+    let receipt = save_project(&actor(), &mut repository, None, &input(), "command-1", NOW)
+        .await
+        .unwrap();
+    let fingerprint = repository.saved.unwrap().request_fingerprint;
+    let mut issued = project();
+    issued.id = receipt.id.clone();
+    issued.version = receipt.version;
+    let mut foreign = Repo {
+        project: Some(issued),
+        stored: Some(StoredProjectReceipt {
+            operation: "project.create".into(),
+            record_id: receipt.id.clone(),
+            request_fingerprint: fingerprint,
+            result_json: Some(serde_json::to_string(&receipt).unwrap()),
+            authority_json: Some("{\"companyId\":\"foreign\"}".into()),
+        }),
+        ..Repo::default()
+    };
+    let error = save_project(&actor(), &mut foreign, None, &input(), "command-1", NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(foreign.calls, 1);
+    assert_eq!(foreign.saves, 0);
 }
 
 #[tokio::test]
@@ -326,18 +432,21 @@ async fn a_reused_key_with_a_different_operation_record_or_input_conflicts() {
             record_id: receipt.id.clone(),
             request_fingerprint: fingerprint.clone(),
             result_json: Some(serde_json::to_string(&receipt).unwrap()),
+            authority_json: Some("{\"companyId\":\"company\"}".into()),
         },
         StoredProjectReceipt {
             operation: "project.create".into(),
             record_id: "project-other".into(),
             request_fingerprint: fingerprint.clone(),
             result_json: Some(serde_json::to_string(&receipt).unwrap()),
+            authority_json: Some("{\"companyId\":\"company\"}".into()),
         },
         StoredProjectReceipt {
             operation: "project.create".into(),
             record_id: receipt.id.clone(),
             request_fingerprint: "different".into(),
             result_json: Some(serde_json::to_string(&receipt).unwrap()),
+            authority_json: Some("{\"companyId\":\"company\"}".into()),
         },
     ] {
         let mut replay = Repo {
@@ -356,6 +465,7 @@ async fn a_reused_key_with_a_different_operation_record_or_input_conflicts() {
             record_id: receipt.id.clone(),
             request_fingerprint: fingerprint.clone(),
             result_json: None,
+            authority_json: None,
         }),
         ..Repo::default()
     };
@@ -370,6 +480,7 @@ async fn a_reused_key_with_a_different_operation_record_or_input_conflicts() {
             record_id: receipt.id.clone(),
             request_fingerprint: fingerprint,
             result_json: Some("{}".into()),
+            authority_json: None,
         }),
         ..Repo::default()
     };

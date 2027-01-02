@@ -59,6 +59,14 @@ pub enum SupportNotificationEffect {
     TicketClockAttached,
 }
 
+impl std::str::FromStr for SupportNotificationEffect {
+    type Err = BusinessError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
 impl SupportNotificationEffect {
     pub const ALL: [Self; 11] = [
         Self::IncidentUpdated,
@@ -90,7 +98,7 @@ impl SupportNotificationEffect {
         }
     }
 
-    pub fn from_str(value: &str) -> Result<Self, BusinessError> {
+    pub fn parse(value: &str) -> Result<Self, BusinessError> {
         Ok(match value {
             "incident_updated" => Self::IncidentUpdated,
             "ticket_reopened" => Self::TicketReopened,
@@ -334,6 +342,7 @@ use serde::Serialize;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn support_notification_all_eleven_effects_have_closed_contract() {
@@ -342,7 +351,7 @@ mod tests {
             assert!(!effect.as_str().is_empty());
             assert!(!effect.record_type().is_empty());
             assert!(!effect.message().is_empty());
-            assert_eq!(SupportNotificationEffect::from_str(effect.as_str()), Ok(effect));
+            assert_eq!(SupportNotificationEffect::parse(effect.as_str()), Ok(effect));
             assert_eq!(effect.source().contains(effect.message()), true);
             assert_eq!(effect.source().contains(&format!("'{}'", effect.record_type())), true);
         }
@@ -421,7 +430,7 @@ mod tests {
         assert!(SupportNotificationEffect::TicketCreated.derive(&facts, "u").is_err());
         let facts = SupportNotificationFacts { command_key: "k".into(), ..facts };
         assert!(SupportNotificationEffect::TicketCreated.derive(&facts, "").is_err());
-        assert!(SupportNotificationEffect::from_str("unknown").is_err());
+        assert!(SupportNotificationEffect::parse("unknown").is_err());
     }
 
     #[test]

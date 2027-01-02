@@ -43,7 +43,7 @@ fn identifier(input: &Map<String, Value>, key: &str) -> Result<String, BusinessE
     let value = input
         .get(key)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(request_invalid)?;
     Ok(value.to_owned())
 }
@@ -59,7 +59,7 @@ fn positive(input: &Map<String, Value>, key: &str) -> Result<i64, BusinessError>
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if value.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
     let digits = |range: std::ops::Range<usize>| {
@@ -103,11 +103,11 @@ fn valid_expected_value(value: &str) -> bool {
         None => (value, None),
     };
     !whole.is_empty()
-        && whole.len() <= 12
+        && whole.chars().count() <= 12
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
             !fraction.is_empty()
-                && fraction.len() <= 2
+                && fraction.chars().count() <= 2
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }

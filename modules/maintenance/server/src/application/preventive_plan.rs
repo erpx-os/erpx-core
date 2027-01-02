@@ -11,7 +11,7 @@ use crate::domain::recurrence::{
     MAX_GAP_MINUTES, NextOccurrence, add_days, add_minutes, naive_millis, unavailable,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, HoldingId, RecordId};
-use erpx_workflow_server::public::commands::CommandJson;
+use crate::application::work_commands::MaintenanceCommandInputJson;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -98,7 +98,7 @@ pub struct PreventivePlanCommand {
     id: RecordId,
     operation: PreventivePlanOperation,
     input: PreventivePlanInput,
-    receipt: CommandJson,
+    receipt: MaintenanceCommandInputJson,
 }
 
 fn create_id(key: &CommandKey) -> Result<RecordId, BusinessError> {
@@ -109,7 +109,7 @@ impl PreventivePlanCommand {
     pub fn create(
         key: CommandKey,
         input: PreventivePlanDefinition,
-        receipt: CommandJson,
+        receipt: MaintenanceCommandInputJson,
     ) -> Result<Self, BusinessError> {
         let id = create_id(&key)?;
         let input = PreventivePlanDefinition {
@@ -128,7 +128,7 @@ impl PreventivePlanCommand {
         key: CommandKey,
         id: RecordId,
         input: PreventivePlanDefinition,
-        receipt: CommandJson,
+        receipt: MaintenanceCommandInputJson,
     ) -> Self {
         Self {
             key,
@@ -142,7 +142,7 @@ impl PreventivePlanCommand {
         key: CommandKey,
         id: RecordId,
         input: MaintenancePreventiveActionInput,
-        receipt: CommandJson,
+        receipt: MaintenanceCommandInputJson,
     ) -> Self {
         let operation = match input.action {
             crate::domain::preventive_input::MaintenancePreventiveAction::Activate => {
@@ -196,7 +196,7 @@ impl PreventivePlanCommand {
             PreventivePlanInput::Save(_) => None,
         }
     }
-    pub fn receipt_input(&self) -> &CommandJson {
+    pub fn receipt_input(&self) -> &MaintenanceCommandInputJson {
         &self.receipt
     }
 }
@@ -206,17 +206,20 @@ impl PreventivePlanCommand {
 #[derive(Clone, Debug)]
 pub struct NormalizedPreventivePlanSave {
     input: PreventivePlanDefinition,
-    json: CommandJson,
+    json: MaintenanceCommandInputJson,
 }
 
 impl NormalizedPreventivePlanSave {
-    pub(crate) fn new(input: PreventivePlanDefinition, json: CommandJson) -> Self {
-        Self { input, json }
+    pub(crate) fn new(input: PreventivePlanDefinition, json: String) -> Self {
+        Self {
+            input,
+            json: MaintenanceCommandInputJson::from_owned(json),
+        }
     }
     pub fn input(&self) -> &PreventivePlanDefinition {
         &self.input
     }
-    pub fn receipt_input(&self) -> &CommandJson {
+    pub fn receipt_input(&self) -> &MaintenanceCommandInputJson {
         &self.json
     }
 }

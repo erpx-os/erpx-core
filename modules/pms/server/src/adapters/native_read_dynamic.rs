@@ -250,7 +250,7 @@ fn exec_metric(kind: &str, values: &[Value]) -> Option<PlannedRead> {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
+    s.chars().count() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -339,7 +339,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 /// and reconstructs it identity-exact before substitution (fail-closed on
 /// any mismatch). Mirrors the Legal eng-kind validation.
 pub(crate) fn validate_eng_predicate(fragment: &str, artifact: &str) -> bool {
-    if fragment.is_empty() || fragment.len() > 32768 {
+    if fragment.is_empty() || fragment.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -395,7 +395,7 @@ pub(crate) fn validate_eng_predicate(fragment: &str, artifact: &str) -> bool {
 
 fn bounded_string(value: &Value, max: usize) -> Option<String> {
     let s = string(value)?;
-    if s.is_empty() || s.len() > max {
+    if s.is_empty() || s.chars().count() > max {
         return None;
     }
     Some(s.to_owned())

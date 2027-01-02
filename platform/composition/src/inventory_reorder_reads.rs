@@ -97,7 +97,7 @@ impl InventoryReorderReadHttpBackend for InventoryReorderReadBackend {
                                 )
                                 .into());
                             }
-                            let actor = actor(&current);
+                            let actor = actor(current);
                             // Retained TS gate order: permission, then scope.
                             read_reorder_policies_pg(connection, &actor).await
                         })

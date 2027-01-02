@@ -21,9 +21,9 @@ export interface PayrollStatutoryRepository<Effect> {
     insertProfile(id: string, companyId: string, engagementId: string, taxYear: number, effectiveFrom: string, effectiveTo: string, verifiedAnnualDeductionsMinor: number, scheduledPaysInYear: number, socialSecurityEligible: boolean, value: string | null, openingThroughDate: string, openingTaxableMinor: number, openingIrregularMinor: number, openingWithheldMinor: number, priorIncomeComplete: boolean, evidenceRef: string, userId: string, now: number, now2: number): Promise<Effect>;
     profile(id: string, companyId: string): Promise<Profile | null>;
     lockProfile(value: string): Effect;
-    guardProfileVersion(key: string, value: "profile", id: string, companyId: string, status: "draft" | "approved", version: number): Effect;
-    guardNonOverlappingApproval(key: string, value: "overlap", engagement_id: string, companyId: string, tax_year: number, effective_to: string, effective_from: string): Effect;
-    decideProfile(status: "approved" | "superseded", status2: "approved" | "superseded", userId: string, now: number, id: string, companyId: string): Promise<Effect>;
+    guardProfileVersion(key: string, value: "profile", id: string, companyId: string, status: "draft" | "approved", version: number, userId: string): Effect;
+    guardNonOverlappingApproval(key: string, value: "overlap", engagement_id: string, companyId: string, tax_year: number, effective_to: string, effective_from: string, profileId: string): Effect;
+    decideProfile(status: "approved" | "superseded", status2: "approved" | "superseded", userId: string, now: number, id: string, companyId: string, version: number, prestateStatus: "draft" | "approved"): Promise<Effect>;
     decisionEvidence(value: string, key: string, id: string, value2: string, userId: string, assignmentId: string, version: number, value3: string, now: number): Effect;
     profiles(companyId: string, value: string | null, value2: string | null): Promise<{
         results: Record<string, unknown>[];
@@ -99,6 +99,12 @@ export function createPayrollStatutoryApplication<Effect>(ports: PayrollStatutor
             throw new BusinessRuleError(422, "PAYROLL_STATUTORY_DATES_INVALID", "Use an evidence interval within one tax year and opening YTD ending before it.");
         if (!input.socialSecurityEligible && !input.socialSecurityExemptionEvidence)
             throw new BusinessRuleError(422, "SSO_ELIGIBILITY_UNVERIFIED", "Record the verified Section 33 exemption evidence.");
+        const existing = await repository.profile(id, actor.companyId);
+        if (existing) {
+            if (existing.engagement_id === input.engagementId && existing.tax_year === input.taxYear && existing.effective_from === input.effectiveFrom && existing.effective_to === input.effectiveTo && existing.annual_deductions_minor === input.verifiedAnnualDeductionsMinor && existing.scheduled_pays === input.scheduledPaysInYear && existing.social_security_eligible === input.socialSecurityEligible && existing.social_security_exemption_evidence === (input.socialSecurityExemptionEvidence ?? null) && existing.opening_through_date === input.openingThroughDate && existing.opening_taxable_minor === input.openingTaxableMinor && existing.opening_irregular_minor === input.openingIrregularMinor && existing.opening_withheld_minor === input.openingWithheldMinor && existing.prior_income_complete === input.priorIncomeComplete && existing.evidence_ref === input.evidenceRef && existing.created_by === actor.userId)
+                return { id, status: existing.status, version: existing.version };
+            throw new BusinessRuleError(409, "PAYROLL_PROFILE_ID_CONFLICT", "This statutory payroll profile id belongs to a different employee or declaration.");
+        }
         const now = ports.clock.now();
         return ports.commands.commit(actor, key, "people.thai-profile.create", input, id, 1, { id, status: "draft", version: 1 }, [
             repository.guardEmployeeEngagement(key, "engagement", input.engagementId, actor.companyId, input.expectedEngagementVersion),
@@ -115,18 +121,27 @@ export function createPayrollStatutoryApplication<Effect>(ports: PayrollStatutor
         const row = await repository.profile(id, actor.companyId);
         if (!row)
             throw new BusinessRuleError(404, "PAYROLL_PROFILE_NOT_FOUND", "Statutory payroll evidence not found.");
+        if (row.status === (input.action === "approve" ? "approved" : "superseded") && row.version === input.expectedVersion + 1 && row.approved_by === actor.userId && row.created_by !== actor.userId)
+            return { id, status: row.status, version: row.version };
         if (row.version !== input.expectedVersion || row.status !== (input.action === "approve" ? "draft" : "approved"))
             throw new BusinessRuleError(409, "PAYROLL_PROFILE_CHANGED", "The payroll evidence changed. Reload before deciding.");
         if (samePerson(actor, row.created_by))
             throw new BusinessRuleError(409, "SELF_REVIEW_FORBIDDEN", "A different person must review statutory payroll evidence.");
         const status = input.action === "approve" ? "approved" : "superseded", now = ports.clock.now();
-        return ports.commands.commit(actor, key, `people.thai-profile.${input.action}`, input, id, row.version + 1, { id, status, version: row.version + 1 }, [
-            repository.lockProfile(`thai-payroll-profile:${actor.companyId}:${row.engagement_id}:${row.tax_year}`),
-            repository.guardProfileVersion(key, "profile", id, actor.companyId, row.status, row.version),
-            ...(input.action === "approve" ? [repository.guardNonOverlappingApproval(key, "overlap", row.engagement_id, actor.companyId, row.tax_year, row.effective_to, row.effective_from)] : []),
-            await repository.decideProfile(status, status, actor.userId, now, id, actor.companyId),
-            repository.decisionEvidence(ports.identifiers.next(), key, id, `people.thai-profile.${input.action}`, actor.userId, actor.assignmentId, row.version, await ports.hash(canonical({ row, reason: input.reason })), now),
-        ]);
+        try {
+            return await ports.commands.commit(actor, key, `people.thai-profile.${input.action}`, input, id, row.version + 1, { id, status, version: row.version + 1 }, [
+                repository.lockProfile(`thai-payroll-profile:${actor.companyId}:${row.engagement_id}:${row.tax_year}`),
+                repository.guardProfileVersion(key, "profile", id, actor.companyId, row.status, row.version, actor.userId),
+                ...(input.action === "approve" ? [repository.guardNonOverlappingApproval(key, "overlap", row.engagement_id, actor.companyId, row.tax_year, row.effective_to, row.effective_from, id)] : []),
+                await repository.decideProfile(status, status, actor.userId, now, id, actor.companyId, row.version, row.status),
+                repository.decisionEvidence(ports.identifiers.next(), key, id, `people.thai-profile.${input.action}`, actor.userId, actor.assignmentId, row.version, await ports.hash(canonical({ row, reason: input.reason })), now),
+            ]);
+        } catch (error) {
+            const current = await repository.profile(id, actor.companyId);
+            if (current && current.status === status && current.version === row.version + 1 && current.approved_by === actor.userId && current.created_by !== actor.userId)
+                return { id, status: current.status, version: current.version };
+            throw error;
+        }
     }
     async function thaiPayrollConfiguration(actor: WorkContext, engagementId?: string) {
         actor = ports.authorize(actor, "payroll.configuration.read");

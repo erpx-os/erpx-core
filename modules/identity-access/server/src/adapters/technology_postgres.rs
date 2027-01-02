@@ -18,9 +18,10 @@
 //! review-decision grant insertion are separate owner units and are
 //! not part of this HTTP family.
 use crate::adapters::control_read_plan::{
-    PC_ACTIVE_IAM_ROLE_REVISION, PC_TECHNOLOGY_CONNECTION_INVENTORY,
-    PC_TECHNOLOGY_DIRECTORY_MEMBERS, PC_TECHNOLOGY_MEMBERSHIP_SOURCES, PC_TECHNOLOGY_PARENT_EXPIRY,
-    PC_UM_GROUP_TECHNOLOGY, plan,
+    PC_ACTIVE_IAM_ROLE_REVISION, PC_TECHNOLOGY_ADVISORY_LOCK, PC_TECHNOLOGY_CONNECTION_INVENTORY,
+    PC_TECHNOLOGY_DIRECTORY_CHILDREN, PC_TECHNOLOGY_DIRECTORY_MEMBERS,
+    PC_TECHNOLOGY_MEMBERSHIP_SOURCES, PC_TECHNOLOGY_OPERATOR_AUTHORITY,
+    PC_TECHNOLOGY_PARENT_EXPIRY, PC_UM_GROUP_TECHNOLOGY, plan,
 };
 use crate::adapters::directory_operation_postgres::prepare_preview_evidence;
 use crate::adapters::iam_grants::{IamGrantInput, parse_iam_grant_input};
@@ -32,13 +33,17 @@ use crate::domain::technology_provisioning::{
 use crate::domain::user_management::UserManagementActor;
 use erpx_people_payroll_server::public::native_command_sql::statement as pp_statement;
 use erpx_people_payroll_server::public::native_lock_sql::{
-    PP_LOCK_TECH_RETRY_OPERATION, lock_statement,
+    PP_LOCK_TECH_OPERATION, PP_LOCK_TECH_PLACEMENT, PP_LOCK_TECH_RETRY_OPERATION,
+    lock_statement,
 };
 use erpx_people_payroll_server::public::native_read_sql::{
-    RD_TECH_ACCESS_CUTOFF, RD_TECH_ACTIVE_APPLICATIONS, RD_TECH_APPLICATIONS, RD_TECH_ENGAGEMENT,
-    RD_TECH_OPERATIONS, RD_TECH_PACKAGE_REVISION, RD_TECH_PERSON_IN_PROGRESS,
-    RD_TECH_POSITION_PACKAGE, RD_TECH_RESTORATION_PLACEMENT, RD_TECH_VERIFIED_USERS,
-    read_statement,
+    RD_TECH_ACCESS_CUTOFF, RD_TECH_ACTIVE_APPLICATIONS, RD_TECH_APPLICATIONS, RD_TECH_DUE_OPERATIONS,
+    RD_TECH_EFFECTIVE_CUTOFF, RD_TECH_ENGAGEMENT, RD_TECH_OPERATIONS, RD_TECH_PACKAGE_REVISION,
+    RD_TECH_PERSON_IN_PROGRESS, RD_TECH_POSITION_PACKAGE, RD_TECH_RESTORATION_PLACEMENT,
+    RD_TECH_RESTORED_PLACEMENT, RD_TECH_VERIFIED_USERS, read_statement,
+};
+use erpx_workflow_server::public::workflow_wave3::{
+    WF_NATIVE_TECH_PROVISION_OUTBOX, plan as plan_workflow_outbox,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -47,6 +52,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{Column, PgConnection, Row};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
+use std::future::Future;
+use std::pin::Pin;
 
 pub type Error = PgTransactionError<BusinessError>;
 
@@ -837,14 +844,12 @@ async fn build_preview(
             .ok_or_else(|| fail("Choose a published package revision."))?;
         let recipe = parse_package_definition(&raw_definition)?;
         let grants: Vec<Value> = jarr(&recipe, "grants")
-            .into_iter()
-            .cloned()
-            .filter(|grant| {
+            .into_iter().filter(|&grant| {
                 !input
                     .exclude
                     .iter()
                     .any(|entry| entry == &format!("role:{}", js(grant, "roleId")))
-            })
+            }).cloned()
             .collect();
         let group_ids: Vec<String> = jstrs(&recipe, "groupIds")
             .into_iter()
@@ -865,14 +870,12 @@ async fn build_preview(
             })
             .collect();
         let windows_policies: Vec<Value> = jarr(&recipe, "windowsPolicies")
-            .into_iter()
-            .cloned()
-            .filter(|policy| {
+            .into_iter().filter(|&policy| {
                 !input
                     .exclude
                     .iter()
                     .any(|entry| entry == &format!("gpo:{}", js(policy, "id")))
-            })
+            }).cloned()
             .collect();
         let mut definition = recipe.clone();
         definition["grants"] = json!(grants);
@@ -1545,6 +1548,524 @@ pub async fn retry_provisioning(
     Ok(json!({"id": input.id, "status": "queued"}))
 }
 
+pub type ProvisioningFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'a>>;
+
+pub trait ProvisioningFreshness: Send + Sync {
+    fn fresh<'a>(
+        &'a self,
+        user_id: &'a str,
+        session_id: &'a str,
+        now: i64,
+    ) -> ProvisioningFuture<'a, bool>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrainOutcome {
+    Completed,
+    Recorded,
+    LeaseBusy,
+    Skipped,
+}
+
+fn blocked_reason(error: &Error) -> &'static str {
+    match error {
+        PgTransactionError::Business(error) => error.code,
+        PgTransactionError::Persistence(_) => "PROVISIONING_RETRY_REQUIRED",
+    }
+}
+
+fn child_steps(steps: &[Value], children: &[Value]) -> Vec<Value> {
+    steps
+        .iter()
+        .map(|step| {
+            let status = children
+                .iter()
+                .find(|child| js(child, "id") == js(step, "id"))
+                .map(|child| js(child, "status").to_owned())
+                .unwrap_or_else(|| "blocked".to_owned());
+            let mut object = step.as_object().cloned().unwrap_or_default();
+            object.insert("status".to_owned(), json!(status));
+            Value::Object(object)
+        })
+        .collect()
+}
+
+fn first_child_error(children: &[Value]) -> Option<String> {
+    children
+        .iter()
+        .filter_map(|child| child.get("last_error").and_then(Value::as_str))
+        .find(|error| !error.is_empty())
+        .map(str::to_owned)
+}
+
+fn was_member(evidence: &Value, connection_id: &str, group_id: &str, member_id: &str) -> bool {
+    jarr(evidence, "inventories").iter().any(|entry| {
+        let parts = match entry.as_array() {
+            Some(parts) if parts.len() >= 2 => parts,
+            _ => return false,
+        };
+        if parts[0].as_str().unwrap_or_default() != connection_id {
+            return false;
+        }
+        let objects = parts[1]
+            .get("inventory")
+            .and_then(|inventory| inventory.get("objects"))
+            .and_then(Value::as_array);
+        match objects {
+            Some(objects) => objects.iter().any(|object| {
+                js(object, "id") == group_id
+                    && jstrs(object, "memberIds")
+                        .iter()
+                        .any(|member| member == member_id)
+            }),
+            None => false,
+        }
+    })
+}
+
+fn tracked_source(
+    evidence: &Value,
+    connection_id: &str,
+    group_id: &str,
+    member_id: &str,
+) -> bool {
+    jarr(evidence, "sources").iter().any(|source| {
+        js(source, "connection_id") == connection_id
+            && js(source, "group_id") == group_id
+            && js(source, "member_id") == member_id
+    })
+}
+
+async fn shared_directory_lease(connection: &mut PgConnection) -> Result<bool, Error> {
+    plan(PC_TECHNOLOGY_ADVISORY_LOCK, &[])?;
+    let row = sqlx::query("SELECT pg_try_advisory_xact_lock(821039320) AS available")
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(row
+        .map(|row| row.try_get::<bool, _>("available"))
+        .transpose()?
+        .unwrap_or(false))
+}
+
+async fn directory_children(
+    connection: &mut PgConnection,
+    operation_id: &str,
+) -> Result<Vec<Value>, Error> {
+    plan(PC_TECHNOLOGY_DIRECTORY_CHILDREN, &[json!(operation_id)])?;
+    let rows = sqlx::query(
+        "SELECT id,status,last_error FROM people_directory_operations WHERE provision_id=$1 ORDER BY id",
+    )
+    .bind(operation_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(rows.iter().map(row_value).collect())
+}
+
+async fn operator_authority(
+    connection: &mut PgConnection,
+    op: &Value,
+    now: i64,
+) -> Result<bool, Error> {
+    plan(
+        PC_TECHNOLOGY_OPERATOR_AUTHORITY,
+        &[
+            json!(js(op, "assignment_id")),
+            json!(js(op, "created_by")),
+            json!(js(op, "company_id")),
+            json!(now),
+        ],
+    )?;
+    let rows = sqlx::query(
+        "SELECT 1 FROM assignments WHERE id=$1 AND user_id=$2 AND company_id=$3 AND scope_kind='holding' AND iam_assignment_active(id,$4) AND iam_role_allows(role,company_id,'iam.directory.apply')",
+    )
+    .bind(js(op, "assignment_id"))
+    .bind(js(op, "created_by"))
+    .bind(js(op, "company_id"))
+    .bind(now)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(!rows.is_empty())
+}
+
+async fn locked_placement(
+    connection: &mut PgConnection,
+    engagement_id: &str,
+    company_id: &str,
+) -> Result<Option<Value>, Error> {
+    let sql = pp_lock_sql(PP_LOCK_TECH_PLACEMENT)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(engagement_id)
+        .bind(company_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    Ok(row.as_ref().map(row_value))
+}
+
+async fn effective_cutoff(
+    connection: &mut PgConnection,
+    company_id: &str,
+    person_id: &str,
+    now: i64,
+) -> Result<Option<i64>, Error> {
+    let sql = pp_sql(RD_TECH_EFFECTIVE_CUTOFF)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(company_id)
+        .bind(person_id)
+        .bind(now)
+        .fetch_optional(&mut *connection)
+        .await?;
+    match row {
+        Some(row) => Ok(row.try_get::<Option<i64>, _>("at")?),
+        None => Ok(None),
+    }
+}
+
+async fn restored_placement(
+    connection: &mut PgConnection,
+    company_id: &str,
+    engagement_id: &str,
+    cutoff: i64,
+) -> Result<bool, Error> {
+    let sql = pp_sql(RD_TECH_RESTORED_PLACEMENT)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(company_id)
+        .bind(engagement_id)
+        .bind(cutoff)
+        .fetch_all(&mut *connection)
+        .await?;
+    Ok(!rows.is_empty())
+}
+
+async fn record_blocked(
+    connection: &mut PgConnection,
+    operation_id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<(), Error> {
+    sqlx::query(pp_write_sql("tech_provision_stmt_14")?)
+        .bind(operation_id)
+        .bind(reason)
+        .bind(now)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+async fn append_applied_outbox(
+    connection: &mut PgConnection,
+    op: &Value,
+    now: i64,
+) -> Result<(), Error> {
+    let operation_id = js(op, "id");
+    let command_id = format!("provision:{operation_id}");
+    let payload =
+        json!({"id": operation_id, "companyId": js(op, "company_id")}).to_string();
+    let planned = plan_workflow_outbox(
+        WF_NATIVE_TECH_PROVISION_OUTBOX,
+        vec![
+            json!(command_id.clone()),
+            json!(operation_id),
+            json!(payload.clone()),
+            json!(now),
+            json!(command_id.clone()),
+        ],
+    )
+    .map_err(PgTransactionError::Business)?;
+    let sql = renumbered(&planned.sql);
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(&command_id)
+        .bind(operation_id)
+        .bind(payload)
+        .bind(now)
+        .bind(&command_id)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+async fn append_applied_audit(
+    connection: &mut PgConnection,
+    generated_id: &str,
+    op: &Value,
+    steps: &[Value],
+    now: i64,
+) -> Result<(), Error> {
+    let sql = crate::adapters::identity_write_generated::generated_sql("w_ab81d9e8f333")
+        .ok_or_else(unavailable)?;
+    sqlx::query(sql)
+        .bind(generated_id)
+        .bind(js(op, "company_id"))
+        .bind(js(op, "created_by"))
+        .bind(js(op, "assignment_id"))
+        .bind(js(op, "id"))
+        .bind(json!({"steps": Value::Array(steps.to_vec())}).to_string())
+        .bind(now)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+async fn drain_one(
+    connection: &mut PgConnection,
+    freshness: &dyn ProvisioningFreshness,
+    new_id: &(dyn Fn() -> String + Send + Sync),
+    now: i64,
+    operation_id: &str,
+) -> Result<DrainOutcome, Error> {
+    if !shared_directory_lease(connection).await? {
+        return Ok(DrainOutcome::LeaseBusy);
+    }
+    let lock_sql = pp_lock_sql(PP_LOCK_TECH_OPERATION)?;
+    let locked = sqlx::query(sqlx::AssertSqlSafe(lock_sql.as_str()))
+        .bind(operation_id)
+        .fetch_optional(&mut *connection)
+        .await?;
+    let Some(locked) = locked else {
+        return Ok(DrainOutcome::Skipped);
+    };
+    let op = row_value(&locked);
+    let children = directory_children(connection, js(&op, "id")).await?;
+    let raw_steps: Vec<Value> = jarr(&op, "steps").into_iter().cloned().collect();
+    let steps = child_steps(&raw_steps, &children);
+    if children.iter().any(|child| js(child, "status") != "completed") {
+        let status = if children.iter().any(|child| js(child, "status") == "blocked") {
+            "blocked"
+        } else {
+            "running"
+        };
+        sqlx::query(pp_write_sql("tech_provision_stmt_6")?)
+            .bind(js(&op, "id"))
+            .bind(status)
+            .bind(Value::Array(steps.clone()).to_string())
+            .bind(first_child_error(&children))
+            .execute(&mut *connection)
+            .await?;
+        return Ok(DrainOutcome::Recorded);
+    }
+    if !freshness
+        .fresh(js(&op, "created_by"), js(&op, "session_id"), now)
+        .await?
+    {
+        return Err(fresh_required());
+    }
+    if !operator_authority(connection, &op, now).await? {
+        return Err(fail_code(
+            "PROVISIONING_AUTHORITY_CHANGED",
+            "The IT operator's authority changed.",
+        ));
+    }
+    let op_definition = op.get("definition").cloned().unwrap_or(Value::Null);
+    let revoke_only = op_definition
+        .get("revokeOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let restore_access = op_definition
+        .get("restoreAccess")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let evidence = op.get("evidence").cloned().unwrap_or(Value::Null);
+    let company_id = js(&op, "company_id").to_owned();
+    for plan in jarr(&evidence, "plans") {
+        let current = locked_placement(connection, js(plan, "id"), &company_id).await?;
+        let placement_ok = current.as_ref().is_some_and(|current| {
+            ji(current, "version") == ji(plan, "engagementVersion")
+                && (revoke_only
+                    || (js(current, "status") == "active"
+                        && js(current, "person_status") == "active"))
+        });
+        if !placement_ok {
+            return Err(fail("HR placement changed. Preview provisioning again."));
+        }
+        let cutoff =
+            effective_cutoff(connection, &company_id, js(plan, "personId"), now).await?;
+        if let Some(cutoff) = cutoff.filter(|value| *value != 0) {
+            if !revoke_only {
+                if !restore_access
+                    || !restored_placement(connection, &company_id, js(plan, "id"), cutoff)
+                        .await?
+                {
+                    return Err(fail("This employee's access was suspended."));
+                }
+                let revoke_sql =
+                    crate::adapters::identity_write_generated::generated_sql(
+                        "w_tech_revoke_old_grants",
+                    )
+                    .ok_or_else(unavailable)?;
+                sqlx::query(revoke_sql)
+                    .bind(&company_id)
+                    .bind(js(plan, "personId"))
+                    .bind(now)
+                    .bind(js(&op, "id"))
+                    .execute(&mut *connection)
+                    .await?;
+                sqlx::query(pp_write_sql("tech_provision_stmt_7")?)
+                    .bind(&company_id)
+                    .bind(js(plan, "personId"))
+                    .bind(now)
+                    .bind(js(&op, "id"))
+                    .execute(&mut *connection)
+                    .await?;
+                sqlx::query(pp_write_sql("tech_provision_stmt_8")?)
+                    .bind(&company_id)
+                    .bind(js(plan, "personId"))
+                    .bind(now)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+        }
+        let application_id = format!("{}:{}", js(&op, "id"), js(plan, "id"));
+        if !revoke_only {
+            sqlx::query(pp_write_sql("tech_provision_stmt_9")?)
+                .bind(&company_id)
+                .bind(js(plan, "id"))
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+        }
+        if revoke_only {
+            sqlx::query(pp_write_sql("tech_provision_stmt_10")?)
+                .bind(&application_id)
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+        }
+        let old_ids = jstrs(plan, "oldIds");
+        sqlx::query(pp_write_sql("tech_provision_stmt_11")?)
+            .bind(old_ids.clone())
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+        let retire_sql =
+            crate::adapters::identity_write_generated::generated_sql("w_e38263fec07c")
+                .ok_or_else(unavailable)?;
+        sqlx::query(retire_sql)
+            .bind(old_ids)
+            .execute(&mut *connection)
+            .await?;
+        let plan_definition = plan.get("definition").cloned().unwrap_or(Value::Null);
+        let connection_id = js(&plan_definition, "connectionId").to_owned();
+        for group_id in jstrs(&plan_definition, "directoryGroupIds") {
+            for member_id in jstrs(plan, "directoryMembers") {
+                if was_member(&evidence, &connection_id, &group_id, &member_id)
+                    && !tracked_source(&evidence, &connection_id, &group_id, &member_id)
+                {
+                    let external_sql =
+                        crate::adapters::identity_write_generated::generated_sql(
+                            "w_eb1c107068b8",
+                        )
+                        .ok_or_else(unavailable)?;
+                    sqlx::query(external_sql)
+                        .bind(&connection_id)
+                        .bind(&group_id)
+                        .bind(&member_id)
+                        .bind(now)
+                        .execute(&mut *connection)
+                        .await?;
+                }
+                let application_sql =
+                    crate::adapters::identity_write_generated::generated_sql("w_13b4ed2f8cc9")
+                        .ok_or_else(unavailable)?;
+                sqlx::query(application_sql)
+                    .bind(&connection_id)
+                    .bind(&group_id)
+                    .bind(&member_id)
+                    .bind(&application_id)
+                    .bind(now)
+                    .execute(&mut *connection)
+                    .await?;
+            }
+        }
+        let mut tasks: Vec<Value> =
+            jarr(&plan_definition, "tasks").into_iter().cloned().collect();
+        for policy in jarr(&plan_definition, "windowsPolicies") {
+            tasks.push(json!({
+                "kind": "directory",
+                "label": format!("Verify shared GPO · {}", js(policy, "name")),
+            }));
+        }
+        for (index, task) in tasks.iter().enumerate() {
+            let kind = js(task, "kind");
+            sqlx::query(pp_write_sql("tech_provision_stmt_12")?)
+                .bind(format!("{application_id}:task:{index}"))
+                .bind(&company_id)
+                .bind(kind)
+                .bind(js(task, "label"))
+                .bind(now)
+                .bind(!matches!(kind, "equipment" | "handover"))
+                .bind(&application_id)
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    sqlx::query(pp_write_sql("tech_provision_stmt_13")?)
+        .bind(js(&op, "id"))
+        .bind(Value::Array(steps.clone()).to_string())
+        .bind(now)
+        .execute(&mut *connection)
+        .await?;
+    append_applied_outbox(connection, &op, now).await?;
+    append_applied_audit(connection, &new_id(), &op, &steps, now).await?;
+    Ok(DrainOutcome::Completed)
+}
+
+pub async fn drain_provisioning(
+    connection: &mut PgConnection,
+    freshness: &dyn ProvisioningFreshness,
+    new_id: &(dyn Fn() -> String + Send + Sync),
+    now: i64,
+) -> Result<usize, Error> {
+    let due_sql = pp_sql(RD_TECH_DUE_OPERATIONS)?;
+    let due = sqlx::query(sqlx::AssertSqlSafe(due_sql.as_str()))
+        .fetch_all(&mut *connection)
+        .await?;
+    let mut completed = 0usize;
+    for row in &due {
+        let operation_id = row.try_get::<String, _>("id")?;
+        sqlx::query("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *connection)
+            .await?;
+        let outcome = match drain_one(connection, freshness, new_id, now, &operation_id).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let reason = blocked_reason(&error);
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                record_blocked(connection, &operation_id, reason, now).await?;
+                continue;
+            }
+        };
+        match outcome {
+            DrainOutcome::LeaseBusy => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+                break;
+            }
+            DrainOutcome::Skipped => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+            }
+            DrainOutcome::Recorded => {
+                sqlx::query("COMMIT").execute(&mut *connection).await?;
+            }
+            DrainOutcome::Completed => {
+                match sqlx::query("COMMIT").execute(&mut *connection).await {
+                    Ok(_) => completed += 1,
+                    Err(_) => {
+                        let _ =
+                            sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                        record_blocked(
+                            connection,
+                            &operation_id,
+                            "PROVISIONING_RETRY_REQUIRED",
+                            now,
+                        )
+                        .await?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(completed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1677,5 +2198,107 @@ mod tests {
         );
         assert_eq!(result["employees"][0]["reviews"], json!(1));
         assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn drain_steps_follow_child_states() {
+        let steps = vec![
+            json!({"id": "a", "status": "queued", "label": "A"}),
+            json!({"id": "b", "status": "queued"}),
+        ];
+        let children = vec![json!({"id": "a", "status": "completed", "last_error": null})];
+        let mapped = child_steps(&steps, &children);
+        assert_eq!(mapped[0]["status"], json!("completed"));
+        assert_eq!(mapped[0]["label"], json!("A"));
+        assert_eq!(mapped[1]["status"], json!("blocked"));
+        assert_eq!(first_child_error(&children), None);
+        let failed = vec![json!({"id": "a", "status": "blocked", "last_error": "provider-error"})];
+        assert_eq!(
+            first_child_error(&failed),
+            Some("provider-error".to_owned())
+        );
+    }
+
+    #[test]
+    fn drain_inventory_and_source_checks() {
+        let evidence = json!({
+            "inventories": [["conn-1", {"inventory": {"objects": [{"id": "g1", "memberIds": ["m1"]}]}}]],
+            "sources": [{"connection_id": "conn-1", "group_id": "g2", "member_id": "m1"}],
+        });
+        assert!(was_member(&evidence, "conn-1", "g1", "m1"));
+        assert!(!was_member(&evidence, "conn-1", "g1", "m2"));
+        assert!(!was_member(&evidence, "conn-2", "g1", "m1"));
+        assert!(tracked_source(&evidence, "conn-1", "g2", "m1"));
+        assert!(!tracked_source(&evidence, "conn-1", "g1", "m1"));
+    }
+
+    #[test]
+    fn drain_registry_statements_are_byte_identical() {
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_6").unwrap(),
+            "UPDATE people_provision_operations SET status=$2,steps=$3::jsonb,last_error=$4 WHERE id=$1"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_7").unwrap(),
+            "UPDATE people_applied_packages SET ended_at=$3 WHERE company_id=$1 AND person_id=$2 AND operation_id IS DISTINCT FROM $4 AND ended_at IS NULL"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_8").unwrap(),
+            "UPDATE people_access_cutoffs SET restored_at=$3 WHERE company_id=$1 AND person_id=$2 AND cancelled_at IS NULL AND restored_at IS NULL AND effective_at<=$3"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_9").unwrap(),
+            "UPDATE people_preparation_tasks t SET status='completed',version=t.version+1,updated_at=$3 FROM people_lifecycle_cases lc WHERE t.case_id=lc.id AND lc.company_id=$1 AND lc.engagement_id=$2 AND lc.workflow='placement' AND lc.status='completed' AND lc.kind IN ('onboarding','transfer') AND t.title='Prepare access for employee placement' AND t.status='pending'"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_10").unwrap(),
+            "UPDATE people_applied_packages SET ended_at=$2 WHERE id=$1"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_11").unwrap(),
+            "UPDATE people_applied_packages SET ended_at=$2 WHERE id=ANY($1::text[]) AND ended_at IS NULL"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_12").unwrap(),
+            "INSERT INTO people_preparation_tasks(id,company_id,kind,title,updated_at,privileged,application_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_13").unwrap(),
+            "UPDATE people_provision_operations SET status='completed',steps=$2::jsonb,version=version+1,updated_at=$3,last_error=NULL WHERE id=$1"
+        );
+        assert_eq!(
+            pp_write_sql("tech_provision_stmt_14").unwrap(),
+            "UPDATE people_provision_operations SET status='blocked',last_error=$2,version=version+1,updated_at=$3 WHERE id=$1"
+        );
+        assert_eq!(
+            pp_lock_sql(PP_LOCK_TECH_OPERATION).unwrap(),
+            "SELECT * FROM people_provision_operations WHERE id=$1 AND status IN ('queued','running','retry') FOR UPDATE SKIP LOCKED"
+        );
+        assert_eq!(
+            pp_lock_sql(PP_LOCK_TECH_PLACEMENT).unwrap(),
+            "SELECT e.version,e.status,p.status person_status FROM hr_engagements e JOIN hr_people p ON p.id=e.person_id AND p.company_id=e.company_id WHERE e.id=$1 AND e.company_id=$2 FOR UPDATE OF e"
+        );
+        assert_eq!(
+            pp_sql(RD_TECH_DUE_OPERATIONS).unwrap(),
+            "SELECT id FROM people_provision_operations WHERE status IN ('queued','running','retry') ORDER BY created_at LIMIT 30"
+        );
+        assert_eq!(
+            pp_sql(RD_TECH_EFFECTIVE_CUTOFF).unwrap(),
+            "SELECT max(effective_at) at FROM people_access_cutoffs WHERE company_id=$1 AND person_id=$2 AND cancelled_at IS NULL AND restored_at IS NULL AND effective_at<=$3"
+        );
+    }
+
+    #[test]
+    fn blocked_reason_preserves_business_codes() {
+        let business = PgTransactionError::Business(BusinessError::new(
+            FailureKind::Forbidden,
+            "FRESH_MFA_REQUIRED",
+            "fresh",
+        ));
+        assert_eq!(blocked_reason(&business), "FRESH_MFA_REQUIRED");
+        let persistence = PgTransactionError::Persistence(
+            erpx_platform_runtime_server::public::postgres::PersistenceError::new("X"),
+        );
+        assert_eq!(blocked_reason(&persistence), "PROVISIONING_RETRY_REQUIRED");
     }
 }

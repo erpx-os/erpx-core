@@ -15,6 +15,7 @@ use crate::domain::portal_invitation_delivery::{INVITABLE_ORDER_STATES, Invitati
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
@@ -74,6 +75,7 @@ impl<'a> PgPortalEnrollmentCommand<'a> {
         if self.mode == PackageEnforcementMode::Disabled {
             return Ok(true);
         }
+        lock_purchase_read_sources(&mut *self.connection).await?;
         let catalogue = current_package_catalogue()?;
         let company = erpx_platform_shared_server::public::CompanyId::new(company_id)?;
         match PgCapabilityDecisionReader::new(company, self.connection, &catalogue)

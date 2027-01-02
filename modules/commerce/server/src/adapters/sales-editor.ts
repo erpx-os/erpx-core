@@ -5,7 +5,7 @@ import {requirePermission} from '@erpx/identity-access-server/public/iam-permiss
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {checkPurchasedCapability, companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {salesEditorFinanceReferences,salesEditorFinanceSourceReadLocks} from '@erpx/finance-server/public/sales-editor-sources';
 import {CommerceSalesFacts} from '@erpx/sales-server/public/commerce-facts';
 import {commerceOwnerPricingSourceReadLocks} from '@erpx/sales-server/public/commerce-owner-sources';

@@ -1,7 +1,8 @@
 import "server-only";
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import type { SqlDatabase, TransactionalSqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
+import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { replayCommand } from "@erpx/workflow-server/public/commands";
 import { nativePmsExecuteCommand } from "../native-pms-command-ledger";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
@@ -29,7 +30,7 @@ import { nativePmsLockFirst } from "../native-pms-read";
  * native client allowlist and the Rust route for transitional direct-fact
  * callers; no TypeScript unit caller remains for them.
  */
-function nativeWrite(actor: WorkContext, command: string, facts: Record<string, unknown>, key: string): any {
+function nativeWrite(actor: WorkContext, command: string, facts: Record<string, unknown>, key: string) {
     const raw = process.env.ERPX_NATIVE_PMS_CONFIG;
     if (raw === undefined)
         throw new NativePmsError("NATIVE_PMS_UNAVAILABLE", 503, "The native Hotel import service is unavailable.");
@@ -40,9 +41,17 @@ function nativeWrite(actor: WorkContext, command: string, facts: Record<string, 
     return nativePmsImportCommand(request, actor, actor.holdingSlug, command, facts, key);
 }
 
-function unit(db: SqlDatabase, actor: WorkContext, key = ""): PmsImportUnit<SqlStatement> {
+const appliedImport = z.object({
+    id: z.string(),
+    state: z.literal("applied"),
+    version: z.number().int(),
+    propertyId: z.string(),
+    propertyVersion: z.number().int(),
+});
+
+function unit(db: SqlDatabase, actor: WorkContext, key = ""): PmsImportUnit<Promise<unknown>> {
     const finance = pmsImportFinanceFacts(db);
-    const write = (command: string, facts: Record<string, unknown>): any =>
+    const write = (command: string, facts: Record<string, unknown>) =>
         nativeWrite(actor, command, facts, key);
     return {
         // The bounded Company/Property batch list is owned by native lane 20.
@@ -104,20 +113,25 @@ function unit(db: SqlDatabase, actor: WorkContext, key = ""): PmsImportUnit<SqlS
         // {id,state:"applied",version,propertyId,propertyVersion} result.
         // `expectedVersion` binds the native approval check to the version
         // the caller applied against.
-        appliedNative: (facts: {
+        appliedNative: async (facts: {
             now: number;
             id: string;
             expectedVersion: number;
-        }) => write("applied", { now: facts.now, id: facts.id, expectedVersion: facts.expectedVersion }),
+        }) => {
+            const result = appliedImport.safeParse(await write("applied", { now: facts.now, id: facts.id, expectedVersion: facts.expectedVersion }));
+            if (!result.success || result.data.id !== facts.id)
+                throw new NativePmsError("NATIVE_PMS_RESPONSE_INVALID");
+            return result.data;
+        },
         snapshot: (actor, id, lock) => loadPms(db, actor, id, lock),
         replay: (...args) => replayCommand(db, ...args),
         execute: (...args) => nativePmsExecuteCommand(db, ...args)
     };
 }
-function repository(db: TransactionalSqlDatabase, actor: WorkContext, key = ""): PmsImportRepository<SqlStatement> {
+function repository(db: TransactionalSqlDatabase, actor: WorkContext, key = ""): PmsImportRepository<Promise<unknown>> {
     return { ...unit(db, actor, key), transaction: work => db.transaction(tx => work(unit(tx, actor, key))) };
 }
-const application = createPmsImport<SqlStatement>({ clock: { now: () => Date.now() }, hash: value => createHash("sha256").update(value).digest("hex"), require: requirePermission, error: (status, code, message) => new ApiError(status, code, message), isBusinessError: (error): error is ApiError => error instanceof ApiError });
+const application = createPmsImport<Promise<unknown>>({ clock: { now: () => Date.now() }, hash: value => createHash("sha256").update(value).digest("hex"), require: requirePermission, error: (status, code, message) => new ApiError(status, code, message), isBusinessError: (error): error is ApiError => error instanceof ApiError });
 export function pmsImportBatches(db: SqlDatabase, actor: WorkContext, propertyId: string) { return application.pmsImportBatches(unit(db, actor), actor, propertyId); }
 export function previewPmsImport(db: TransactionalSqlDatabase, actor: WorkContext, raw: unknown, key: string) { return application.previewPmsImport(repository(db, actor, key), actor, raw, key); }
 export function approvePmsImport(db: TransactionalSqlDatabase, actor: WorkContext, raw: unknown, key: string) { return application.approvePmsImport(repository(db, actor, key), actor, raw, key); }

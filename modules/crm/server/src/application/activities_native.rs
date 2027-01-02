@@ -31,6 +31,27 @@ pub struct ActivityFacts {
     pub version: i64,
 }
 
+pub struct InsertActivityArgs<'a> {
+    pub company_id: &'a str,
+    pub record_id: &'a str,
+    pub command_key: &'a str,
+    pub created_by: &'a str,
+    pub plan: &'a ActivityCreatePlan,
+    pub input: &'a ActivityCreateInput,
+    pub now: i64,
+}
+
+pub struct UpdateActivityArgs<'a> {
+    pub company_id: &'a str,
+    pub record_id: &'a str,
+    pub command_key: &'a str,
+    pub actor_id: &'a str,
+    pub record: &'a ActivityFacts,
+    pub input: &'a ActivityChangeInput,
+    pub plan: &'a ActivityChangePlan,
+    pub now: i64,
+}
+
 pub trait ActivityRepository: Send {
     type Error: From<BusinessError> + Send;
 
@@ -48,25 +69,12 @@ pub trait ActivityRepository: Send {
 
     fn insert_activity<'a>(
         &'a mut self,
-        company_id: &'a str,
-        record_id: &'a str,
-        command_key: &'a str,
-        created_by: &'a str,
-        plan: &'a ActivityCreatePlan,
-        input: &'a ActivityCreateInput,
-        now: i64,
+        args: InsertActivityArgs<'a>,
     ) -> ActivitiesFuture<'a, (), Self::Error>;
 
     fn update_activity<'a>(
         &'a mut self,
-        company_id: &'a str,
-        record_id: &'a str,
-        command_key: &'a str,
-        actor_id: &'a str,
-        record: &'a ActivityFacts,
-        input: &'a ActivityChangeInput,
-        plan: &'a ActivityChangePlan,
-        now: i64,
+        args: UpdateActivityArgs<'a>,
     ) -> ActivitiesFuture<'a, (), Self::Error>;
 }
 
@@ -109,15 +117,15 @@ where
     }
     let record_id = crate::domain::activities_native::create_record_id(command_key);
     repository
-        .insert_activity(
-            &actor.company_id,
-            &record_id,
+        .insert_activity(InsertActivityArgs {
+            company_id: &actor.company_id,
+            record_id: &record_id,
             command_key,
-            &actor.user_id,
-            &plan,
+            created_by: &actor.user_id,
+            plan: &plan,
             input,
             now,
-        )
+        })
         .await?;
     Ok(plan)
 }
@@ -161,16 +169,16 @@ where
         .into());
     }
     repository
-        .update_activity(
-            &actor.company_id,
+        .update_activity(UpdateActivityArgs {
+            company_id: &actor.company_id,
             record_id,
             command_key,
-            &actor.user_id,
-            &record,
+            actor_id: &actor.user_id,
+            record: &record,
             input,
-            &plan,
+            plan: &plan,
             now,
-        )
+        })
         .await?;
     Ok(plan)
 }

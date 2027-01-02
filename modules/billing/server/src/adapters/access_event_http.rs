@@ -51,7 +51,6 @@ pub struct BillingOwnerWriteHttpRequest<'a> {
 
 #[derive(Clone, Debug)]
 pub struct BillingOwnerWriteHttpResponse {
-    /// Owner-authored statement `{sql, values}` for the caller's own unit.
     pub data: Value,
     /// Validated current context rendered by the composition backend.
     pub context: Value,
@@ -68,18 +67,26 @@ pub trait BillingAccessEventHttpBackend: Send + Sync {
         &'a self,
         request: BillingOwnerWriteHttpRequest<'a>,
     ) -> BillingAccessEventHttpFuture<'a, BillingOwnerWriteHttpResponse>;
+
+    fn execute_owner_write<'a>(
+        &'a self,
+        _request: BillingOwnerWriteHttpRequest<'a>,
+    ) -> BillingAccessEventHttpFuture<'a, Option<BillingOwnerWriteHttpResponse>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub struct BillingAccessEventHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BillingAccessEventHttpBackend>,
 }
 
 pub struct BillingAccessEventHttpState {
-    targets: BTreeMap<(String, String), BillingAccessEventHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingAccessEventHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -141,7 +148,7 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty() && port.chars().count() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -200,7 +207,8 @@ impl BillingAccessEventHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -208,7 +216,14 @@ impl BillingAccessEventHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -228,11 +243,41 @@ impl BillingAccessEventHttpState {
         holding_slug: &str,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?.ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -275,7 +320,7 @@ impl BillingAccessEventHttpState {
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -357,7 +402,7 @@ impl BillingAccessEventHttpState {
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -371,10 +416,10 @@ impl BillingAccessEventHttpState {
             serde_json::from_slice::<BillingOwnerWriteInput>(body).map_err(|_| request_invalid())?;
         OwnerWriteKind::parse(&command.kind).map_err(|_| request_invalid())?;
         let _ = HoldingId::new(target.target.holding_slug.as_str()).map_err(|_| request_invalid())?;
-        let response = target
+        let executed = target
             .target
             .backend
-            .owner_write(BillingOwnerWriteHttpRequest {
+            .execute_owner_write(BillingOwnerWriteHttpRequest {
                 host: target.host,
                 holding_slug: &target.target.holding_slug,
                 command: &command,
@@ -382,18 +427,8 @@ impl BillingAccessEventHttpState {
                 key,
             })
             .await?;
-        let sql = response
-            .data
-            .get("sql")
-            .and_then(Value::as_str)
-            .ok_or_else(source_invalid)?;
-        if sql.is_empty()
-            || !response
-                .data
-                .get("values")
-                .and_then(Value::as_array)
-                .is_some_and(|values| values.len() <= 64)
-        {
+        let response = executed.ok_or_else(source_invalid)?;
+        if !response.data.is_object() {
             return Err(source_invalid());
         }
         Ok(json_response(
@@ -516,10 +551,113 @@ mod tests {
         }
     }
 
+    struct ExecutingFake {
+        seen: Mutex<Vec<String>>,
+        data: Value,
+    }
+
+    impl ExecutingFake {
+        fn ok() -> Self {
+            Self {
+                seen: Mutex::new(Vec::new()),
+                data: json!({"affected": 1}),
+            }
+        }
+    }
+
+    impl BillingAccessEventHttpBackend for ExecutingFake {
+        fn append<'a>(
+            &'a self,
+            request: BillingAccessEventHttpRequest<'a>,
+        ) -> BillingAccessEventHttpFuture<'a, BillingAccessEventHttpResponse> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}:{}:{}:{}",
+                    request.host,
+                    request.holding_slug,
+                    request.command.event_id.as_str(),
+                    request.command.outcome.as_str()
+                ));
+                Ok(BillingAccessEventHttpResponse {
+                    data: json!({"ok": true}),
+                    context: json!({"companyId": "acme-co"}),
+                })
+            })
+        }
+
+        fn owner_write<'a>(
+            &'a self,
+            _request: BillingOwnerWriteHttpRequest<'a>,
+        ) -> BillingAccessEventHttpFuture<'a, BillingOwnerWriteHttpResponse> {
+            Box::pin(async move { Err(source_invalid()) })
+        }
+
+        fn execute_owner_write<'a>(
+            &'a self,
+            request: BillingOwnerWriteHttpRequest<'a>,
+        ) -> BillingAccessEventHttpFuture<'a, Option<BillingOwnerWriteHttpResponse>> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!(
+                    "{}:{}:{}:{}:{}",
+                    request.host,
+                    request.holding_slug,
+                    request.command.kind,
+                    request.key,
+                    serde_json::to_string(&request.command.values).unwrap()
+                ));
+                Ok(Some(BillingOwnerWriteHttpResponse {
+                    data: self.data.clone(),
+                    context: json!({"companyId": "acme-co"}),
+                }))
+            })
+        }
+    }
+
+    #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some("http://127.0.0.1:3102"), None);
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        fn company_target(company_id: &str) -> BillingAccessEventHttpTarget {
+            BillingAccessEventHttpTarget {
+                host: "holding.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                company_id: company_id.into(),
+                origin: "http://127.0.0.1:3102".into(),
+                backend: Arc::new(Fake::ok()),
+            }
+        }
+        let state = BillingAccessEventHttpState::new(vec![
+            company_target("acme-co"),
+            company_target("beacon-co"),
+        ])
+        .unwrap();
+        let beacon_headers = company_headers(Some("beacon-co"));
+        let parsed = state.target(&beacon_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = company_headers(Some("acme-co"));
+        let parsed = state.target(&acme_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(&company_headers(Some("other-co")), "acme")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let error = state.target(&company_headers(None), "acme").err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+    }
+
     fn target_state(fake: Arc<Fake>) -> BillingAccessEventHttpState {
         BillingAccessEventHttpState::new(vec![BillingAccessEventHttpTarget {
             host: "holding.erpxbrowser.test:3102".into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: "http://127.0.0.1:3102".into(),
             backend: fake,
         }])
@@ -786,8 +924,32 @@ mod tests {
     const OWNER_BODY: &[u8] = br#"{"kind":"increment_account_version","values":["h001"],"now":1}"#;
 
     #[test]
-    fn owner_write_forwards_exact_kind_and_key() {
+    fn owner_write_plan_only_backend_fails_closed() {
         let (state, fake) = state();
+        assert_error(
+            block_on(state.owner_write(
+                &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
+                "acme",
+                None,
+                OWNER_BODY,
+            )),
+            StatusCode::SERVICE_UNAVAILABLE,
+            SOURCE_INVALID,
+        );
+        assert!(fake.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn owner_write_executes_through_backend_with_full_payload() {
+        let fake = Arc::new(ExecutingFake::ok());
+        let state = BillingAccessEventHttpState::new(vec![BillingAccessEventHttpTarget {
+            host: "holding.erpxbrowser.test:3102".into(),
+            holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
+            origin: "http://127.0.0.1:3102".into(),
+            backend: fake.clone(),
+        }])
+        .unwrap();
         let response = block_on(state.owner_write(
             &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
             "acme",
@@ -799,12 +961,33 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"context":{"companyId":"acme-co"},"data":{"sql":"UPDATE billing_accounts SET version=version+1 WHERE holding_id=?","values":["h001"]}}"#
+            r#"{"context":{"companyId":"acme-co"},"data":{"affected":1}}"#
         );
         assert_eq!(
             fake.seen.lock().unwrap().as_slice(),
-            ["holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1"]
+            ["holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1:[\"h001\"]"]
         );
+        assert_error(
+            block_on(state.owner_write(
+                &headers(Some("https://evil.test"), Some("billing:owner:1")),
+                "acme",
+                None,
+                OWNER_BODY,
+            )),
+            StatusCode::FORBIDDEN,
+            ORIGIN_FORBIDDEN,
+        );
+        assert_error(
+            block_on(state.owner_write(
+                &headers(Some("http://127.0.0.1:3102"), Some("billing:owner:1")),
+                "other",
+                None,
+                OWNER_BODY,
+            )),
+            StatusCode::NOT_FOUND,
+            NOT_FOUND,
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -875,18 +1058,19 @@ mod tests {
         );
         assert!(fake.seen.lock().unwrap().is_empty());
 
-        // The retained TS client rejects empty sql and non-array values; the
-        // router additionally bounds the statement values to 64.
-        for data in [
-            json!({"sql": "", "values": []}),
-            json!({"sql": "SELECT 1"}),
-            json!({"sql": "SELECT 1", "values": (0..65).collect::<Vec<i32>>()}),
-        ] {
-            let fake = Arc::new(Fake {
-                owner_data: data,
-                ..Fake::ok()
+        for data in [json!(["x"]), json!("x"), Value::Null] {
+            let fake = Arc::new(ExecutingFake {
+                data,
+                ..ExecutingFake::ok()
             });
-            let state = target_state(fake);
+            let state = BillingAccessEventHttpState::new(vec![BillingAccessEventHttpTarget {
+                host: "holding.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                company_id: "acme-co".into(),
+                origin: "http://127.0.0.1:3102".into(),
+                backend: fake,
+            }])
+            .unwrap();
             assert_error(
                 block_on(state.owner_write(&headers(origin, key), "acme", None, OWNER_BODY)),
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -901,6 +1085,7 @@ mod tests {
             BillingAccessEventHttpTarget {
                 host: host.into(),
                 holding_slug: slug.into(),
+                company_id: "acme-co".into(),
                 origin: origin.into(),
                 backend: Arc::new(Fake::ok()),
             }
@@ -931,12 +1116,13 @@ mod tests {
     const HOST: &str = "holding.erpxbrowser.test:3102";
     const ORIGIN: &str = "http://127.0.0.1:3102";
     const APPEND_OK: &str = r#"{"context":{"companyId":"acme-co"},"data":{"ok":true}}"#;
-    const OWNER_OK: &str = r#"{"context":{"companyId":"acme-co"},"data":{"sql":"UPDATE billing_accounts SET version=version+1 WHERE holding_id=?","values":["h001"]}}"#;
+    const OWNER_OK: &str = r#"{"context":{"companyId":"acme-co"},"data":{"affected":1}}"#;
 
-    async fn serve_router(fake: Arc<Fake>) -> std::net::SocketAddr {
+    async fn serve_router(fake: Arc<dyn BillingAccessEventHttpBackend>) -> std::net::SocketAddr {
         let router = billing_access_event_router(vec![BillingAccessEventHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: ORIGIN.into(),
             backend: fake,
         }])
@@ -984,7 +1170,7 @@ mod tests {
 
     #[tokio::test]
     async fn router_serves_both_routes_and_rejects_edges_exact() {
-        let fake = Arc::new(Fake::ok());
+        let fake = Arc::new(ExecutingFake::ok());
         let addr = serve_router(fake.clone()).await;
         let body = std::str::from_utf8(BODY).unwrap();
         let owner_body = std::str::from_utf8(OWNER_BODY).unwrap();
@@ -999,11 +1185,9 @@ mod tests {
                 .contains("cache-control: private, no-store")
         );
 
-        // House convention across the billing routers: absent Origin is
-        // served, present Origin must be exact.
         let (status, _, text) = http_raw(addr, raw_post(ACCESS_ROUTE, None, key, body)).await;
-        assert_eq!(status, 200);
-        assert_eq!(text, APPEND_OK);
+        assert_eq!(status, 403);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
 
         let (status, _, text) = http_raw(
             addr,
@@ -1063,8 +1247,7 @@ mod tests {
             fake.seen.lock().unwrap().as_slice(),
             [
                 "holding.erpxbrowser.test:3102:acme:billing-access-1:denied",
-                "holding.erpxbrowser.test:3102:acme:billing-access-1:denied",
-                "holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1",
+                "holding.erpxbrowser.test:3102:acme:increment_account_version:billing:owner:1:[\"h001\"]",
             ]
         );
     }

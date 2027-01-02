@@ -2,7 +2,7 @@
 //! migrated path that holds SQL text; it executes admitted statements on the
 //! caller-owned serializable connection and never opens a transaction.
 use crate::application::native_command::{NativeCommandFuture, NativeCommandRepository};
-use crate::domain::native_command;
+use crate::domain::native_command::{self, NativeStatement};
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -56,8 +56,8 @@ fn bind_batch(mut query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
     query
 }
 impl NativeCommandRepository for PgNativeCommandRepository<'_> {
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
+    fn statement(&self, kind: &str) -> Option<&'static NativeStatement> {
+        crate::adapters::native_command_sql::statement(kind)
     }
     fn execute<'a>(
         &'a mut self,

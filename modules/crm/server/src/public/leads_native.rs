@@ -1,15 +1,16 @@
 //! Native CRM lead / opportunity command ports and PostgreSQL adapter.
 pub use crate::adapters::leads_native::{
-    ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, OwnedCrmQualificationRetention,
-    PgCrmLeadCommands, PreparedCrmQualification, PreparedLeadChange, PreparedOpportunityChange,
-    QualifiedCrmLeadFacts, RetainedCrmLeadChange, RetainedCrmLeadCreate,
-    RetainedCrmLeadCreateFacts, RetainedCrmOpportunityChange, RetainedCrmQualification,
-    apply_crm_qualification, apply_crm_qualification_retained, canonical_lead_create_input,
-    create_lead_on_connection, deal_event_id, lead_event_id,
+    ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, CrmQualificationArgs,
+    OwnedCrmQualificationRetention, PgCrmLeadCommands, PreparedCrmQualification,
+    PreparedLeadChange, PreparedOpportunityChange, QualifiedCrmLeadFacts,
+    RetainedCrmLeadChange, RetainedCrmLeadCreate, RetainedCrmLeadCreateFacts,
+    RetainedCrmOpportunityChange, RetainedCrmQualification, apply_crm_qualification,
+    apply_crm_qualification_retained, canonical_lead_create_input, create_lead_on_connection,
+    deal_event_id, lead_event_id,
 };
 pub use crate::application::leads_native::{
-    LeadFacts, LeadRepository, LeadsFuture, OpportunityFacts, change_lead, change_opportunity,
-    create_lead,
+    LeadFacts, LeadRepository, LeadsFuture, OpportunityFacts, UpdateLeadArgs,
+    UpdateOpportunityArgs, change_lead, change_opportunity, create_lead,
 };
 pub use crate::domain::leads_native::{
     LeadActor, LeadChangeInput, LeadChangePlan, LeadChangeReceipt, LeadCreateInput, LeadCreatePlan,

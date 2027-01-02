@@ -102,9 +102,13 @@ describe('Identity access read-tail r27 seven parameterized families', () => {
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
     expect(hash('adapters/workflow-command-authority.ts')).toBe('06049d17a2b2fb6f8e0f2206353031b4a19dbadf29f0045fc5629ba614ae1b79');
     expect(existsSync(resolve(srcRoot, 'adapters/iam-migrations.ts'))).toBe(false);
-    // Session authority families keep their byte identity; lane 142 retired
-    // the dead iam-probe consts (revoked-session probe stays live).
-    expect((readAbsent('adapters/iam-probe-sql.ts').match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect(readAbsent('adapters/record-source-authority.ts')).not.toContain('revokedSessionProbeSql');
+    const port = readAbsent('adapters/control_read_plan.rs');
+    expect(port).toContain('pub const PC_GUARD_REVOKED_SESSION_PROBE: &str = "pc_guard_revoked_session_probe";');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
     expect(hash('adapters/native-session.ts')).toBe('92516e902556b8479ad9dc70bbfcc13a5519631f4e17d02146b364cfed398f02');
     // Native (Rust) kinds and earlier-round helpers are not edited.
     expect(readdirSync(srcRoot, { recursive: true }).filter((f) => String(f).endsWith('.rs')).length).toBeGreaterThan(0);

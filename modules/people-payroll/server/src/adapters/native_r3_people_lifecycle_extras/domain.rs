@@ -370,10 +370,11 @@ fn parse_template_field(value: &Value) -> Option<TemplateField> {
             return None;
         }
     }
-    if let (Some(read), Some(write)) = (&read_roles, &write_roles) {
-        if !read.is_empty() && write.iter().any(|role| !read.contains(role)) {
-            return None;
-        }
+    if let (Some(read), Some(write)) = (&read_roles, &write_roles)
+        && !read.is_empty()
+        && write.iter().any(|role| !read.contains(role))
+    {
+        return None;
     }
     Some(TemplateField {
         label: label_raw.to_owned(),

@@ -54,11 +54,12 @@ pub(crate) mod sla_workspace_http;
 pub(crate) mod sla_policy_read;
 pub(crate) mod sla_policy_read_http;
 pub(crate) mod sla_alert_work;
+pub(crate) mod sla_pg;
 
 pub(crate) mod native_support_read_sql;
 pub(crate) mod native_support_lock_sql;
-pub mod native_lane_31;
 
 pub(crate) mod support_event_history;
 pub(crate) mod support_event_history_http;
 pub(crate) mod support_read_http;
+pub(crate) mod support_plan_execute;

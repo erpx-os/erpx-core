@@ -12,7 +12,7 @@ pub const SQL_SHA256: &str = "0ebb5e0ec16152ee113377a86f89d1b62045c5a9a985f8e8fc
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_SLUG
+        && value.chars().count() <= MAX_SLUG
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -20,7 +20,7 @@ pub fn valid_slug(value: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -28,7 +28,7 @@ pub fn valid_id(value: &str) -> bool {
 
 pub fn valid_company(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_COMPANY
+        && value.chars().count() <= MAX_COMPANY
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -42,10 +42,13 @@ pub struct ReleaseChildImage {
     pub image: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidImage;
+
 impl ReleaseChildImage {
-    pub fn new(image: String) -> Result<Self, ()> {
-        if image.is_empty() || image.len() > 1_048_576 || !image.starts_with('{') {
-            return Err(());
+    pub fn new(image: String) -> Result<Self, InvalidImage> {
+        if image.is_empty() || image.chars().count() > 1_048_576 || !image.starts_with('{') {
+            return Err(InvalidImage);
         }
         Ok(Self { image })
     }
@@ -74,5 +77,16 @@ mod tests {
         assert!(ReleaseChildImage::new("".into()).is_err());
         assert!(ReleaseChildImage::new("[]".into()).is_err());
         assert!(ReleaseChildImage::new("x".repeat(1_048_577)).is_err());
+    }
+
+    #[test]
+    fn image_bound_counts_unicode_scalars() {
+        let at_limit = format!("{{{}}}", "é".repeat(1_048_574));
+        assert_eq!(at_limit.chars().count(), 1_048_576);
+        assert!(at_limit.len() > 1_048_576);
+        assert!(ReleaseChildImage::new(at_limit).is_ok());
+        let over_limit = format!("{{{}}}", "😀".repeat(1_048_575));
+        assert_eq!(over_limit.chars().count(), 1_048_577);
+        assert!(ReleaseChildImage::new(over_limit).is_err());
     }
 }

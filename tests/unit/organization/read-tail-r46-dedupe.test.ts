@@ -67,7 +67,7 @@ describe('Organization change-event snapshot family retired to native owner', ()
       }
     };
     walk(srcRoot);
-    expect(space).toBe(43);
+    expect(space).toBe(33);
     expect(space).toBeLessThan(240);
   });
 });

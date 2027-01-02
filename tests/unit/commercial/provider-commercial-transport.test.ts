@@ -139,3 +139,34 @@ it('fences native Service grants below legacy HTTP, receipts and internal transa
  }
  expect(authorize).not.toHaveBeenCalled();expect(obligations).not.toHaveBeenCalled();expect(database.prepare).not.toHaveBeenCalled();expect(database.transaction).not.toHaveBeenCalled();expect(database.assertActiveTransaction).not.toHaveBeenCalled();
 });
+it('real native grant transport stamps x-erpx-context-company from the trusted grant company and posts the exact body', async () => {
+ const { createServer } = await import('node:http');
+ const trusted = { companyId: 'trusted-grant-company', packageId: 'finance', packageVersion: 1, state: 'draining', startsAt: 0, endsAt: null, version: 4, reason: 'Reviewed outstanding Finance work', evidence: 'test:original-reviewed-source' };
+ const fields = { ...trusted, updatedAt: 1_700_000_000_000, actorId: 'provider-actor-1', idempotencyKey: 'captured-grant-key-0123456789', requestHash: 'a'.repeat(64), beforeJson: null, afterJson: JSON.stringify(trusted) };
+ let seen: { method: string | undefined; url: string | undefined; company: string | string[] | undefined; body: string } | undefined;
+ const server = createServer((req, res) => {
+  const chunks: Buffer[] = [];
+  req.on('data', (chunk: Buffer) => chunks.push(chunk));
+  req.on('end', () => {
+   seen = { method: req.method, url: req.url, company: req.headers['x-erpx-context-company'], body: Buffer.concat(chunks).toString('utf8') };
+   res.writeHead(200, { 'content-type': 'application/json' });
+   res.end(JSON.stringify({ data: { companyId: trusted.companyId, packageId: trusted.packageId, version: trusted.version } }));
+  });
+ });
+ await new Promise<void>((resolve, reject) => { const onError = (error: Error) => reject(error); server.once('error', onError); server.listen(0, '127.0.0.1', () => { server.removeListener('error', onError); resolve(); }); });
+ const address = server.address();
+ if (!address || typeof address === 'string') throw new Error('no server port');
+ const previous = process.env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG;
+ try {
+  process.env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${address.port}`, host: 'acme.example.test', holdingSlug: 'acme', origin: 'https://acme.example.test', timeoutMs: 5_000 });
+  const { nativeGrantSave } = await import('../../../modules/commercial/server/src/adapters/native-wave2');
+  await expect(nativeGrantSave(fields)).resolves.toEqual({ companyId: trusted.companyId, packageId: trusted.packageId, version: trusted.version });
+  expect(seen?.method).toBe('POST');
+  expect(seen?.url).toBe('/api/v1/holdings/acme/commercial/grant-save');
+  expect(seen?.company).toBe(trusted.companyId);
+  expect(JSON.parse(seen?.body ?? '{}')).toEqual(fields);
+ } finally {
+  if (previous === undefined) delete process.env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG; else process.env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG = previous;
+  await new Promise<void>(resolve => server.close(() => resolve()));
+ }
+});

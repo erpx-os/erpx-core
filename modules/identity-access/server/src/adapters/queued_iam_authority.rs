@@ -23,11 +23,12 @@
 //! → permission → version). The combined landed fns keep their
 //! landed plan → context → version order for existing callers.
 use super::control_read_plan::{SQL_IAM_AUTHORITY_COMPANY, SQL_IAM_AUTHORITY_PLATFORM, renumber};
+use super::deployment_edition::queued_deployment_edition;
 use super::permission_catalog::permission_catalog;
 use crate::domain::effective_authority::effective_authority_permissions;
 use crate::domain::queued_iam_authority::{
     CapturedIamAuthority, CurrentIamAuthority, compare_queued_iam_fields, queued_fresh_until,
-    queued_person_user_ids, require_queued_permission,
+    queued_person_user_ids, require_queued_permission_in_edition,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -209,13 +210,34 @@ pub async fn require_queued_iam_authority(
     };
     compare_queued_iam_fields(&input.captured, &current)?;
     if let Some(permission) = input.permission {
-        require_queued_permission(
+        let deployment_edition =
+            queued_deployment_edition(&mut *connection, input.company_id).await?;
+        require_queued_permission_in_edition(
             permission_catalog()?,
             &current,
             permission,
             input.scope,
             !input.user_id.is_empty(),
+            deployment_edition,
         )?;
+    }
+    if input.company_id != "platform" {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM assignments WHERE company_id=$1 AND user_id=$2 AND role=$3 AND revoked_at IS NULL AND valid_from<=$4 AND valid_until>$5)",
+        )
+        .bind(input.company_id)
+        .bind(input.user_id)
+        .bind(input.role)
+        .bind(now)
+        .bind(now)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !owned {
+            return Err(denied(
+                "QUEUED_AUTHORITY_CHANGED",
+                "The original queued assignment is unavailable.",
+            ));
+        }
     }
     Ok(current)
 }
@@ -268,7 +290,11 @@ mod tests {
              INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,end_date,manager_person_id,job_title,currency,version,created_by,created_at,updated_at,pay_group_id,level_id,position_id,self_service_top_level) VALUES \
              ('eng-hr','person-hr','company',NULL,NULL,'employee','salaried','active','2000-01-01',NULL,NULL,'Worker','THB',1,'fixture',0,0,NULL,NULL,NULL,false);\
              INSERT INTO authority_seats(company_id,kind,scope_id,version,position_id,person_id,effective_at) VALUES \
-             ('company','hr','company',7,NULL,'person-hr',0)",
+             ('company','hr','company',7,NULL,'person-hr',0);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+             ('queued-a-counter','user-1','queued-iam-counter','[]','company',NULL,0,9999999999999,NULL,3,'holding',NULL,NULL,'manual',NULL),\
+             ('queued-a-reader','user-1','queued-iam-reader','[]','company',NULL,0,9999999999999,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+             ('queued-a-nomember','user-nomember','queued-iam-counter','[]','company',NULL,0,9999999999999,NULL,1,'holding',NULL,NULL,'manual',NULL)",
         )
         .execute(pool.raw())
         .await
@@ -408,6 +434,19 @@ mod tests {
                 require_queued_iam_authority(&mut connection, &open, now)
                     .await
                     .is_ok()
+            );
+
+            // Same-person alias without its own assignment is not the owner.
+            let alias = input("queued-iam-counter", "user-1-alias");
+            let error = business(
+                require_queued_iam_authority(&mut connection, &alias, now)
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(error.code, "QUEUED_AUTHORITY_CHANGED");
+            assert_eq!(
+                error.message,
+                "The original queued assignment is unavailable."
             );
 
             // Step 7: permission not granted by current authority.

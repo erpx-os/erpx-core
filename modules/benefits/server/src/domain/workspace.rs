@@ -212,11 +212,10 @@ pub(crate) fn js_trim(value: &str) -> &str {
     })
 }
 
-/// The retained TypeScript `text` validator measures UTF-16 code units and
 /// rejects exactly U+0000-U+001F and U+007F; keep the same bounds. Callers
 /// enforce their own minimum lengths.
 pub(crate) fn valid_text(value: &str, limit: usize) -> bool {
-    let length = value.encode_utf16().count();
+    let length = value.chars().count();
     length <= limit
         && !value
             .chars()
@@ -231,23 +230,23 @@ pub(crate) fn valid_name(value: &str, limit: usize) -> bool {
 }
 
 pub(crate) fn valid_code(value: &str, limit: usize) -> bool {
-    let length = value.encode_utf16().count();
+    let length = value.chars().count();
     length >= 2 && length <= limit && js_trim(value) == value && !value.contains('\0')
 }
 
 pub(crate) fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_work_context(value: &str) -> bool {
-    value.len() == WORK_CONTEXT_LIMIT
+    value.chars().count() == WORK_CONTEXT_LIMIT
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn valid_date(value: &str) -> bool {
-    if value.len() != 10 {
+    if value.chars().count() != 10 {
         return false;
     }
     let bytes = value.as_bytes();
@@ -536,7 +535,7 @@ impl BenefitElectionDetailSource {
                 .is_some_and(|value| !valid_identifier(value))
             || self.provider_reference.as_deref().is_some_and(|value| {
                 let value = js_trim(value);
-                !(2..=160).contains(&value.encode_utf16().count()) || !valid_text(value, 160)
+                !(2..=160).contains(&value.chars().count()) || !valid_text(value, 160)
             })
             || self
                 .acknowledged_by
@@ -740,6 +739,30 @@ pub(crate) fn detail_missing() -> BusinessError {
     detail_not_found()
 }
 
+pub(crate) fn plan_missing() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "BENEFIT_PLAN_NOT_FOUND",
+        "Benefit plan not found.",
+    )
+}
+
+pub(crate) fn window_missing() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "BENEFIT_WINDOW_NOT_FOUND",
+        "Benefit enrollment window not found.",
+    )
+}
+
+pub(crate) fn dependent_missing() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "BENEFIT_DEPENDENT_NOT_FOUND",
+        "Benefit dependent not found.",
+    )
+}
+
 /// Fill the detail employee name through the current People legal-name port.
 /// Exactly one current name for the election's Person is required.
 pub(crate) fn apply_detail_employee_name(
@@ -912,4 +935,89 @@ pub(crate) fn validate_workspace(
         elections,
         purchase: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_bound_counts_unicode_scalars() {
+        assert!(valid_date("2026-01-01"));
+        assert!(!valid_date(&"é".repeat(10)));
+        assert!(!valid_date("2026-01-011"));
+    }
+
+    fn actor() -> BenefitsActor {
+        BenefitsActor {
+            user_id: "owner".into(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions: vec!["records.read".into()],
+            modules: vec!["benefits".into()],
+            work_context: "a".repeat(64),
+            expires_at: 1_800_000_060_000,
+        }
+    }
+
+    fn plan() -> BenefitPlanRow {
+        BenefitPlanRow {
+            id: "plan-1".into(),
+            company_id: "company".into(),
+            name: "Family medical plan".into(),
+            provider: "Synthetic provider".into(),
+            coverage_type: "family".into(),
+            currency: "THB".into(),
+            employee_deduction_minor: 12_550,
+            employer_cost_minor: 30_000,
+            effective_from: "2026-01-01".into(),
+            effective_to: None,
+            status: "published".into(),
+            version: 1,
+            created_by: "owner".into(),
+            reviewed_by: None,
+            created_at: 10,
+            updated_at: 20,
+            required_eligibility_code: None,
+        }
+    }
+
+    #[test]
+    fn text_and_code_bounds_count_unicode_scalars() {
+        assert!(valid_text(&"😀".repeat(160), 160));
+        assert!(valid_text(&"ก".repeat(160), 160));
+        assert!(!valid_text(&"😀".repeat(161), 160));
+        assert!(valid_code(&"😀".repeat(120), 120));
+        assert!(!valid_code(&"😀".repeat(121), 120));
+        assert!(!valid_code("😀", 120));
+    }
+
+    #[test]
+    fn plan_row_bounds_count_unicode_scalars() {
+        let mut row = plan();
+        row.name = "😀".repeat(160);
+        row.provider = "ก".repeat(160);
+        row.required_eligibility_code = Some("😀".repeat(120));
+        assert!(row.validate(&actor()).is_ok());
+        row.name = "😀".repeat(161);
+        assert!(row.validate(&actor()).is_err());
+        row.name = "Family medical plan".into();
+        row.provider = "😀".repeat(161);
+        assert!(row.validate(&actor()).is_err());
+        row.provider = "Synthetic provider".into();
+        row.required_eligibility_code = Some("😀".repeat(121));
+        assert!(row.validate(&actor()).is_err());
+    }
+
+    #[test]
+    fn record_not_found_codes_are_kind_specific() {
+        assert_eq!(plan_missing().kind, FailureKind::NotFound);
+        assert_eq!(plan_missing().code, "BENEFIT_PLAN_NOT_FOUND");
+        assert_eq!(window_missing().kind, FailureKind::NotFound);
+        assert_eq!(window_missing().code, "BENEFIT_WINDOW_NOT_FOUND");
+        assert_eq!(dependent_missing().kind, FailureKind::NotFound);
+        assert_eq!(dependent_missing().code, "BENEFIT_DEPENDENT_NOT_FOUND");
+        assert_eq!(detail_missing().code, "BENEFIT_ELECTION_NOT_FOUND");
+    }
 }

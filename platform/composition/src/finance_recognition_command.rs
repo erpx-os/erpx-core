@@ -18,8 +18,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_recognition_command::{
-    FinanceRecognitionCommandActor, FinanceRecognitionCommandFacts, decide_recognition_run,
-    lock_finance_recognition_command_sources, prepare_recognition_run, reverse_recognition_run,
+    DecideRecognitionRun, FinanceRecognitionCommandActor, FinanceRecognitionCommandFacts,
+    decide_recognition_run, lock_finance_recognition_command_sources, prepare_recognition_run,
+    reverse_recognition_run,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
@@ -225,7 +226,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                 (facts, Some(witness))
                             };
                             lock_finance_recognition_command_sources(c).await?;
-                            let actor = recognition_actor(&current);
+                            let actor = recognition_actor(current);
                             let result = prepare_recognition_run(
                                 c,
                                 &actor,
@@ -368,16 +369,18 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                 (facts, Some(witness))
                             };
                             lock_finance_recognition_command_sources(c).await?;
-                            let actor = recognition_actor(&current);
+                            let actor = recognition_actor(current);
                             let result = decide_recognition_run(
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &recognition_id,
-                                &input,
-                                action,
-                                clock.now().get(),
+                                DecideRecognitionRun {
+                                    actor: &actor,
+                                    facts: &facts,
+                                    command: &command_key,
+                                    recognition_id: &recognition_id,
+                                    input: &input,
+                                    action,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -512,7 +515,7 @@ impl erpx_finance_server::public::finance_recognition_command_http::FinanceRecog
                                 (facts, Some(witness))
                             };
                             lock_finance_recognition_command_sources(c).await?;
-                            let actor = recognition_actor(&current);
+                            let actor = recognition_actor(current);
                             let result = reverse_recognition_run(
                                 c,
                                 &actor,

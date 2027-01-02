@@ -556,3 +556,102 @@ async fn late_authority_and_source_substitution_roll_back_then_retry() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn cross_company_same_id_change_and_create_are_denied_unchanged() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        seed(&pool).await;
+        grant(&pool, "active").await;
+        let receipt = run_create(
+            &pool,
+            &actor(OWNER, &["commerce.read", "commerce.sales"]),
+            input(),
+            "customer-followup-cross-company-0001",
+            PackageEnforcementMode::Enforced,
+        )
+        .await
+        .unwrap();
+        let before: (String, String, i64, String) = sqlx::query_as(
+            "SELECT owner_id,status,version,due_date FROM customer_followups WHERE id=$1",
+        )
+        .bind(&receipt.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            before,
+            (OWNER.into(), "open".into(), 1, "2026-09-22".into())
+        );
+        let mut foreign = actor(
+            MANAGER,
+            &["commerce.read", "commerce.sales", "commerce.approve"],
+        );
+        foreign.company_id = "other-company".into();
+        let denied = run_change(
+            &pool,
+            &foreign,
+            &receipt.id,
+            change(FollowupAction::Complete, 1),
+            "customer-followup-cross-company-0002",
+            PackageEnforcementMode::Enforced,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&denied), "CUSTOMER_FOLLOWUP_NOT_FOUND");
+        let after: (String, String, i64, String) = sqlx::query_as(
+            "SELECT owner_id,status,version,due_date FROM customer_followups WHERE id=$1",
+        )
+        .bind(&receipt.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after, before);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM customer_followup_events WHERE followup_id=$1",
+            )
+            .bind(&receipt.id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            ledger(&pool, "customer-followup-cross-company-0002").await,
+            (0, 0, 0, 0)
+        );
+        let mut foreign_creator = actor(OWNER, &["commerce.read", "commerce.sales"]);
+        foreign_creator.company_id = "other-company".into();
+        let denied_create = run_create(
+            &pool,
+            &foreign_creator,
+            input(),
+            "customer-followup-cross-company-0003",
+            PackageEnforcementMode::Enforced,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&denied_create), "CUSTOMER_FOLLOWUP_SOURCE_NOT_FOUND");
+        assert!(
+            sqlx::query("SELECT 1 FROM customer_followups WHERE id=$1")
+                .bind("followup-customer-followup-cross-company-0003")
+                .fetch_optional(pool.raw())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM customer_followups")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            ledger(&pool, "customer-followup-cross-company-0003").await,
+            (0, 0, 0, 0)
+        );
+    })
+    .await;
+}

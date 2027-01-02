@@ -1,6 +1,6 @@
 //! Native Finance group report-edition commands.
 pub use crate::adapters::finance_group_edition_command::{
-    DecidedGroupEditionResult, FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts,
+    DecidedGroupEditionResult, Decision, FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts,
     GroupAccountInput, GroupAcquisitionEliminationInput, GroupAdjustmentInput,
     GroupEditionDecisionInput, GroupEditionInput, GroupEntityInput, GroupMappingInput,
     GroupRateInput, PreparedGroupEditionResult, decide_group_edition,

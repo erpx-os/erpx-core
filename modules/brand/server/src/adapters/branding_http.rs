@@ -141,7 +141,7 @@ impl BrandingBrowserPatch {
                 let text = string_field(value)?.trim_matches(|c: char| {
                     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
                 });
-                let len = text.encode_utf16().count();
+                let len = text.chars().count();
                 match len {
                     0 => Err(validation(
                         "Too small: expected string to have >=1 characters",
@@ -157,7 +157,7 @@ impl BrandingBrowserPatch {
             .get("accentColor")
             .map(|value| {
                 let text = string_field(value)?;
-                if text.len() == 7
+                if text.chars().count() == 7
                     && text.starts_with('#')
                     && text[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
                 {
@@ -235,7 +235,7 @@ impl BrandingBrowserPatch {
                 command.insert("remove".into(), variant.clone());
             }
         }
-        if !(8..=180).contains(&self.key.len())
+        if !(8..=180).contains(&self.key.chars().count())
             || !self
                 .key
                 .bytes()
@@ -342,7 +342,7 @@ fn configuration_invalid() -> BusinessError {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
@@ -358,7 +358,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -542,7 +542,7 @@ struct PresentationQuery {
 }
 
 fn presentation_text(value: &str, max: usize, code: &'static str) -> Result<(), BusinessError> {
-    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+    if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(BusinessError::new(
             FailureKind::InvalidInput,
             code,
@@ -661,7 +661,7 @@ async fn command(
         require_origin(target, &headers, true)?;
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
             .ok_or_else(key_required)?;
-        if key.len() < 8 || key.len() > KEY_LIMIT || key.chars().any(char::is_control) {
+        if key.chars().count() < 8 || key.chars().count() > KEY_LIMIT || key.chars().any(char::is_control) {
             return Err(key_required());
         }
         if unique_header(&headers, header::CONTENT_TYPE)?
@@ -722,4 +722,40 @@ pub fn branding_http_router(targets: Vec<BrandingHttpTarget>) -> Result<Router, 
             get(presentation),
         )
         .with_state(Arc::new(BrandingHttpState { targets: map })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_text_counts_unicode_scalars() {
+        assert!(presentation_text(&"ก".repeat(200), 200, "X").is_ok());
+        assert!(presentation_text(&"😀".repeat(200), 200, "X").is_ok());
+        assert!(presentation_text(&"ก".repeat(201), 200, "X").is_err());
+    }
+
+    #[test]
+    fn origin_port_bound_counts_unicode_scalars() {
+        assert!(valid_origin("https://acme.example.test:8443"));
+        assert!(!valid_origin("https://acme.example.test:844330"));
+        assert!(!valid_origin("https://acme.example.test:😀😀😀😀😀😀"));
+        assert!(!valid_origin("https://acme.example.test:0"));
+    }
+
+    #[test]
+    fn browser_short_name_counts_unicode_scalars() {
+        let patch = |name: String| BrandingBrowserPatch {
+            path: vec!["storefront".into()],
+            key: "12345678".into(),
+            body: Some(serde_json::json!({"shortName": name}).to_string().into_bytes()),
+            same_origin: true,
+        };
+        assert!(patch("😀".repeat(40)).command("h001").is_ok());
+        assert_eq!(
+            patch("😀".repeat(41)).command("h001").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert!(patch("ก".repeat(40)).command("h001").is_ok());
+    }
 }

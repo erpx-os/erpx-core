@@ -8,7 +8,7 @@
 //! and blockers) and the catalogue snapshot projection. The injected port
 //! contains no SQL, no pool and no HTTP details.
 
-use crate::adapters::native_acceptance_read::{AcceptanceQuery, AcceptanceResult, checks};
+use crate::domain::acceptance::{AcceptanceQuery, AcceptanceResult, checks};
 use crate::domain::native_r3_business_readiness::{
     Gate, ReadinessEnvelope, ReadinessFacts, ReadinessResult, ReleaseFacts, ReleaseInputs,
     ReleaseRecord, ReleaseStatus, LEGAL_SCOPE, PRODUCTION_SCOPE, criteria_for_scope,
@@ -261,7 +261,7 @@ pub fn project_snapshot(
 /// `companyBusinessAcceptance` return (checks and decision flags).
 fn project_company_acceptance(
     query: &AcceptanceQuery,
-    facts: &crate::adapters::native_acceptance_read::AcceptanceFacts,
+    facts: &crate::domain::acceptance::AcceptanceFacts,
 ) -> AcceptanceResult {
     let checks = checks(facts);
     let blockers = checks
@@ -341,7 +341,7 @@ pub async fn handle<R: BusinessReadinessRead + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_acceptance_read::{
+    use crate::domain::acceptance::{
         AcceptanceFacts, AcceptanceRow, CompanyRow, EventRow,
     };
     use crate::domain::native_r3_business_readiness::{ReleaseRow, ReviewRow};

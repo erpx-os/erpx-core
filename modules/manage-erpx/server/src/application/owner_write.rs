@@ -31,7 +31,7 @@ pub async fn execute_owner_write<P: OwnerWritePort>(
     key: &str,
 ) -> Result<Value, P::Error> {
     validate(command.kind, command.values.len()).map_err(P::Error::from)?;
-    if key.is_empty() || key.len() > 180 {
+    if key.is_empty() || key.chars().count() > 180 {
         return Err(BusinessError::invalid(
             "COMMAND_KEY_REQUIRED",
             "Use a valid Idempotency-Key for this action.",
@@ -53,6 +53,29 @@ mod tests {
         async fn execute(&mut self, _: &OwnerWriteCommand<'_>, _: &str) -> Result<Value, Self::Error> {
             panic!("invalid command must not reach the port")
         }
+    }
+
+    struct Accept;
+    impl OwnerWritePort for Accept {
+        type Error = BusinessError;
+        async fn execute(&mut self, _: &OwnerWriteCommand<'_>, _: &str) -> Result<Value, Self::Error> {
+            Ok(json!({"ok": true}))
+        }
+    }
+
+    #[tokio::test]
+    async fn command_key_bound_counts_unicode_scalars() {
+        let values = vec![json!("a"), json!("b"), json!("c"), json!("d"), json!("e")];
+        let command = OwnerWriteCommand {
+            kind: ME_BETA_FEEDBACK_INSERT,
+            values: &values,
+            company_id: "c",
+            actor_id: "a",
+            now: 1,
+        };
+        assert!(execute_owner_write(&mut Accept, &command, &"ก".repeat(180)).await.is_ok());
+        assert!(execute_owner_write(&mut Accept, &command, &"😀".repeat(180)).await.is_ok());
+        assert!(execute_owner_write(&mut Accept, &command, &"ก".repeat(181)).await.is_err());
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 //! A roster passed here is parsed data, not proof of a sealed attestation.
 //! This result grants no authority and is not a release/rollout decision.
 use erpx_platform_runtime_server::public::{
-    native_engineering_roster::NativeEngineeringRoster,
+    engineering_roster::NativeEngineeringRoster,
     postgres::{PersistenceError, PgTransactionError},
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -10,7 +10,7 @@ use sqlx::{Connection, PgConnection};
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String, String, String);
 fn hexadecimal(value: &str, length: usize) -> bool {
-    value.len() == length
+    value.chars().count() == length
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

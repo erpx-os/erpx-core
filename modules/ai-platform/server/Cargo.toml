@@ -1,0 +1,16 @@
+[package]
+name = "erpx-ai-platform-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "Apache-2.0"
+publish = false
+autotests = true
+
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.test]
+debug = 0
+incremental = false

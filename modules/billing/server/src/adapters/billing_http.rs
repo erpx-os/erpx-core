@@ -70,6 +70,7 @@ pub trait BillingHttpBackend: Send + Sync {
 pub struct BillingHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -77,7 +78,7 @@ pub struct BillingHttpTarget {
 }
 
 pub struct BillingHttpState {
-    targets: BTreeMap<(String, String), BillingHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -257,7 +258,8 @@ impl BillingHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -265,7 +267,14 @@ impl BillingHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -283,16 +292,49 @@ impl BillingHttpState {
         &'a self,
         headers: &'a HeaderMap,
         holding_slug: &str,
+        require_origin: bool,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         let origin = unique_header(headers, "origin")?;
-        if origin.is_some_and(|value| value != target.origin) {
+        if origin.is_some_and(|value| value != target.origin)
+            || (require_origin && origin.is_none())
+        {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -345,7 +387,7 @@ impl BillingHttpState {
                     .strip_prefix("holdingId=")
                     .ok_or_else(request_invalid)?;
                 if id.is_empty()
-                    || id.len() > 64
+                    || id.chars().count() > 64
                     || !id.bytes().all(|byte| {
                         byte.is_ascii_lowercase()
                             || byte.is_ascii_digit()
@@ -358,7 +400,7 @@ impl BillingHttpState {
             }
             Some(_) => return Err(request_invalid()),
         };
-        let target = self.target(headers, holding_slug)?;
+        let target = self.target(headers, holding_slug, false)?;
         let response = target
             .target
             .backend
@@ -439,7 +481,7 @@ impl BillingHttpState {
         if query.is_some() {
             return Err(request_invalid());
         }
-        let target = self.target(headers, holding_slug)?;
+        let target = self.target(headers, holding_slug, true)?;
         Self::content_type(headers)?;
         let key = Self::command_key(headers)?;
         if body.len() > BODY_LIMIT {
@@ -681,6 +723,7 @@ mod tests {
         BillingHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: ORIGIN.into(),
             backend,
         }
@@ -788,6 +831,7 @@ mod tests {
             BillingHttpTarget {
                 host: "admin.example.test".into(),
                 holding_slug: "erpx".into(),
+                company_id: "acme-co".into(),
                 origin: "https://admin.example.test".into(),
                 backend: fake.clone(),
             },
@@ -1085,11 +1129,47 @@ mod tests {
     }
 
     #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        let alpha = target(Arc::new(Fake::ok()));
+        let mut beta = target(Arc::new(Fake::ok()));
+        beta.company_id = "beacon-co".into();
+        let state = BillingHttpState::new(vec![alpha, beta]).unwrap();
+        let beacon_headers = headers(&[("x-erpx-context-company", "beacon-co")]);
+        let parsed = state.target(&beacon_headers, "acme", false).unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = headers(&[("x-erpx-context-company", "acme-co")]);
+        let parsed = state.target(&acme_headers, "acme", false).unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(
+                &headers(&[("x-erpx-context-company", "other-co")]),
+                "acme",
+                false,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(
+            error.message,
+            "Your work role changed. Reload and review before submitting."
+        );
+        let error = state.target(&headers(&[]), "acme", false).err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(
+            error.message,
+            "Select the Company before reading this Holding workspace."
+        );
+    }
+
+    #[test]
     fn invalid_configuration_is_exact() {
         let backend = || Arc::new(Fake::ok()) as Arc<dyn BillingHttpBackend>;
         let valid = || BillingHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: ORIGIN.into(),
             backend: backend(),
         };

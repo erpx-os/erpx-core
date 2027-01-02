@@ -573,7 +573,7 @@ fn create_channel_replays_the_original_receipt_without_a_fresh_write() {
     let mut probe = CommandProbe {
         receipt: Some(CommandReceipt {
             request_hash: "a".repeat(64),
-            result_json: prior,
+            result_json: Some(prior),
             operation: Some("ecommerce.channel.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(CHANNEL_ID.into()),
@@ -588,7 +588,7 @@ fn create_channel_replays_the_original_receipt_without_a_fresh_write() {
     let mut conflict = CommandProbe {
         receipt: Some(CommandReceipt {
             request_hash: "b".repeat(64),
-            result_json: json!({"id":CHANNEL_ID,"status":"draft","version":1}).to_string(),
+            result_json: Some(json!({"id":CHANNEL_ID,"status":"draft","version":1}).to_string()),
             operation: Some("ecommerce.channel.create".into()),
             actor_id: Some("user".into()),
             record_id: Some(CHANNEL_ID.into()),
@@ -858,10 +858,7 @@ fn channel_name_uses_js_trim_and_code_point_length_parity() {
     assert_eq!(validate("ก".repeat(160)), Ok("ก".repeat(160)));
     assert_eq!(validate("ก".repeat(161)), Err("ECOMMERCE_REQUEST_INVALID"));
     // One astral scalar is one code point, so it fails the JS minimum of 2.
-    assert_eq!(
-        validate("😀".to_owned()),
-        Err("ECOMMERCE_REQUEST_INVALID")
-    );
+    assert_eq!(validate("😀".to_owned()), Err("ECOMMERCE_REQUEST_INVALID"));
     assert_eq!(validate("😀😀".to_owned()), Ok("😀😀".to_owned()));
     // 160 astral scalars: 160 code points; 161 exceed the maximum.
     assert!(validate("😀".repeat(160)).is_ok());
@@ -954,8 +951,12 @@ fn catalog_text_uses_utf16_length_and_js_trim_for_stored_rows() {
     assert!(run_catalog(&mut astral_channel, &actor()).is_ok());
 
     let mut created_astral_and_multiline = CatalogProbe {
-        channels: vec![EcommerceChannelRow { name: format!("{}\n{}", "😀".repeat(79), "😀".repeat(80)), ..channel() }],
-        listings: vec![listing()], calls: vec![],
+        channels: vec![EcommerceChannelRow {
+            name: format!("{}\n{}", "😀".repeat(79), "😀".repeat(80)),
+            ..channel()
+        }],
+        listings: vec![listing()],
+        calls: vec![],
     };
     assert!(run_catalog(&mut created_astral_and_multiline, &actor()).is_ok());
 

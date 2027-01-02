@@ -55,6 +55,7 @@
     "./public/front-quick-access-request": "./src/public/front-quick-access-request.ts",
     "./public/home-cache": "./src/public/home-cache.ts",
     "./public/list-page": "./src/public/list-page.ts",
+    "./public/native-owner-write": "./src/public/native-owner-write.ts",
     "./public/native-work-plan": "./src/public/native-work-plan.ts",
     "./public/native/staff-api": "./src/public/native/staff-api.ts",
     "./public/navigation-context": "./src/public/navigation-context.ts",

@@ -20,6 +20,24 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
+fn auth_company(authority: Option<&str>) -> Option<String> {
+    let value: Value = serde_json::from_str(authority?).ok()?;
+    value.get("companyId")?.as_str().map(str::to_owned)
+}
+
+fn replay_bound(
+    operation: Option<&str>,
+    actor_id: Option<&str>,
+    authority_json: Option<&str>,
+    key: &str,
+    user_id: &str,
+    company_id: &str,
+) -> bool {
+    operation.is_some_and(|value| key.rsplit(':').next() == Some(value))
+        && actor_id == Some(user_id)
+        && auth_company(authority_json).is_none_or(|value| value == company_id)
+}
+
 fn write_error(error: sqlx::Error) -> Error {
     if error
         .as_database_error()
@@ -213,7 +231,8 @@ impl PmsOwnerWriteRepository for PgPmsOwnerWrite<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT operation,actor_id,authority_json,request_hash,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -221,6 +240,23 @@ impl PmsOwnerWriteRepository for PgPmsOwnerWrite<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let operation = row.try_get::<Option<String>, _>("operation")?;
+            let actor_id = row.try_get::<Option<String>, _>("actor_id")?;
+            let authority_json = row.try_get::<Option<String>, _>("authority_json")?;
+            if !replay_bound(
+                operation.as_deref(),
+                actor_id.as_deref(),
+                authority_json.as_deref(),
+                key,
+                &self.user_id,
+                self.company.as_str(),
+            ) {
+                return Err(conflict(
+                    "IDEMPOTENCY_CONFLICT",
+                    "This command was already used for a different write. Start a new action.",
+                )
+                .into());
+            }
             let request_hash = row.try_get::<String, _>("request_hash")?;
             let result = match row.try_get::<Option<String>, _>("result_json")? {
                 None => None,
@@ -275,5 +311,44 @@ impl PmsOwnerWriteRepository for PgPmsOwnerWrite<'_> {
                 .map_err(write_error)?;
             Ok(row.as_ref().map(row_json))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "pms-owner:pms_w007:expired:pms_w007";
+
+    fn bound(operation: Option<&str>, actor: Option<&str>, authority: Option<&str>) -> bool {
+        replay_bound(operation, actor, authority, KEY, "user-1", "company-1")
+    }
+
+    #[test]
+    fn generated_key_replay_stays_bound() {
+        assert!(bound(Some("pms_w007"), Some("user-1"), Some("{}")));
+        assert!(bound(
+            Some("pms_w007"),
+            Some("user-1"),
+            Some(r#"{"revision":2,"assignmentVersion":1}"#)
+        ));
+        assert!(bound(
+            Some("pms_w007"),
+            Some("user-1"),
+            Some(r#"{"companyId":"company-1"}"#)
+        ));
+    }
+
+    #[test]
+    fn foreign_actor_operation_or_tenant_fails_closed() {
+        assert!(!bound(Some("pms_w007"), Some("user-2"), Some("{}")));
+        assert!(!bound(Some("pms_w008"), Some("user-1"), Some("{}")));
+        assert!(!bound(
+            Some("pms_w007"),
+            Some("user-1"),
+            Some(r#"{"companyId":"company-2"}"#)
+        ));
+        assert!(!bound(None, Some("user-1"), Some("{}")));
+        assert!(!bound(Some("pms_w007"), None, Some("{}")));
     }
 }

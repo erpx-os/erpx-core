@@ -490,15 +490,15 @@ impl PayrollTailRead for PgPayrollTailRead {
 
 /// `payroll_statutory_profile_insert` verbatim (collaboration owner registry,
 /// `?` renumbered to `$n`).
-pub const SQL_CREATE_THAI_PROFILE: &str = r#"INSERT INTO hr_thai_payroll_profiles(id,company_id,engagement_id,tax_year,effective_from,effective_to,annual_deductions_minor,scheduled_pays,social_security_eligible,social_security_exemption_evidence,opening_through_date,opening_taxable_minor,opening_irregular_minor,opening_withheld_minor,prior_income_complete,evidence_ref,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)"#;
+pub const SQL_CREATE_THAI_PROFILE: &str = r#"INSERT INTO hr_thai_payroll_profiles(id,company_id,engagement_id,tax_year,effective_from,effective_to,annual_deductions_minor,scheduled_pays,social_security_eligible,social_security_exemption_evidence,opening_through_date,opening_taxable_minor,opening_irregular_minor,opening_withheld_minor,prior_income_complete,evidence_ref,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ON CONFLICT (id) DO NOTHING"#;
 /// `payroll_statutory_profile_decide` verbatim (collaboration owner registry).
-pub const SQL_DECIDE_THAI_PROFILE: &str = r#"UPDATE hr_thai_payroll_profiles SET status=$1,approved_by=CASE WHEN $2='approved' THEN $3 ELSE approved_by END,version=version+1,updated_at=$4 WHERE id=$5"#;
+pub const SQL_DECIDE_THAI_PROFILE: &str = r#"UPDATE hr_thai_payroll_profiles SET status=$1,approved_by=CASE WHEN $2='approved' THEN $3 ELSE approved_by END,version=version+1,updated_at=$4 WHERE id=$5 AND version=$6 AND status=$7"#;
 /// `pp_guard_thai_engagement_version` condition verbatim (owner guard registry).
 pub const SQL_THAI_ENGAGEMENT_GUARD: &str = "EXISTS(SELECT 1 FROM hr_engagements WHERE id=? AND company_id=? AND version=? AND currency='THB' AND worker_type='employee')";
 /// `pp_guard_thai_profile_version` condition verbatim (owner guard registry).
-pub const SQL_THAI_PROFILE_GUARD: &str = "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?)";
+pub const SQL_THAI_PROFILE_GUARD: &str = "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?) OR EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status IN ('approved','superseded') AND version=?+1 AND approved_by=?)";
 /// `pp_guard_thai_profile_overlap` condition verbatim (owner guard registry).
-pub const SQL_THAI_OVERLAP_GUARD: &str = "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=?)";
+pub const SQL_THAI_OVERLAP_GUARD: &str = "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=? AND id<>?)";
 /// `people_payroll_rd_thai_payroll_profile` verbatim (owner read registry).
 pub const SQL_READ_THAI_PROFILE: &str = "SELECT * FROM hr_thai_payroll_profiles WHERE id=? AND company_id=?";
 /// `pp_lock_advisory` verbatim (owner lock registry).
@@ -590,7 +590,9 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
                 Ok(ReceiptRow {
                     record_id: row.try_get("record_id").map_err(|_| unavailable())?,
                     request_hash: row.try_get("request_hash").map_err(|_| unavailable())?,
-                    result_json: row.try_get("result_json").map_err(|_| unavailable())?,
+                    result_json: row
+                        .try_get::<Option<String>, _>("result_json")
+                        .map_err(|_| unavailable())?,
                 })
             })
             .transpose()
@@ -608,7 +610,7 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
             .bind(&request.user_id)
             .bind(&request.request_hash)
             .bind(&request.record_id)
-            .bind(&request.result.to_string())
+            .bind(request.result.to_string())
             .bind(request.now)
             .bind(&request.authority_json)
             .execute(&mut *self.connection)
@@ -780,6 +782,7 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
         company_id: &'a str,
         status: &'a str,
         version: i64,
+        user_id: &'a str,
         fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()> {
         Box::pin(async move {
@@ -792,6 +795,10 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
                 .bind(company_id)
                 .bind(status)
                 .bind(version)
+                .bind(profile_id)
+                .bind(company_id)
+                .bind(version)
+                .bind(user_id)
                 .fetch_one(&mut *self.connection)
                 .await
                 .map_err(|_| unavailable())?
@@ -808,6 +815,7 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
         tax_year: i64,
         effective_to: &'a str,
         effective_from: &'a str,
+        profile_id: &'a str,
         fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()> {
         Box::pin(async move {
@@ -821,6 +829,7 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
                 .bind(tax_year)
                 .bind(effective_to)
                 .bind(effective_from)
+                .bind(profile_id)
                 .fetch_one(&mut *self.connection)
                 .await
                 .map_err(|_| unavailable())?
@@ -836,19 +845,28 @@ impl ThaiProfileWriteStore for PgThaiProfileWriteStore<'_> {
         user_id: &'a str,
         now: i64,
         profile_id: &'a str,
+        expected_status: &'a str,
+        expected_version: i64,
+        fail: BusinessError,
     ) -> ThaiWriteFuture<'a, ()> {
         Box::pin(async move {
             self.in_transaction()?;
-            sqlx::query(AssertSqlSafe(SQL_DECIDE_THAI_PROFILE))
+            let updated = sqlx::query(AssertSqlSafe(SQL_DECIDE_THAI_PROFILE))
                 .bind(status)
                 .bind(status)
                 .bind(user_id)
                 .bind(now)
                 .bind(profile_id)
+                .bind(expected_version)
+                .bind(expected_status)
                 .execute(&mut *self.connection)
                 .await
                 .map_err(|_| unavailable())?;
-            Ok(())
+            if updated.rows_affected() == 1 {
+                Ok(())
+            } else {
+                Err(fail)
+            }
         })
     }
 
@@ -1042,9 +1060,10 @@ mod tests {
             "SELECT * FROM hr_thai_payroll_profiles WHERE id=$1 AND company_id=$2"
         );
         assert!(SQL_CREATE_THAI_PROFILE.contains("VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)"));
+        assert!(SQL_CREATE_THAI_PROFILE.ends_with(" ON CONFLICT (id) DO NOTHING"));
         assert!(!SQL_CREATE_THAI_PROFILE.contains('?'));
         assert!(SQL_DECIDE_THAI_PROFILE.contains("CASE WHEN $2='approved' THEN $3 ELSE approved_by END"));
-        assert!(SQL_DECIDE_THAI_PROFILE.ends_with("WHERE id=$5"));
+        assert!(SQL_DECIDE_THAI_PROFILE.ends_with("WHERE id=$5 AND version=$6 AND status=$7"));
         assert!(SQL_THAI_DECISION_EVIDENCE.starts_with("INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at)"));
     }
 }

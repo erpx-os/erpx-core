@@ -86,6 +86,14 @@ pub fn assignment_required() -> BusinessError {
     )
 }
 
+pub fn license_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "LICENSE_REQUIRED",
+        "An automation creator or administrator license entitlement is required.",
+    )
+}
+
 pub fn period_frozen() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,

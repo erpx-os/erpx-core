@@ -44,7 +44,8 @@ pub use crate::adapters::native_read_plan::{
     LEGAL_RD_SERVICE_SHARES, LEGAL_RD_SERVICE_SIGNERS, LEGAL_RD_SERVICE_SUBMISSIONS,
     LEGAL_RD_SETTINGS_AI_ENABLED, LEGAL_RD_SETTINGS_ENABLED, LEGAL_RD_SETTINGS_ENABLED_AI,
     LEGAL_RD_SETTINGS_ENABLED_FLAG, LEGAL_RD_SIGNING_ENVELOPE, LEGAL_READ_PLAN_SOURCES_JSON,
-    LegalReadStatement, legal_guard_plan_sql, legal_read_plan_bind_count, legal_read_plan_sql,
+    LegalReadStatement, legal_guard_plan_bind_count, legal_guard_plan_sql,
+    legal_read_plan_bind_count, legal_read_plan_sql,
     plan_legal_guard, plan_legal_read,
 };
 /// Fixed write-plan branch (law-review updates): the write planner lives in

@@ -7,8 +7,8 @@
 //! payload to the composition stock port.
 use crate::application::room_board::PmsBoardFuture;
 use crate::domain::records::{
-    invalid, plan_records, PmsRecordsActor, PmsRecordsCommand, PmsRecordsFacts, PmsRecordsInput,
-    PmsRecordsPlan, PmsRecordsResult,
+    PmsRecordsActor, PmsRecordsCommand, PmsRecordsFacts, PmsRecordsInput, PmsRecordsPlan,
+    PmsRecordsResult, invalid, plan_records,
 };
 use crate::domain::room_board::{not_found, record_not_found};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
@@ -198,4 +198,284 @@ pub fn records_request_hash(
     };
     let payload = serde_json::to_vec(&value).map_err(|_| invalid())?;
     Ok(format!("{:x}", Sha256::digest(payload)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::records::{PmsLinenPool, PmsMovementInput, PmsRecordsOperation};
+    use crate::domain::room_board::{PmsBoardActor, PmsPropertyRow, PmsRecord};
+    use serde_json::json;
+
+    const NOW: i64 = 5_000;
+
+    fn actor(housekeeping: bool) -> PmsRecordsActor {
+        let mut permissions = vec!["pms.read".to_owned()];
+        if housekeeping {
+            permissions.push("pms.housekeeping".to_owned());
+        }
+        PmsRecordsActor {
+            board: PmsBoardActor {
+                user_id: "desk".into(),
+                company_id: "company".into(),
+                branch_id: Some("north".into()),
+                department_id: None,
+                permissions,
+                modules: vec!["pms".into()],
+                expires_at: 10_000,
+            },
+            assignment_id: "assignment".into(),
+            role: "desk".into(),
+            revision: 1,
+            assignment_version: 1,
+        }
+    }
+
+    fn pool(fresh: i64, deducted: i64, legacy: i64, version: i64) -> PmsLinenPool {
+        PmsLinenPool {
+            item_id: "item-1".into(),
+            property_id: "property".into(),
+            fresh_units: fresh,
+            deducted_units: deducted,
+            legacy_deducted_units: legacy,
+            version,
+        }
+    }
+
+    fn repo() -> FakeRepo {
+        let mut facts = PmsRecordsFacts::empty(PmsPropertyRow {
+            id: "property".into(),
+            company_id: "company".into(),
+            branch_id: "north".into(),
+            name: "Hotel".into(),
+            business_date: "2026-11-04".into(),
+            state: "open".into(),
+            config_json: json!({ "approvedBy": "reviewer", "taxBps": 1000, "serviceBps": 0, "taxInclusive": false }).to_string(),
+            version: 1,
+        });
+        facts.item = Some(PmsRecord {
+            id: "item-1".into(),
+            kind: "item".into(),
+            version: 3,
+            updated_at: 1,
+            data: json!({ "name": "Towel", "kind": "linen", "productId": "prod-1", "warehouseId": "wh-1", "price": 500, "clean": 10, "issued": 4, "laundry": 2, "lost": 0 }),
+        });
+        facts.linen_pool = Some(pool(5, 5, 5, 1));
+        FakeRepo {
+            facts,
+            replays: 0,
+            loads: 0,
+            commits: 0,
+            committed: None,
+            replay_result: None,
+        }
+    }
+
+    fn linen_command(operation: PmsRecordsOperation, quantity: i64) -> PmsRecordsCommand {
+        PmsRecordsCommand {
+            operation,
+            property_id: "property".into(),
+            expected_version: 1,
+            input: PmsRecordsInput::Movement(PmsMovementInput {
+                item_id: "item-1".into(),
+                quantity,
+                room_id: String::new(),
+                guest_account_id: String::new(),
+                reason: String::new(),
+            }),
+        }
+    }
+
+    fn counters(item: &PmsRecord) -> (i64, i64, i64, i64, i64) {
+        (
+            item.data["clean"].as_i64().unwrap(),
+            item.data["issued"].as_i64().unwrap(),
+            item.data["laundry"].as_i64().unwrap(),
+            item.data["lost"].as_i64().unwrap(),
+            item.version,
+        )
+    }
+
+    struct FakeRepo {
+        facts: PmsRecordsFacts,
+        replays: usize,
+        loads: usize,
+        commits: usize,
+        committed: Option<PmsRecordsPlan>,
+        replay_result: Option<PmsRecordsResult>,
+    }
+
+    impl PmsRecordsRepository for FakeRepo {
+        type Error = BusinessError;
+
+        fn replay<'a>(
+            &'a mut self,
+            _key: &'a CommandKey,
+            _request_hash: &'a str,
+            _command: &'a PmsRecordsCommand,
+        ) -> PmsBoardFuture<'a, Option<PmsRecordsResult>, Self::Error> {
+            Box::pin(async move {
+                self.replays += 1;
+                Ok(self.replay_result.clone())
+            })
+        }
+
+        fn load<'a>(
+            &'a mut self,
+            _actor: &'a PmsRecordsActor,
+            _key: &'a CommandKey,
+            _command: &'a PmsRecordsCommand,
+        ) -> PmsBoardFuture<'a, PmsRecordsFacts, Self::Error> {
+            Box::pin(async move {
+                self.loads += 1;
+                Ok(self.facts.clone())
+            })
+        }
+
+        fn commit<'a>(
+            &'a mut self,
+            _actor: &'a PmsRecordsActor,
+            _key: &'a CommandKey,
+            _request_hash: &'a str,
+            plan: PmsRecordsPlan,
+            _now: i64,
+        ) -> PmsBoardFuture<'a, PmsRecordsResult, Self::Error> {
+            Box::pin(async move {
+                self.commits += 1;
+                let result = plan.result.clone();
+                self.replay_result = Some(result.clone());
+                self.committed = Some(plan);
+                Ok(result)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn linen_issue_denied_without_housekeeping_writes_nothing() {
+        let mut repository = repo();
+        let before = repository.facts.item.clone().unwrap();
+        let error = pms_records(
+            &actor(false),
+            &CommandKey::new("records-command-0001").unwrap(),
+            &linen_command(PmsRecordsOperation::LinenIssue, 1),
+            &mut repository,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert_eq!(repository.replays, 0);
+        assert_eq!(repository.loads, 0);
+        assert_eq!(repository.commits, 0);
+        assert!(repository.committed.is_none());
+        let after = repository.facts.item.clone().unwrap();
+        assert_eq!(counters(&after), counters(&before));
+        assert_eq!(counters(&after), (10, 4, 2, 0, 3));
+    }
+
+    #[tokio::test]
+    async fn linen_issue_within_charged_clean_writes_no_stock() {
+        let mut repository = repo();
+        let result = pms_records(
+            &actor(true),
+            &CommandKey::new("records-command-0001").unwrap(),
+            &linen_command(PmsRecordsOperation::LinenIssue, 3),
+            &mut repository,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.property_id, "property");
+        assert_eq!(result.version, 2);
+        assert_eq!(repository.commits, 1);
+        let plan = repository.committed.unwrap();
+        let updated = plan.item.clone().unwrap();
+        assert_eq!(counters(&updated), (7, 7, 2, 0, 4));
+        let movement = plan.new_record.clone().unwrap();
+        assert_eq!(movement.data["kind"], json!("linen.issue"));
+        assert!(plan.stock_effect.is_none());
+        assert_eq!(plan.linen_pool, Some(pool(5, 5, 5, 1)));
+    }
+
+    #[tokio::test]
+    async fn linen_issue_excess_over_charged_clean_deducts_fresh_once() {
+        let mut repository = repo();
+        let result = pms_records(
+            &actor(true),
+            &CommandKey::new("records-command-0001").unwrap(),
+            &linen_command(PmsRecordsOperation::LinenIssue, 7),
+            &mut repository,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(repository.commits, 1);
+        let plan = repository.committed.unwrap();
+        let updated = plan.item.clone().unwrap();
+        assert_eq!(counters(&updated), (3, 11, 2, 0, 4));
+        let movement = plan.new_record.clone().unwrap();
+        let stock = plan.stock_effect.clone().unwrap();
+        assert_eq!(stock.id, movement.id);
+        assert_eq!(stock.id, result.id);
+        assert_eq!(stock.item_id, "item-1");
+        assert_eq!(stock.product_id, "prod-1");
+        assert_eq!(stock.warehouse_id, "wh-1");
+        assert_eq!(stock.quantity_milli, -2000);
+        assert_eq!(stock.date, "2026-11-04");
+        assert_eq!(stock.description, "linen.issue");
+        assert_eq!(plan.linen_pool, Some(pool(3, 7, 5, 2)));
+    }
+
+    #[tokio::test]
+    async fn linen_receive_with_housekeeping_writes_no_stock_and_adds_fresh() {
+        let mut repository = repo();
+        let result = pms_records(
+            &actor(true),
+            &CommandKey::new("records-command-0002").unwrap(),
+            &linen_command(PmsRecordsOperation::LinenReceive, 3),
+            &mut repository,
+            NOW,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.version, 2);
+        assert_eq!(repository.commits, 1);
+        let plan = repository.committed.unwrap();
+        let updated = plan.item.clone().unwrap();
+        assert_eq!(counters(&updated), (13, 4, 2, 0, 4));
+        let movement = plan.new_record.clone().unwrap();
+        assert_eq!(movement.data["kind"], json!("linen.receive"));
+        assert!(plan.stock_effect.is_none());
+        assert_eq!(plan.linen_pool, Some(pool(8, 5, 5, 2)));
+    }
+
+    #[tokio::test]
+    async fn linen_issue_retry_same_key_replays_without_second_write() {
+        let mut repository = repo();
+        let key = CommandKey::new("records-command-0001").unwrap();
+        let command = linen_command(PmsRecordsOperation::LinenIssue, 7);
+        let first = pms_records(&actor(true), &key, &command, &mut repository, NOW)
+            .await
+            .unwrap();
+        let stock_id = repository
+            .committed
+            .as_ref()
+            .unwrap()
+            .stock_effect
+            .clone()
+            .unwrap()
+            .id;
+        let second = pms_records(&actor(true), &key, &command, &mut repository, NOW)
+            .await
+            .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(second.id, stock_id);
+        assert_eq!(repository.replays, 2);
+        assert_eq!(repository.loads, 1);
+        assert_eq!(repository.commits, 1);
+        let plan = repository.committed.clone().unwrap();
+        let updated = plan.item.unwrap();
+        assert_eq!(counters(&updated), (3, 11, 2, 0, 4));
+        assert_eq!(plan.stock_effect.unwrap().quantity_milli, -2000);
+    }
 }

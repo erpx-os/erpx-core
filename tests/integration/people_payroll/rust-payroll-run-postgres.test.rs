@@ -452,6 +452,119 @@ async fn cancel_run_retains_the_owner_transition_evidence_and_exact_replay() {
                             "Future work period entered accidentally.".into()
                         )
                     );
+                    let effects_before: (i64, i64, i64, i64) = (
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM command_receipts WHERE command_id='cancel-key-1'",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM audit_events WHERE command_id='cancel-key-1'",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM outbox_events WHERE command_id='cancel-key-1'",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM hr_payroll_run_cancellations WHERE run_id=$1",
+                        )
+                        .bind(&run_id)
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                    );
+                    assert_eq!(effects_before, (1, 1, 1, 1));
+                    let mut foreign = actor.clone();
+                    foreign.company_id = CompanyId::new("foreign").unwrap();
+                    let foreign_error = {
+                        let mut repository =
+                            PgPayrollCommand::new(&mut *connection, &foreign);
+                        cancel_payroll_run(
+                            &foreign,
+                            &run_id,
+                            &input,
+                            &key("cancel-key-1"),
+                            &mut repository,
+                            NOW,
+                        )
+                        .await
+                        .unwrap_err()
+                    };
+                    assert_eq!(business(foreign_error).code, "IDEMPOTENCY_CONFLICT");
+                    let mut other = actor.clone();
+                    other.user_id = "other".into();
+                    let other_error = {
+                        let mut repository = PgPayrollCommand::new(&mut *connection, &other);
+                        cancel_payroll_run(
+                            &other,
+                            &run_id,
+                            &input,
+                            &key("cancel-key-1"),
+                            &mut repository,
+                            NOW,
+                        )
+                        .await
+                        .unwrap_err()
+                    };
+                    assert_eq!(business(other_error).code, "IDEMPOTENCY_CONFLICT");
+                    let effects_after: (i64, i64, i64, i64) = (
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM command_receipts WHERE command_id='cancel-key-1'",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM audit_events WHERE command_id='cancel-key-1'",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM outbox_events WHERE command_id='cancel-key-1'",
+                        )
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                        sqlx::query_scalar(
+                            "SELECT count(*) FROM hr_payroll_run_cancellations WHERE run_id=$1",
+                        )
+                        .bind(&run_id)
+                        .fetch_one(&mut *connection)
+                        .await
+                        .unwrap(),
+                    );
+                    assert_eq!(effects_after, effects_before);
+                    let retry = {
+                        let mut repository = PgPayrollCommand::new(&mut *connection, &actor);
+                        cancel_payroll_run(
+                            &actor,
+                            &run_id,
+                            &input,
+                            &key("cancel-key-1"),
+                            &mut repository,
+                            NOW,
+                        )
+                        .await
+                        .map_err(business)?
+                    };
+                    assert_eq!(retry, cancelled);
+                    let evidence_after: (String, i64, String) = sqlx::query_as(
+                        "SELECT r.status,r.version,c.reason \
+                         FROM hr_payroll_runs r JOIN hr_payroll_run_cancellations c \
+                         ON c.run_id=r.id AND c.company_id=r.company_id WHERE r.id=$1",
+                    )
+                    .bind(&run_id)
+                    .fetch_one(&mut *connection)
+                    .await
+                    .unwrap();
+                    assert_eq!(evidence_after, evidence);
                     Ok(())
                 })
             })

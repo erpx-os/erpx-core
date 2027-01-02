@@ -271,20 +271,31 @@ if (import.meta.main) {
 /** Read both sides of a candidate without switching the shared checkout. */
 export function loadRevisionWorkspaceGraph(revision: string, root = repositoryRoot): WorkspaceGraph {
   const sha = execFileSync('git', ['rev-parse', '--verify', `${revision}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
-  const entries = execFileSync('git', ['ls-tree', '-rz', sha], { cwd: root, encoding: 'utf8', maxBuffer:64*1024*1024 }).split('\0').filter(Boolean).map(row => {
+  const entries = execFileSync('git', ['ls-tree', '-rz', '-l', sha], { cwd: root, encoding: 'utf8', maxBuffer:64*1024*1024 }).split('\0').filter(Boolean).map(row => {
     const separator = row.indexOf('\t');
-    return { file: row.slice(separator + 1), symlink: row.startsWith('120000 ') };
+    return { file: row.slice(separator + 1), symlink: row.startsWith('120000 '), size: Number(row.slice(0, separator).split(/\s+/).at(-1)) };
   });
   function read(tree:typeof entries,roots:readonly string[]=[]) {
     const paths=tree.map(({file})=>file);
     if(paths.some(file=>/[\r\n]/.test(file)))throw new Error('UNSUPPORTED_GIT_SOURCE_NAME');
-    const contents=execFileSync('git',['cat-file','--batch'],{cwd:root,input:paths.map(file=>`${sha}:${file}\n`).join(''),maxBuffer:512*1024*1024});
-    const files=new Map<string,string>();let offset=0;
-    for(const {file,symlink}of tree){
-      const end=contents.indexOf(10,offset),metadata=contents.subarray(offset,end).toString().split(' '),size=Number(metadata.at(-1));
-      if(metadata[1]!=='blob'||!Number.isSafeInteger(size))throw new Error(`GIT_SOURCE_UNREADABLE:${file}`);
-      offset=end+1;files.set(file,graphContent(file,contents.subarray(offset,offset+size),symlink,!workspacePath(file)&&declaredCargoResource(file,roots)));offset+=size+1;
+    const files=new Map<string,string>();let chunk:typeof tree=[],bytes=0;
+    const flush=()=>{
+      if(!chunk.length)return;
+      const contents=execFileSync('git',['cat-file','--batch'],{cwd:root,input:chunk.map(({file})=>`${sha}:${file}\n`).join(''),maxBuffer:bytes+chunk.reduce((total,{file})=>total+file.length+512,8192)});
+      let offset=0;
+      for(const {file,symlink}of chunk){
+        const end=contents.indexOf(10,offset),metadata=contents.subarray(offset,end).toString().split(' '),size=Number(metadata.at(-1));
+        if(metadata[1]!=='blob'||!Number.isSafeInteger(size))throw new Error(`GIT_SOURCE_UNREADABLE:${file}`);
+        offset=end+1;files.set(file,graphContent(file,contents.subarray(offset,offset+size),symlink,!workspacePath(file)&&declaredCargoResource(file,roots)));offset+=size+1;
+      }
+      chunk=[];bytes=0;
+    };
+    for(const entry of tree){
+      const size=Number.isSafeInteger(entry.size)&&entry.size>=0?entry.size:0;
+      if(chunk.length&&bytes+size>16*1024*1024)flush();
+      chunk.push(entry);bytes+=size;
     }
+    flush();
     return files;
   }
   const manifests=read(entries.filter(({file,symlink})=>!symlink&&file.endsWith('/Cargo.toml')&&workspacePath(file)));
@@ -318,7 +329,29 @@ function configuredAppChanges(head: WorkspaceGraph, base: WorkspaceGraph, change
     (before.bundlers[id]??before.defaultBundler)!==(after.bundlers[id]??after.defaultBundler)||
     before.activeApps.includes(id)!==after.activeApps.includes(id)).map(app=>app.id);
 }
-export function selectCandidateSuites(head: WorkspaceGraph, base: WorkspaceGraph, suites: readonly Suite[], changed: string[], apps: string[] = []) {
+export type BrokenBaseFallback = { base: string; errorCode: string; file: string; specifier: string };
+const brokenBaseCodes = new Set(["WORKSPACE_EXPORT_UNRESOLVED", "WORKSPACE_EXPORT_UNDECLARED", "WORKSPACE_IMPORT_UNRESOLVED", "WORKSPACE_STYLE_SOURCE_UNRESOLVED"]);
+export function brokenBaseFallback(error: unknown, base: string, head: string, directory = repositoryRoot): BrokenBaseFallback | null {
+  const text = error instanceof Error ? error.message : String(error);
+  const first = text.indexOf(":");
+  if (first < 0) return null;
+  const errorCode = text.slice(0, first);
+  if (!brokenBaseCodes.has(errorCode)) return null;
+  const rest = text.slice(first + 1), split = rest.indexOf(":");
+  if (split <= 0 || split === rest.length - 1) return null;
+  try {
+    const sha = (revision: string) => execFileSync("git", ["rev-parse", "--verify", `${revision}^{commit}`], { cwd: directory, encoding: "utf8" }).trim();
+    const baseSha = sha(base), headSha = sha(head);
+    if (baseSha === headSha) return null;
+    execFileSync("git", ["merge-base", "--is-ancestor", baseSha, headSha], { cwd: directory, stdio: "ignore" });
+  } catch { return null; }
+  return { base, errorCode, file: rest.slice(0, split), specifier: rest.slice(split + 1) };
+}
+export function selectCandidateSuites(head: WorkspaceGraph, base: WorkspaceGraph | null, suites: readonly Suite[], changed: string[], apps: string[] = [], fallback?: BrokenBaseFallback | null) {
+  if (base === null) {
+    if (!fallback || !brokenBaseCodes.has(fallback.errorCode) || !fallback.file || !fallback.specifier) throw new Error("WORKSPACE_BASE_GRAPH_REQUIRED");
+    return { scope: "development" as const, acceptance: false as const, apps: appDefinitions.map(app => app.id), changed, suites: suites.filter(suite => suite.lane !== "provider" && suite.lane !== "uat"), removed: changed.filter(file => !head.files.has(file)), fallback };
+  }
   const known = changed.filter(file => head.files.has(file) || base.files.has(file));
   const retiredDeletion = (file:string) => retiredDocumentationPaths.has(file) && base.retirementPresence?.has(file) === true && head.retirementPresence !== undefined && !head.retirementPresence.has(file);
   const missing = changed.filter(file => !retiredDeletion(file) && !head.files.has(file) && !base.files.has(file) && !/^(?:docs|public|migrations|ops|\.github)\//.test(file) && !/^(?:[A-Z][A-Z_.-]*\.md|\.gitignore|\.bun-version|\.node-version|bunfig\.toml|turbo\.json|tsconfig(?:\.[\w-]+)?\.json)$/.test(file));

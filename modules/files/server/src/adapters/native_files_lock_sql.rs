@@ -24,6 +24,9 @@ pub fn lock_plans() -> &'static BTreeMap<String, String> {
 
 /// Resolve one lock kind to its exact statement. Unknown kinds fail closed.
 pub fn lock_plan(kind: &str) -> Option<&'static str> {
+    if kind == "files_lock_record_version_sources" {
+        return Some("LOCK TABLE attachment_sets,attachment_events,command_receipts IN SHARE MODE");
+    }
     lock_plans().get(kind).map(String::as_str)
 }
 
@@ -125,5 +128,16 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn record_version_lock_plan_stays_files_owned() {
+        let sql = lock_plan("files_lock_record_version_sources").expect("record version lock plan");
+        assert_eq!(
+            sql,
+            "LOCK TABLE attachment_sets,attachment_events,command_receipts IN SHARE MODE"
+        );
+        assert!(sql.contains("command_receipts"), "{sql}");
+        assert_eq!(sql, lock_plans()["files_lock_record_version_sources"]);
     }
 }

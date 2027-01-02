@@ -214,7 +214,7 @@ pub fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ID_LEN
+    !value.is_empty() && value.chars().count() <= MAX_ID_LEN
 }
 
 fn safe_id(value: &str) -> bool {

@@ -23,21 +23,21 @@ pub struct NativeReadStatement {
 /// exact byte-identical statements.
 pub const RD_FINAL_ROOT_MEMBERS: &str = "projects_rd_final_root_members";
 const SQL_FINAL_ROOT_MEMBERS: &str =
-    "SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members";
+    "SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members WHERE EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=staff_project_members.project_id AND p.company_id=?)";
 const READ_FINAL_ROOT_MEMBERS: NativeReadStatement = NativeReadStatement {
     kind: RD_FINAL_ROOT_MEMBERS,
     sql: SQL_FINAL_ROOT_MEMBERS,
-    bind_count: 0,
+    bind_count: 1,
 };
 
 /// Native successor of the r44 final-root projects projection.
 pub const RD_FINAL_ROOT_PROJECTS: &str = "projects_rd_final_root_projects";
 const SQL_FINAL_ROOT_PROJECTS: &str =
-    "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects";
+    "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects WHERE company_id=?";
 const READ_FINAL_ROOT_PROJECTS: NativeReadStatement = NativeReadStatement {
     kind: RD_FINAL_ROOT_PROJECTS,
     sql: SQL_FINAL_ROOT_PROJECTS,
-    bind_count: 0,
+    bind_count: 1,
 };
 
 /// Native successors of the static Projects task-alert, purchase and attachment
@@ -163,11 +163,11 @@ const READ_COMMAND_RECEIPT_OPERATION: NativeReadStatement = NativeReadStatement 
 };
 
 pub const RD_PROJECT_MEMBER_ROWS: &str = "projects_rd_project_member_rows";
-const SQL_PROJECT_MEMBER_ROWS: &str = "SELECT user_id FROM staff_project_members WHERE project_id=? ORDER BY user_id";
+const SQL_PROJECT_MEMBER_ROWS: &str = "SELECT user_id FROM staff_project_members WHERE project_id=? AND EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=staff_project_members.project_id AND p.company_id=?) ORDER BY user_id";
 const READ_PROJECT_MEMBER_ROWS: NativeReadStatement = NativeReadStatement {
     kind: RD_PROJECT_MEMBER_ROWS,
     sql: SQL_PROJECT_MEMBER_ROWS,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 pub const RD_TASK_IMAGE: &str = "projects_rd_task_image";
@@ -262,8 +262,8 @@ const SQL_RD_TASK_SOURCE: &str = "SELECT id,company_id,branch_id,department_id,c
 const READ_RD_TASK_SOURCE: NativeReadStatement = NativeReadStatement { kind: RD_TASK_SOURCE, sql: SQL_RD_TASK_SOURCE, bind_count: 2 };
 
 pub const RD_NATIVE_SOURCE_IDENTITY: &str = "projects_rd_native_source_identity";
-const SQL_RD_NATIVE_SOURCE_IDENTITY: &str = "SELECT 1 FROM (SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n UNION ALL SELECT id,project_id,company_id,'work_log','projects.time',user_id FROM staff_project_work_logs\n UNION ALL SELECT id,project_id,company_id,'allocation','projects.costs',NULL::text FROM staff_project_cost_allocations\n UNION ALL SELECT id,project_id,company_id,'handoff','projects.handover',NULL::text FROM staff_project_handoffs\n UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL) native WHERE id=?";
-const READ_RD_NATIVE_SOURCE_IDENTITY: NativeReadStatement = NativeReadStatement { kind: RD_NATIVE_SOURCE_IDENTITY, sql: SQL_RD_NATIVE_SOURCE_IDENTITY, bind_count: 1 };
+const SQL_RD_NATIVE_SOURCE_IDENTITY: &str = "SELECT 1 FROM (SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n UNION ALL SELECT id,project_id,company_id,'work_log','projects.time',user_id FROM staff_project_work_logs\n UNION ALL SELECT id,project_id,company_id,'allocation','projects.costs',NULL::text FROM staff_project_cost_allocations\n UNION ALL SELECT id,project_id,company_id,'handoff','projects.handover',NULL::text FROM staff_project_handoffs\n UNION ALL SELECT id,project_id,company_id,'task','projects.tasks',NULL::text FROM staff_tasks WHERE project_id IS NOT NULL) native WHERE id=? AND company_id=?";
+const READ_RD_NATIVE_SOURCE_IDENTITY: NativeReadStatement = NativeReadStatement { kind: RD_NATIVE_SOURCE_IDENTITY, sql: SQL_RD_NATIVE_SOURCE_IDENTITY, bind_count: 2 };
 
 /// Native successor of the strict optional-project reference readiness read
 /// retired from `optional-project-options.ts`; the scheduled-feature
@@ -2191,7 +2191,6 @@ const READ_RD_EXEC_POSTED_COST_SEARCH_ENFORCED_QUERY_CURSOR: NativeReadStatement
 /// Binds keep the retired order exactly: company/branch/department, the
 /// current-assignment scope args, owner/member user ids, then the role bind
 /// (enforced only), then the project id (site 2 only).
-
 pub const RD_SOCIAL_AUDIENCE_OPTIONS_OPEN: &str = "projects_rd_social_audience_options_open";
 const SQL_RD_SOCIAL_AUDIENCE_OPTIONS_OPEN: &str = r#"WITH project_audience_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)
       SELECT p.id,p.title FROM staff_projects p CROSS JOIN project_audience_clock
@@ -2508,7 +2507,6 @@ const READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR: NativeReadStatement = N
 /// retired order exactly: purchase-source args first (none open, 3 enforced),
 /// then cohort/scope values. The native planned statement also feeds the
 /// readMetricSources source closure, preserving its contract.
-
 pub const RD_EXEC_METRIC_PROJECTS_OPEN: &str = "projects_rd_exec_metric_projects_open";
 const SQL_RD_EXEC_METRIC_PROJECTS_OPEN: &str = r#"SELECT to_char(to_timestamp(p.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (SELECT * FROM staff_projects) p WHERE p.company_id=? AND (?::text IS NULL OR p.branch_id=?) AND (?::text IS NULL OR p.department_id=?) AND (p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?)) AND p.created_at>=? AND p.created_at<? GROUP BY 1 ORDER BY 1"#;
 const READ_RD_EXEC_METRIC_PROJECTS_OPEN: NativeReadStatement = NativeReadStatement { kind: RD_EXEC_METRIC_PROJECTS_OPEN, sql: SQL_RD_EXEC_METRIC_PROJECTS_OPEN, bind_count: 9 };
@@ -2798,7 +2796,6 @@ const READ_RD_EXEC_METRIC_ACTUAL_HOURS_ENFORCED_PROJECT: NativeReadStatement = N
 /// `native_read_plan.rs`; no TypeScript fallback remains. Binds keep
 /// the retired order exactly: purchase-source args first, then scope,
 /// currency and range values.
-
 pub const RD_EXEC_METRIC_POSTED_COST_OPEN_DEFAULT: &str = "projects_rd_exec_metric_posted_cost_open_default";
 const SQL_RD_EXEC_METRIC_POSTED_COST_OPEN_DEFAULT: &str = r#"SELECT min('Posted project cost') label,sum(a.amount_minor::numeric)::text value,count(*)::text count_value
       FROM staff_project_cost_allocations a JOIN (SELECT * FROM staff_projects) p ON p.id=a.project_id AND p.company_id=a.company_id
@@ -2925,7 +2922,6 @@ const READ_RD_EXEC_METRIC_POSTED_COST_ENFORCED_PROJECT: NativeReadStatement = Na
 /// exact gate; production `FALSE` selects the `_PROD` age-band kind below
 /// and the engineering shape its ENG template in `native_read_plan.rs`;
 /// no literal fallback remains.
-
 pub const RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_AGE_BAND: &str = "projects_rd_exec_metric_overdue_milestones_open_age_band";
 const SQL_RD_EXEC_METRIC_OVERDUE_MILESTONES_OPEN_AGE_BAND: &str = r#"SELECT min(CASE WHEN ?-m.due_at<604800000 THEN '0-7 days' WHEN ?-m.due_at<2592000000 THEN '8-30 days' ELSE 'Over 30 days' END) label,count(*)::text value FROM staff_project_milestones m
       JOIN (SELECT * FROM staff_projects) p ON p.id=m.project_id AND p.company_id=m.company_id
@@ -2974,7 +2970,6 @@ const READ_RD_EXEC_METRIC_OVERDUE_MILESTONES_ENFORCED_AGE_BAND: NativeReadStatem
 /// (8 enforced variants) follows below with its own `_PROD` block:
 /// 14 + 8 here, plus those 8, = 30 `_PROD` kinds mirroring the 30 ENG
 /// templates; its fixed `FALSE` forms are censused in the same pass.
-
 pub const RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD: &str = "projects_rd_exec_metric_projects_enforced_prod";
 const SQL_RD_EXEC_METRIC_PROJECTS_ENFORCED_PROD: &str = r#"SELECT to_char(to_timestamp(p.created_at/1000.0) AT TIME ZONE 'UTC','YYYY-MM') label,count(*)::text value FROM (WITH project_metric_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT project_metric_owned.* FROM staff_projects project_metric_owned CROSS JOIN project_metric_clock WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=project_metric_owned.company_id
     AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
@@ -3380,7 +3375,6 @@ const READ_RD_SOCIAL_AUDIENCE_OPTIONS_ENF_NOPERM_AUTH_HR_PROD: NativeReadStateme
 /// served by the validated ENG templates in `native_read_plan.rs`
 /// (the same statement with the scheduled slot replaced by the strictly
 /// validated trailing wire value); no TypeScript fallback remains.
-
 pub const RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD: &str = "projects_rd_social_audience_source_enf_prod";
 const SQL_RD_SOCIAL_AUDIENCE_SOURCE_ENF_PROD: &str = r#"WITH project_audience_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms)
       SELECT jsonb_build_object('project',to_jsonb(p),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY m.user_id) FROM staff_project_members m WHERE m.project_id=p.id))::text image
@@ -3515,7 +3509,6 @@ const READ_RD_SOCIAL_AUDIENCE_SOURCE_ENF_NOPERM_AUTH_HR_PROD: NativeReadStatemen
 /// scheduled predicate texts inside the audience predicate stay interpolated
 /// by their owning TypeScript helpers at the caller. No binds: every alias
 /// and user slot is a closed column expression in the registered text.
-
 pub const RD_FRAGMENT_TASK_OWNER_HT: &str = "projects_rd_fragment_task_owner_ht";
 const SQL_RD_FRAGMENT_TASK_OWNER_HT: &str = r#"EXISTS(SELECT 1 FROM staff_projects hp WHERE hp.id=ht.project_id
       AND hp.company_id=ht.company_id AND iam_same_person(hp.owner_user_id,a.user_id,ht.company_id))"#;
@@ -3585,11 +3578,11 @@ const READ_RD_FRAGMENT_AUDIENCE_TAIL: NativeReadStatement = NativeReadStatement 
 /// bridge. The purchased-capability predicate inside the task scope stays
 /// interpolated by its owning commercial TypeScript helper at the caller.
 /// No binds: every alias and id slot is a closed column expression.
-
 pub const RD_FRAGMENT_TASK_PURCHASE_HEAD: &str = "projects_rd_fragment_task_purchase_head";
 const SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD: &str = r#"WITH project_task_clock AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM staff_projects project_task CROSS JOIN project_task_clock WHERE "#;
 const READ_RD_FRAGMENT_TASK_PURCHASE_HEAD: NativeReadStatement = NativeReadStatement { kind: RD_FRAGMENT_TASK_PURCHASE_HEAD, sql: SQL_RD_FRAGMENT_TASK_PURCHASE_HEAD, bind_count: 0 };
 
+#[cfg(test)]
 const SQL_RD_FRAGMENT_RECORD_SOURCES: &str = concat!(
     "SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n",
     " UNION ALL SELECT id,project_id,company_id,'milestone','projects.wbs',NULL::text FROM staff_project_milestones\n",
@@ -3853,12 +3846,12 @@ pub struct NativeWriteStatement {
 /// now/target-id/expected-version order.
 pub const WRITE_ATTACHMENT_VERSION_STEP: &str = "projects_write_attachment_version_step";
 const SQL_WRITE_ATTACHMENT_VERSION_STEP: &str =
-    "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=?";
+    "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=? AND company_id=?";
 const WRITE_ATTACHMENT_VERSION_STEP_STATEMENT: NativeWriteStatement = NativeWriteStatement {
     kind: WRITE_ATTACHMENT_VERSION_STEP,
     sql: SQL_WRITE_ATTACHMENT_VERSION_STEP,
-    bind_count: 3,
-    scope: "holding",
+    bind_count: 4,
+    scope: "company",
 };
 
 const WRITES: &[NativeWriteStatement] = &[WRITE_ATTACHMENT_VERSION_STEP_STATEMENT];
@@ -3914,11 +3907,11 @@ mod tests {
     fn final_root_statements_match_retired_typescript_literals() {
         assert_eq!(
             read_statement(RD_FINAL_ROOT_MEMBERS).expect("members").sql,
-            "SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members"
+            "SELECT \"project_id\",\"user_id\",\"added_by\",\"created_at\" FROM staff_project_members WHERE EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=staff_project_members.project_id AND p.company_id=?)"
         );
         assert_eq!(
             read_statement(RD_FINAL_ROOT_PROJECTS).expect("projects").sql,
-            "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects"
+            "SELECT \"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\" FROM staff_projects WHERE company_id=?"
         );
     }
 
@@ -3947,8 +3940,8 @@ mod tests {
             ),
             (
                 RD_PROJECT_MEMBER_ROWS,
-                "SELECT user_id FROM staff_project_members WHERE project_id=? ORDER BY user_id",
-                1,
+                "SELECT user_id FROM staff_project_members WHERE project_id=? AND EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=staff_project_members.project_id AND p.company_id=?) ORDER BY user_id",
+                2,
             ),
             (
                 RD_TASK_IMAGE,
@@ -4056,10 +4049,10 @@ mod tests {
         );
 
         let identity = read_statement(RD_NATIVE_SOURCE_IDENTITY).expect("native source identity");
-        assert_eq!(identity.bind_count, 1);
-        assert_eq!(identity.sql.len(), 729);
+        assert_eq!(identity.bind_count, 2);
+        assert_eq!(identity.sql.len(), 746);
         assert!(identity.sql.starts_with("SELECT 1 FROM (SELECT id,id project_id,company_id,'project' kind,'projects.wbs' capability,NULL::text source_user_id FROM staff_projects\n"));
-        assert!(identity.sql.ends_with(" WHERE id=?"));
+        assert!(identity.sql.ends_with(" WHERE id=? AND company_id=?"));
     }
 
     #[test]
@@ -4067,24 +4060,32 @@ mod tests {
         let cases = [
             (
                 RD_FINAL_ROOT_MEMBERS,
-                projection_from_sql(
-                    "\"project_id\",\"user_id\",\"added_by\",\"created_at\"",
-                    "staff_project_members",
+                format!(
+                    "{} WHERE EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=staff_project_members.project_id AND p.company_id=?)",
+                    projection_from_sql(
+                        "\"project_id\",\"user_id\",\"added_by\",\"created_at\"",
+                        "staff_project_members",
+                    )
                 ),
                 SQL_FINAL_ROOT_MEMBERS,
+                2,
             ),
             (
                 RD_FINAL_ROOT_PROJECTS,
-                projection_from_sql(
-                    "\"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\"",
-                    "staff_projects",
+                format!(
+                    "{} WHERE company_id=?",
+                    projection_from_sql(
+                        "\"id\",\"company_id\",\"branch_id\",\"department_id\",\"title\",\"description\",\"owner_user_id\",\"version\",\"created_at\",\"updated_at\",\"lifecycle_status\"",
+                        "staff_projects",
+                    )
                 ),
                 SQL_FINAL_ROOT_PROJECTS,
+                1,
             ),
         ];
-        for (kind, rendered, expected) in cases {
+        for (kind, rendered, expected, selects) in cases {
             assert_eq!(rendered, expected, "{kind}");
-            assert_eq!(rendered.matches("SELECT ").count(), 1, "{kind}");
+            assert_eq!(rendered.matches("SELECT ").count(), selects, "{kind}");
             let upper = rendered.to_ascii_uppercase();
             assert!(!upper.contains("INSERT"), "{kind}");
             assert!(!upper.contains("UPDATE "), "{kind}");
@@ -4344,12 +4345,12 @@ mod tests {
         assert_eq!(statement.kind, "projects_write_attachment_version_step");
         assert_eq!(
             statement.sql,
-            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=?"
+            "UPDATE staff_projects SET version=version+1,updated_at=? WHERE id=? AND version=? AND company_id=?"
         );
-        assert_eq!(statement.sql.len(), 81);
-        assert_eq!(statement.bind_count, 3);
-        assert_eq!(statement.scope, "holding");
-        assert_eq!(statement.sql.matches('?').count(), 3);
+        assert_eq!(statement.sql.len(), 98);
+        assert_eq!(statement.bind_count, 4);
+        assert_eq!(statement.scope, "company");
+        assert_eq!(statement.sql.matches('?').count(), 4);
         assert_eq!(WRITES.len(), 1);
         assert!(is_write(WRITE_ATTACHMENT_VERSION_STEP));
         // The registries stay disjoint: the write never resolves as a read,

@@ -23,10 +23,9 @@ where
         admin_options.get_host() == "127.0.0.1",
         "test admin must be local"
     );
-    assert_eq!(
-        admin_options.get_port(),
-        5432,
-        "only existing shared PostgreSQL port is authorized"
+    assert!(
+        matches!(admin_options.get_port(), 5432 | 49152),
+        "only the shared or ERPX macOS development PostgreSQL port is authorized"
     );
     assert_eq!(admin_options.get_database(), Some("postgres"));
     assert_eq!(admin_options.get_username(), "erpx_test_admin");

@@ -86,7 +86,6 @@ pub trait SalesReadExecute: Send + Sync {
 /// `ORDER BY c.due_date,c.id LIMIT ?` behind the (due_date,id) cursor
 /// predicate; the TS facts adapter binds page size 500 capped by the
 /// remaining packet total (legal packet maximum cursor 10000 + limit 200
-/// + 1) and loops until a short page or the total is met, so each execute
 /// stays under the transport cap while the packet contract holds)
 /// migrated from caller-unit plan transport to Rust row transport.
 /// Every other registered kind stays plan-only here.

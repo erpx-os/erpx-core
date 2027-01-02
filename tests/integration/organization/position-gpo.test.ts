@@ -57,7 +57,10 @@ const overview = {
     }],
   },
   jobs: [],
-  tasks: [{ positionId: 'position-1', positionName: 'Head', version: 1, status: 'completed', reason: null, mappingCount: 1, verifiedCount: 1 }],
+  tasks: [
+    { positionId: 'position-1', positionName: 'Head', version: 1, policyVersion: 2, status: 'completed', reason: null, mappingCount: 1, verifiedCount: 1 },
+    { positionId: 'position-2', positionName: 'Staff', version: 1, policyVersion: 0, status: 'pending', reason: null, mappingCount: 0, verifiedCount: 0 },
+  ],
   canManage: true,
 };
 
@@ -99,6 +102,7 @@ afterEach(() => {
 it('reads the native overview over the private Holding target', async () => {
   const data = await nativeGpoRulesOverview(request(), 'acme');
   expect(data).toEqual(overview);
+  expect(data.tasks.map(task => task.policyVersion)).toEqual([2, 0]);
   expect(calls).toHaveLength(1);
   expect(calls[0].url).toBe('http://127.0.0.1:3311/api/v1/holdings/acme/technology/position-gpo');
   expect(calls[0].method).toBe('GET');

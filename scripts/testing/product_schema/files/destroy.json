@@ -1,0 +1,234 @@
+[
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_LOCKED_SOURCE",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_LINK_CURRENT",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_LINK_CURRENT",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED",
+    "table": "attachment_publications",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED",
+    "table": "legal_documents",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0059_legal.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED",
+    "table": "legal_file_preservations",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0064_legal_retention.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED",
+    "table": "attachment_publications",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_SOURCE_SHARED_OWNED",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_RETAINED_LEDGER",
+    "table": "attachment_storage_ledger",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_OBJECT_SHARED",
+    "table": "attachment_storage_ledger",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_CANONICAL_SOURCE",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_LEGAL_STORED_LEDGER",
+    "table": "attachment_storage_ledger",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_attachment_destruction.rs",
+    "symbol": "retire_source",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_attachment_destruction.rs",
+    "symbol": "retire_ledger",
+    "table": "attachment_storage_ledger",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_attachment_destruction.rs",
+    "symbol": "record_retirement",
+    "table": "attachment_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "read",
+    "table": "attachment_access_events",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "source",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "source",
+    "table": "attachment_scan_attempts",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "source",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "source",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "source",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "lock_canonical_original_sources",
+    "table": "attachment_links",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "lock_canonical_original_sources",
+    "table": "attachment_scan_attempts",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "lock_canonical_original_sources",
+    "table": "attachment_sets",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "lock_canonical_original_sources",
+    "table": "attachments",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/postgres_original.rs",
+    "symbol": "lock_canonical_original_sources",
+    "table": "upload_intents",
+    "access": "write",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  }
+]

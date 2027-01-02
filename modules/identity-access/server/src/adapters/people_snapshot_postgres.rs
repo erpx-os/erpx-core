@@ -6,7 +6,8 @@
 //! plus the `people_payroll_rd_iam_subject_facts` and unit-reference reads.
 use crate::adapters::permission_catalog::permission_catalog;
 use crate::domain::people_snapshot::{
-    PeopleSnapshotScope, can_manage_relationships, classify_subjects, render_access_snapshot,
+    AccessSnapshotInput, PeopleSnapshotScope, can_manage_relationships, classify_subjects,
+    render_access_snapshot,
     render_relationships_snapshot,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -214,20 +215,20 @@ fn assemble_access_snapshot(
     subjects: Vec<Value>,
     accounts: &[Value],
 ) -> Value {
-    render_access_snapshot(
+    render_access_snapshot(AccessSnapshotInput {
         scope,
         catalog,
         subjects,
-        &rows.internal,
-        &rows.members,
-        accounts,
-        rows.organizations,
-        rows.teams,
-        rows.units,
-        &rows.roles,
-        rows.assignments,
-        rows.authorizing_until,
-    )
+        employees: &rows.internal,
+        members: &rows.members,
+        control_accounts: accounts,
+        organizations: rows.organizations,
+        teams: rows.teams,
+        units: rows.units,
+        roles: &rows.roles,
+        assignments: rows.assignments,
+        authorizing_until: rows.authorizing_until,
+    })
 }
 
 /// Full access render snapshot (Holding unit + Control accounts).

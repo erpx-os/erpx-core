@@ -10,7 +10,9 @@ import { commercialOwnerProjectionSources as payroll } from '@erpx/people-payrol
 const srcRoot = resolve(__dirname, '../../../modules/sales/server/src');
 const read = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
 const source = read('native_sales_read_sql.rs');
-const followups = read('followups.ts');
+const followups = read('followups.rs');
+const followupDetail = read('native_r3_followup_detail/domain.rs');
+const readExecute = read('native_lane_30/read_execute.rs');
 const transport = read('native-sales-read.ts');
 const obligations = read('package-obligations.ts');
 
@@ -72,13 +74,16 @@ describe('native Sales followup recipients read', () => {
     for (const word of ['INSERT', 'UPDATE ', 'DELETE', 'LOCK TABLE']) expect(rendered.toUpperCase()).not.toContain(word);
   });
 
-  test('TS adapter transports bounded identities with no SQL mirror', () => {
+  test('native adapter transports bounded identities with no SQL mirror', () => {
     expect(transport).not.toContain('SALES_RD_FOLLOWUP_RECIPIENTS');
-    expect(followups).toContain("nativeSalesReadRows<{id:string;name:string}>('sales_rd_followup_recipients',[...binds,name,owner,500])");
+    expect(readExecute).toContain('"sales_rd_followup_recipients",');
+    expect(readExecute).toContain('assert_eq!(recipients.bind_count, 11);');
+    expect(readExecute).toContain('assert!(is_read_execute_kind("sales_rd_followup_recipients"));');
     expect(followups).not.toContain('SELECT DISTINCT c.owner_id');
     expect(followups).not.toContain('identity_accessProjectionSources');
     expect(followups).not.toContain('people_payrollProjectionSources');
-    expect(followups).toContain("nativeSalesReadRows<Row>('sales_rd_followup_events',[id,guard,version,500])");
+    expect(followupDetail).toContain('customer_followup_events');
+    expect(followupDetail).toContain('ORDER BY version DESC');
   });
 
   test('r7-r17 generators and source locks stay untouched', () => {

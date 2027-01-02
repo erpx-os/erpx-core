@@ -26,6 +26,7 @@ uuid.workspace = true
 erpx-identity-access-server.workspace = true
 erpx-workflow-server.workspace = true
 erpx-finance-server.workspace = true
+erpx-platform-composition = { path = "../../../platform/composition" }
 
 [[test]]
 name = "maintenance_source"

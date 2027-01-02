@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import {
   directHttp,
@@ -327,7 +327,7 @@ export async function requireNativeSalesReceipt(
   id: string,
   incoming?: Pick<Headers, 'get'>,
 ): Promise<NativeSalesReceipt> {
-  return strictSalesReceiptTransport().detail(incoming ?? await headers(), actor, holdingSlug, id);
+  return strictSalesReceiptTransport().detail(incoming ?? (await currentSession()).requestHeaders, actor, holdingSlug, id);
 }
 
 export async function requireNativeSalesReceiptExport(

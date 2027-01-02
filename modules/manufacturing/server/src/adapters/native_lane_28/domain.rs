@@ -8,7 +8,8 @@ use serde::Serialize;
 
 /// Byte-identical successor of the retired initial-stock history guard.
 pub const STOCK_HISTORY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM manufacturing_material_reservations r JOIN manufacturing_orders o ON o.id=r.order_id WHERE o.company_id=$1 AND r.warehouse_id=$2 AND r.product_id=$3) OR EXISTS(SELECT 1 FROM manufacturing_inventory_moves m JOIN manufacturing_orders o ON o.id=m.order_id WHERE o.company_id=$1 AND m.warehouse_id=$2 AND m.product_id=$3) AS history";
-pub const STOCK_HISTORY_SQL_SHA256: &str = "f0c4bf5922861bd1152a965183c89f9175125d30af2eab2c3c600ebd02c289cf";
+pub const STOCK_HISTORY_SQL_SHA256: &str =
+    "f0c4bf5922861bd1152a965183c89f9175125d30af2eab2c3c600ebd02c289cf";
 
 /// Byte-identical successor of the retired existing-posting statement. The
 /// only differences are the Postgres bind marker (`$1` instead of `?`) and
@@ -28,9 +29,10 @@ pub const POSTING_REFERENCES_SQL: &str = r#"SELECT posting.id,posting.order_id,p
  AND (SELECT sum(debit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=posting.amount_minor AND (SELECT sum(credit_minor) FROM finance_journal_lines WHERE journal_id=journal.id)=posting.amount_minor
  AND (SELECT sum(amount_minor) FROM manufacturing_cost_movements movement WHERE movement.company_id=posting.company_id AND movement.order_id=production.id AND movement.source_type='production_event' AND movement.source_id=event.id AND movement.journal_id=journal.id)=posting.amount_minor) actual WHERE actual.posting_id=posting.id AND actual.company_id=posting.company_id AND actual.id=posting.journal_id) proven
   FROM manufacturing_order_postings posting WHERE posting.company_id=$1 ORDER BY posting.id"#;
-pub const POSTING_REFERENCES_SQL_SHA256: &str = "df762c4105ba57bad6682939c76a1402170ff660b44a0f30e1c85f8bb59caafd";
+pub const POSTING_REFERENCES_SQL_SHA256: &str =
+    "df762c4105ba57bad6682939c76a1402170ff660b44a0f30e1c85f8bb59caafd";
 
-pub const MAX_IDENTIFIER_BYTES: usize = 200;
+pub const MAX_IDENTIFIER_SCALARS: usize = 200;
 
 /// Deterministic 64-bit FNV-1a shared with the TypeScript contract tests.
 pub fn sql_oracle(value: &str) -> u64 {
@@ -76,7 +78,7 @@ pub fn invalid() -> BusinessError {
 
 pub fn validate_identifier(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
-        || value.len() > MAX_IDENTIFIER_BYTES
+        || value.chars().count() > MAX_IDENTIFIER_SCALARS
         || !RecordId::new(value).is_ok()
         || !value
             .bytes()
@@ -121,7 +123,9 @@ mod tests {
         assert!(validate_identifier("company").is_ok());
         assert!(validate_identifier("").is_err());
         assert!(validate_identifier("bad id!").is_err());
-        assert!(validate_identifier(&"x".repeat(MAX_IDENTIFIER_BYTES + 1)).is_err());
+        assert!(validate_identifier(&"x".repeat(MAX_IDENTIFIER_SCALARS + 1)).is_err());
+        assert!(validate_identifier(&"é".repeat(MAX_IDENTIFIER_SCALARS)).is_err());
+        assert!(validate_identifier(&"é".repeat(MAX_IDENTIFIER_SCALARS + 1)).is_err());
     }
 
     #[test]
@@ -135,14 +139,31 @@ mod tests {
     #[test]
     fn aggregation_preserves_order_and_witness() {
         let rows = vec![
-            PostingRow { id: "p1".into(), order_id: "o1".into(), journal_id: "j1".into(), amount_minor: 100, image: "{}".into(), proven: true },
-            PostingRow { id: "p2".into(), order_id: "o1".into(), journal_id: "j1".into(), amount_minor: 50, image: "{}".into(), proven: false },
+            PostingRow {
+                id: "p1".into(),
+                order_id: "o1".into(),
+                journal_id: "j1".into(),
+                amount_minor: 100,
+                image: "{}".into(),
+                proven: true,
+            },
+            PostingRow {
+                id: "p2".into(),
+                order_id: "o1".into(),
+                journal_id: "j1".into(),
+                amount_minor: 50,
+                image: "{}".into(),
+                proven: false,
+            },
         ];
         let facts = project(rows);
         assert_eq!(facts.journal_ids, vec!["j1"]);
         assert_eq!(facts.order_ids, vec!["o1"]);
         assert!(facts.invalid);
-        assert_eq!(facts.image, r#"[{"id":"p1","order_id":"o1","journal_id":"j1","amount_minor":100,"image":"{}","proven":true},{"id":"p2","order_id":"o1","journal_id":"j1","amount_minor":50,"image":"{}","proven":false}]"#);
+        assert_eq!(
+            facts.image,
+            r#"[{"id":"p1","order_id":"o1","journal_id":"j1","amount_minor":100,"image":"{}","proven":true},{"id":"p2","order_id":"o1","journal_id":"j1","amount_minor":50,"image":"{}","proven":false}]"#
+        );
     }
 
     #[test]
@@ -151,7 +172,12 @@ mod tests {
             serde_json::to_value(StockHistoryFacts { history: true }).unwrap(),
             serde_json::json!({"history": true}),
         );
-        let facts = PostingReferencesFacts { journal_ids: vec![], order_ids: vec![], invalid: false, image: "[]".into() };
+        let facts = PostingReferencesFacts {
+            journal_ids: vec![],
+            order_ids: vec![],
+            invalid: false,
+            image: "[]".into(),
+        };
         let value = serde_json::to_value(&facts).unwrap();
         assert_eq!(value["journalIds"], serde_json::json!([]));
         assert_eq!(value["orderIds"], serde_json::json!([]));

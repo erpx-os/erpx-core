@@ -169,7 +169,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 
 fn split_path(raw: &str) -> Result<Vec<String>, BusinessError> {
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed(
             "LEGAL_REQUEST_INVALID",
             "Use a bounded Legal resource path.",

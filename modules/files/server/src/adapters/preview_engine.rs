@@ -151,7 +151,7 @@ fn child(cwd: &Path, input: &Path, request: &Path) -> Result<PreviewChildRespons
     if app
         .version_string()
         .map_err(|_| Failure::WorkerUnavailable)?
-        != "8.18.7"
+        != "8.19.0"
     {
         return Err(Failure::ToolConfiguration);
     }

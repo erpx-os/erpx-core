@@ -7,11 +7,18 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use erpx_commerce_server::public::order_http::{
+    CommerceOrderHttpTarget, commerce_order_http_router,
+};
 use erpx_commercial_server::public::purchases::current_package_catalogue;
 use erpx_finance_server::public::sales_defaults::{
     SalesDefaultsDecisionInput, SalesDefaultsPrepareInput,
 };
 use erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest;
+use erpx_platform_composition::commerce::{
+    CommerceBackend, CommerceConfiguration, CommerceService,
+};
+use erpx_platform_composition::commerce_sales_service_products::commerce_sales_service_products_composed_router;
 use erpx_platform_composition::finance_journal_detail::*;
 use erpx_platform_composition::finance_journal_detail_http::*;
 use erpx_platform_composition::finance_journal_review::FinanceJournalEnvironment;
@@ -421,6 +428,363 @@ async fn sales_defaults_http_routes_accept_real_session_and_command_key() {
             .unwrap();
         let response = app.oneshot(decide).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sales_defaults_approval_populates_editor_options_and_new_order() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version,tracking_mode,item_type)VALUES('defaults-product','company','DEF-P','Defaults product','each',10000,700,'active',1,'none','service');\
+             INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,status,created_at,updated_at)VALUES('d01-pay','chart','company','AC-2','Account 2','liability','THB','active',0,0),('d01-inv','chart','company','AC-4','Account 4','asset','THB','active',0,0),('d01-clr','chart','company','AC-5','Account 5','liability','THB','active',0,0),('d01-cogs','chart','company','AC-6','Account 6','expense','THB','active',0,0),('d01-in','chart','company','AC-7','Account 7','asset','THB','active',0,0),('d01-cash','chart','company','AC-9','Account 9','asset','THB','active',0,0);\
+             INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id)VALUES('company','chart','THB','ar','d01-pay','sales','d01-inv','d01-clr','d01-cogs','d01-in','vat','d01-cash');\
+             INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note)VALUES('d01-fx','company','THB','2026-11-10',40,'fixture-b',1000,'Sales 01 order quote');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"commerce.read\",\"commerce.sales\",\"commerce.approve\",\"module.sales.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);\
+             UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
+             UPDATE assignments SET modules_json='[\"finance\",\"sales\"]',version=4 WHERE id='finance-fixture-a';\
+             UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a';\
+             INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at)VALUES('company','sales',1,'active',0,9000000000000,1,'Synthetic reviewed sales purchase','public synthetic evidence',0);\
+             INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT 'defaults-sales-origin-grant','company','sales','fixture-a','synthetic-sales-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id='sales';",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let finance_app = finance_journal_read_router(
+            Arc::new(account::fixture::account::policy()),
+            account::fixture::account::holding_registry(),
+            Arc::new(FinanceJournalReadScopeHeaders),
+            vec![FinanceJournalReadTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                service: Arc::new(service(&p)),
+            }],
+        )
+        .unwrap();
+        let commerce_config = CommerceConfiguration::for_companies(
+            HoldingId::new("h001").unwrap(),
+            vec![CompanyId::new("company").unwrap()],
+        )
+        .unwrap();
+        let commerce_service = CommerceService::new(
+            p.authorizer.clone(),
+            commerce_config,
+            p.system.scenario.clock.clone(),
+        );
+        let commerce_backend = CommerceBackend::new(
+            Arc::new(account::fixture::account::policy()),
+            Arc::new(FinanceJournalReadScopeHeaders),
+            Arc::new(commerce_service),
+        );
+        let commerce_app = commerce_order_http_router(vec![CommerceOrderHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(commerce_backend),
+        }])
+        .unwrap();
+        let maker_cookie = format!("__Host-erpx-product={}", p.maker_token.expose());
+        let reviewer_cookie = format!("__Host-erpx-product={}", p.reviewer_token.expose());
+        let context = |b: axum::http::request::Builder,
+                       cookie: &str,
+                       assignment: &str,
+                       version: &str| {
+            b.header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("cookie", cookie)
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", assignment)
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", version)
+        };
+        let editor_request = |cookie: &str, assignment: &str, version: &str| {
+            context(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/holdings/acme/commerce/editor-options"),
+                cookie,
+                assignment,
+                version,
+            )
+            .body(Body::empty())
+            .unwrap()
+        };
+        let (status, body) = {
+            let response = commerce_app
+                .clone()
+                .oneshot(editor_request(&maker_cookie, "finance-fixture-a", "4"))
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "COMMERCE_SETUP_REQUIRED");
+        let prepare = context(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/holdings/acme/finance/sales/defaults")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "sales01-prepare-0001"),
+            &maker_cookie,
+            "finance-fixture-a",
+            "4",
+        )
+        .body(Body::from(serde_json::to_vec(&prepare_input()).unwrap()))
+        .unwrap();
+        let (status, prepared) = {
+            let response = finance_app.clone().oneshot(prepare).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::CREATED, "{prepared}");
+        assert_eq!(prepared["data"]["id"], "sales-defaults-sales01-prepare-0001");
+        assert_eq!(prepared["data"]["status"], "draft");
+        let decide = context(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/holdings/acme/finance/sales/defaults/{}/decide",
+                    prepared["data"]["id"].as_str().unwrap()
+                ))
+                .header("content-type", "application/json")
+                .header("idempotency-key", "sales01-approve-0001"),
+            &reviewer_cookie,
+            "finance-fixture-b",
+            "3",
+        )
+        .body(Body::from(
+            serde_json::to_vec(&decision("approve", 1)).unwrap(),
+        ))
+        .unwrap();
+        let (status, approved) = {
+            let response = finance_app.oneshot(decide).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::OK, "{approved}");
+        assert_eq!(approved["data"]["status"], "approved");
+        assert_eq!(approved["data"]["version"], 2);
+        let (status, options) = {
+            let response = commerce_app
+                .clone()
+                .oneshot(editor_request(&maker_cookie, "finance-fixture-a", "4"))
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::OK, "{options}");
+        assert_eq!(options["data"]["currency"], "THB");
+        assert!(options["data"]["parties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "defaults-customer"));
+        assert!(options["data"]["products"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == "defaults-product"));
+        let order_body = serde_json::json!({"kind":"sales","partyId":"defaults-customer","orderDate":"2026-11-10","dueDate":"2026-11-15","note":"Sales 01 defaults proof","lines":[{"productId":"defaults-product","quantity":"1","price":"100","taxBps":700}]})
+            .to_string();
+        let order_request = |body: &str| {
+            context(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/holdings/acme/commerce/orders")
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", "sales01-order-0001"),
+                &maker_cookie,
+                "finance-fixture-a",
+                "4",
+            )
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+        };
+        let mut created = None;
+        for _ in 0..2 {
+            let response = commerce_app
+                .clone()
+                .oneshot(order_request(&order_body))
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(status, StatusCode::OK, "{value}");
+            assert_eq!(value["data"]["id"], "order-sales01-order-0001");
+            assert_eq!(value["data"]["version"], 1);
+            match &created {
+                None => created = Some(value),
+                Some(first) => assert_eq!(&value, first),
+            }
+        }
+        let orders: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_orders WHERE id='order-sales01-order-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(orders, 1);
+        let lines: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_order_lines WHERE order_id='order-sales01-order-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(lines, 1);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='sales01-order-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+        let defaults_status: String = sqlx::query_scalar(
+            "SELECT status FROM finance_sales_defaults WHERE id='sales-defaults-sales01-prepare-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(defaults_status, "approved");
+        let detail = context(
+            Request::builder().method("GET").uri(
+                "/api/v1/holdings/acme/commerce/orders/order-sales01-order-0001",
+            ),
+            &maker_cookie,
+            "finance-fixture-a",
+            "4",
+        )
+        .body(Body::empty())
+        .unwrap();
+        let response = commerce_app.oneshot(detail).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["data"]["order"]["id"], "order-sales01-order-0001");
+        assert_eq!(value["data"]["order"]["party_id"], "defaults-customer");
+        assert_eq!(value["data"]["order"]["kind"], "sales");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sales_service_product_create_list_replay_once_with_real_grant() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,status,created_at,updated_at)VALUES('svc03-pay','chart','company','AC-2','Account 2','liability','THB','active',0,0),('svc03-inv','chart','company','AC-4','Account 4','asset','THB','active',0,0),('svc03-clr','chart','company','AC-5','Account 5','liability','THB','active',0,0),('svc03-cogs','chart','company','AC-6','Account 6','expense','THB','active',0,0),('svc03-in','chart','company','AC-7','Account 7','asset','THB','active',0,0),('svc03-cash','chart','company','AC-9','Account 9','asset','THB','active',0,0);\
+             INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id)VALUES('company','chart','THB','ar','svc03-pay','sales','svc03-inv','svc03-clr','svc03-cogs','svc03-in','vat','svc03-cash');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"commerce.read\",\"commerce.sales\",\"commerce.approve\",\"module.sales.read\",\"inventory.prepare\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);\
+             UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
+             UPDATE assignments SET modules_json='[\"finance\",\"sales\",\"inventory\"]',version=4 WHERE id='finance-fixture-a';\
+             UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a';\
+             INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at)VALUES('company','sales',1,'active',0,9000000000000,1,'Synthetic reviewed sales purchase','public synthetic evidence',0);\
+             INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT 'svc03-sales-origin-grant','company','sales','fixture-a','synthetic-sales-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id='sales';",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let app = commerce_sales_service_products_composed_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            pool.clone(),
+            p.authorizer.clone(),
+            Arc::new(account::fixture::account::policy()),
+            HoldingId::new("h001").unwrap(),
+        )
+        .unwrap();
+        let maker_cookie = format!("__Host-erpx-product={}", p.maker_token.expose());
+        let context = |b: axum::http::request::Builder| {
+            b.header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("cookie", maker_cookie.as_str())
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "finance-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "4")
+        };
+        let body = r#"{"itemType":"service","trackingMode":"none","sku":"SVC-03","name":"Sales 03 service","unit":"each","price":"12.50","taxBps":700,"status":"active"}"#;
+        let create_request = || {
+            context(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/holdings/acme/commerce/sales-service-products")
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", "svc03-create-0001"),
+            )
+            .body(Body::from(body))
+            .unwrap()
+        };
+        let (status, created) = {
+            let response = app.clone().oneshot(create_request()).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(
+            created,
+            serde_json::json!({"data":{"id":"products-svc03-create-0001","version":1}})
+        );
+        let list = context(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/holdings/acme/commerce/sales-service-products"),
+        )
+        .body(Body::empty())
+        .unwrap();
+        let (status, view) = {
+            let response = app.clone().oneshot(list).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::OK, "{view}");
+        assert_eq!(view["data"]["available"], true);
+        assert_eq!(view["data"]["canCreate"], true);
+        let products = view["data"]["products"].as_array().unwrap();
+        assert_eq!(products.len(), 1, "{view}");
+        assert_eq!(products[0]["id"], "products-svc03-create-0001");
+        assert_eq!(products[0]["sku"], "SVC-03");
+        assert_eq!(products[0]["name"], "Sales 03 service");
+        assert_eq!(products[0]["priceMinor"], 1250);
+        assert_eq!(products[0]["taxBps"], 700);
+        assert_eq!(products[0]["status"], "active");
+        assert_eq!(products[0]["version"], 1);
+        let (status, replayed) = {
+            let response = app.oneshot(create_request()).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+        };
+        assert_eq!(status, StatusCode::CREATED, "{replayed}");
+        assert_eq!(replayed, created);
+        let products_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_products WHERE company_id='company' AND id='products-svc03-create-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(products_count, 1);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='svc03-create-0001' AND operation='commerce.products.create'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
     })
     .await;
 }

@@ -1,0 +1,21 @@
+[package]
+name = "erpx-booking-product-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+dioxus = { workspace = true }
+erpx-client = { path = "../../../platform/client" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+erpx-client = { path = "../../../platform/client" }
+
+[lints]
+workspace = true

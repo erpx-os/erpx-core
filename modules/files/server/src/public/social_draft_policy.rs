@@ -16,8 +16,12 @@
 //! `authorize_social_draft_attachment_target` returns `Ok(None)`
 //! outside `social_draft` so composition can fall through to the next
 //! branch, exactly as in TypeScript.
+use crate::application::social_draft_policy::{SocialDraftFactsReadPort, SocialDraftFactsReadFuture};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{BusinessError};
+use sqlx::PgConnection;
 pub use crate::application::social_draft_policy::{
-    SocialDraftFactsPort, SocialDraftQuery, authorize_social_draft_attachment_target,
+    SocialDraftQuery, authorize_social_draft_attachment_target,
     social_draft_query,
 };
 pub use crate::domain::social_draft_policy::Operation as SocialDraftOperation;
@@ -25,3 +29,40 @@ pub use crate::domain::social_draft_policy::{
     SocialDraftActor, SocialDraftFacts, SocialDraftScope, SocialDraftTargetKind,
     social_draft_editable, social_draft_read_purpose, social_draft_scope, target_kind,
 };
+
+pub trait SocialDraftFactsPort: Sync {
+    fn read_social_upload_owner<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a SocialDraftQuery,
+    ) -> PgWorkFuture<'a, SocialDraftFacts, BusinessError>;
+    fn bind_social_draft_facts<'c>(
+        &'c self,
+        c: &'c mut PgConnection,
+    ) -> BoundSocialDraftFacts<'c, Self>
+    where
+        Self: Sized,
+    {
+        BoundSocialDraftFacts { port: self, c }
+    }
+
+}
+
+pub struct BoundSocialDraftFacts<'c, T: SocialDraftFactsPort> {
+    port: &'c T,
+    c: &'c mut PgConnection,
+}
+
+impl<T: SocialDraftFactsPort> SocialDraftFactsReadPort<PgTransactionError<BusinessError>> for BoundSocialDraftFacts<'_, T> {
+    fn read_social_upload_owner<'a>(
+        &'a mut self,
+        query: &'a SocialDraftQuery,
+    ) -> SocialDraftFactsReadFuture<'a, SocialDraftFacts, PgTransactionError<BusinessError>> {
+        Box::pin(async move {
+            let port = self.port;
+            let connection = &mut *self.c;
+            port.read_social_upload_owner(connection, query)
+                .await
+        })
+    }
+}

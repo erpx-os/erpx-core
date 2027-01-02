@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 vi.mock('server-only', () => ({}));
 const mocks = vi.hoisted(() => ({ authorize: vi.fn(), retained: vi.fn(), incoming: vi.fn() }));
 vi.mock('next/headers', () => ({ headers: mocks.incoming }));
-vi.mock('@erpx/identity-access-server/public/authorization', () => ({ requireWorkContext: mocks.authorize, publicScope: () => ({ holdingSlug: 'acme' }) }));
+vi.mock('@erpx/identity-access-server/public/authorization', () => ({ requireWorkContext: mocks.authorize, currentSession: async () => ({ requestHeaders: await mocks.incoming() }), publicScope: () => ({ holdingSlug: 'acme' }) }));
 vi.mock('@erpx/work-projection-ui/lib/workspace', () => ({ workspaceBase: () => '/holdings/acme' }));
 vi.mock('@erpx/work-projection-server/public/page-error', () => ({ pageError: (error: unknown) => { throw error; } }));
 vi.mock('@erpx/field-service-ui/components/initial-physical-stock-count', () => ({ ServiceInitialPhysicalStockCount: () => null }));

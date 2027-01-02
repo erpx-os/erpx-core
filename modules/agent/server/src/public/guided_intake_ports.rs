@@ -1,7 +1,9 @@
 //! Native Agent ports consumed by the Operations guided-intake orchestration.
 //! SQL and owner writes stay here; the caller owns the serializable connection.
 pub use crate::adapters::guided_intake_ports::{
-    AiProviderEnv, AiProviderKind, AiProviderSnapshot, AiUsageStatus, AssistantInvocationOutcome,
+    AiProviderEnv, AiProviderFunding, AiProviderKind, AiProviderSnapshot, AiUsageStatement,
+    AiUsageStatus,
+    AssistantInvocationOutcome,
     AssistantInvocationTurn, GuidedIntakeActor, GuidedIntakeError, GuidedIntakeOwnerFuture,
     GuidedIntakeOwnerPorts, GuidedIntakeStatement, GuidedIntakeStatementKind,
     PgGuidedIntakeOwner, ResolvedAiEndpoint, THAI_HOTEL_AI_MOCK_MODEL,

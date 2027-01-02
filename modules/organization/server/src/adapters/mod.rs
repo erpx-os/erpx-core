@@ -43,6 +43,7 @@ pub(crate) mod native_r3_authority;
 pub(crate) mod native_spending_template;
 pub(crate) mod organization_owner_write;
 pub(crate) mod organization_owner_write_http;
+pub(crate) mod organization_plan_execute;
 pub mod pos_issuer;
 pub(crate) mod position_http;
 pub(crate) mod position_moves_http;

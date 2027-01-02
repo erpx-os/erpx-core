@@ -32,10 +32,6 @@
 //!   bound probe fails closed), and `requestPageOptions` (service
 //!   scope replacement via the single active-staff read and
 //!   `inServiceWorkspace`; the 409 no-staff arm keeps the actor scope).
-//! - The six review detail ports (`expense_detail`, `leave_detail`,
-//!   `leave_evidence`, `task_detail`, `request_detail`, `flow`) have
-//!   no implementation yet and fail closed with an explicit
-//!   `Unavailable` error — never a fabricated fact.
 //!
 //! Binding for the lead: build one backend per registered Holding
 //! from that Holding's `HoldingWorkAuthorizer` (built exactly as the
@@ -56,8 +52,9 @@ use crate::adapters::work_intake_review_postgres::{
 };
 use crate::application::work_navigation::navigation_workspace_base;
 use crate::domain::work_intake_review::{
-    AttachmentFact, ExpenseDetailFact, FlowFact, LeaveDetailFact, RequestDetailFact,
-    RoutePersonFact, TaskDetailFact, WorkReviewFuture, WorkforcePresentationFacts,
+    ApprovalStepFact, ApprovalViewFact, AttachmentFact, ExpenseDetailFact, FlowFact,
+    LeaveDetailFact, RequestDetailFact, RoutePersonFact, TaskDetailFact, WorkReviewFuture,
+    WorkforcePresentationFacts,
 };
 use erpx_identity_access_server::public::AccountPolicy;
 use erpx_identity_access_server::public::account_inbound_http::{
@@ -71,8 +68,20 @@ use erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest;
 use erpx_identity_access_server::public::{DeviceProof, RequestAudience};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_files_server::public::attachment_features::{
+    attachments_v2_read_only, attachments_v2_readable,
+};
+use erpx_people_payroll_server::public::expense_work::ExpenseWorkPurchase;
+use erpx_people_payroll_server::public::work_review_detail::{
+    ApprovalStepFact as OwnerApprovalStepFact, ApprovalViewFact as OwnerApprovalViewFact,
+    AttachmentFact as OwnerAttachmentFact,
+    DetailActor, DetailScope, ExpenseDetailFact as OwnerExpenseDetailFact,
+    LeaveDetailFact as OwnerLeaveDetailFact, expense_detail as owner_expense_detail,
+    leave_detail as owner_leave_detail, leave_evidence as owner_leave_evidence,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId, TimestampMillis};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use std::sync::Arc;
 
@@ -86,15 +95,27 @@ fn unavailable() -> BusinessError {
     )
 }
 
-/// Fail-closed marker for the six review detail ports, which have no
-/// production implementation yet (people-payroll/records/workflow
-/// owner reads). A mounted router answers 503, never a fake detail.
 fn detail_unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "WORK_REVIEW_DETAIL_UNAVAILABLE",
         "The native Work review detail service is unavailable.",
     )
+}
+
+fn context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your selected work context changed. Review the current workspace and role.",
+    )
+}
+
+fn unexpired(expires_at: i64, now: i64) -> Result<(), BusinessError> {
+    if expires_at <= now {
+        return Err(context_changed());
+    }
+    Ok(())
 }
 
 fn not_found() -> BusinessError {
@@ -141,7 +162,7 @@ fn slug(header: &HeaderMap, name: &'static str) -> Result<Option<String>, Busine
     unique_request_header(header, name)?
         .map(|value| {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -388,6 +409,180 @@ where
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExpenseDetailPurchase {
+    pub new_work: bool,
+    pub settle_existing: bool,
+    pub history: bool,
+}
+
+pub trait ExpenseDetailPurchaseProbe: Send + Sync {
+    fn expense_detail_purchase<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        mode: PeopleEnforcementMode,
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, ExpenseDetailPurchase, BusinessError>;
+}
+
+pub async fn resolve_expense_detail_purchase<Fut>(
+    mode: PeopleEnforcementMode,
+    probe_call: Fut,
+) -> Result<Option<ExpenseDetailPurchase>, PgTransactionError<BusinessError>>
+where
+    Fut: std::future::Future<
+        Output = Result<ExpenseDetailPurchase, PgTransactionError<BusinessError>>,
+    >,
+{
+    if mode == PeopleEnforcementMode::Disabled {
+        return Ok(None);
+    }
+    Ok(Some(probe_call.await?))
+}
+
+fn work_context_for(facts: &WorkIntakeReviewActorFacts) -> String {
+    let canonical = json!({
+        "assignmentId": facts.assignment_id,
+        "assignmentVersion": facts.assignment_version,
+        "branchId": facts.branch_id,
+        "companyId": facts.company_id,
+        "departmentId": facts.department_id,
+        "holdingId": facts.holding_id,
+        "revision": facts.revision,
+        "roleRevision": facts.role_revision,
+        "userId": facts.user_id,
+    })
+    .to_string();
+    Sha256::digest(canonical.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn detail_actor_from_facts(
+    facts: &WorkIntakeReviewActorFacts,
+    permissions: Vec<String>,
+    person_user_ids: Vec<String>,
+    expires_at: i64,
+) -> DetailActor {
+    DetailActor {
+        user_id: facts.user_id.clone(),
+        holding_id: facts.holding_id.clone(),
+        company_id: facts.company_id.clone(),
+        branch_id: facts.branch_id.clone(),
+        department_id: facts.department_id.clone(),
+        assignment_id: facts.assignment_id.clone(),
+        role: facts.role.clone(),
+        permissions,
+        person_user_ids,
+        work_context: work_context_for(facts),
+        expires_at,
+    }
+}
+
+fn detail_actor(
+    current: &AuthorizedWorkContext,
+    facts: &WorkIntakeReviewActorFacts,
+    now: i64,
+) -> Result<DetailActor, BusinessError> {
+    unexpired(current.expires_at(), now)?;
+    let metadata = current.command_iam_metadata();
+    Ok(detail_actor_from_facts(
+        facts,
+        metadata.permissions.clone(),
+        metadata
+            .person_user_ids
+            .iter()
+            .map(|user| user.as_str().to_owned())
+            .collect(),
+        current.expires_at(),
+    ))
+}
+
+fn detail_scope(
+    purchase: Option<ExpenseDetailPurchase>,
+    attachments_v2_readable: bool,
+    attachments_v2_read_only: bool,
+) -> DetailScope {
+    DetailScope {
+        purchase: purchase.map(|purchase| ExpenseWorkPurchase {
+            new_work: purchase.new_work,
+            settle_existing: purchase.settle_existing,
+            history: purchase.history,
+        }),
+        attachments_v2_readable,
+        attachments_v2_read_only,
+    }
+}
+
+fn attachment_fact(owner: OwnerAttachmentFact) -> AttachmentFact {
+    AttachmentFact {
+        id: owner.id,
+        original_name: owner.original_name,
+        media_type: owner.media_type,
+        bytes: owner.bytes,
+        set_id: owner.set_id,
+        preview_available: owner.preview_available,
+    }
+}
+
+fn approval_fact(owner: OwnerApprovalViewFact) -> ApprovalViewFact {
+    ApprovalViewFact {
+        steps: owner
+            .steps
+            .into_iter()
+            .map(|step| ApprovalStepFact {
+                stage: step.stage,
+                authority: step.authority,
+                approver_name: step.approver_name,
+                state: step.state,
+                ordinal: step.ordinal,
+            })
+            .collect(),
+        blocked_reason: owner.blocked_reason,
+        current_approver_name: owner.current_approver_name,
+        current_approver_ordinal: owner.current_approver_ordinal,
+    }
+}
+
+fn expense_detail_fact(owner: OwnerExpenseDetailFact) -> ExpenseDetailFact {
+    ExpenseDetailFact {
+        merchant: owner.merchant,
+        legal_name: owner.legal_name,
+        status: owner.status,
+        version: owner.version,
+        business_purpose: owner.business_purpose,
+        description: owner.description,
+        currency: owner.currency,
+        amount_minor: owner.amount_minor,
+        tax_minor: owner.tax_minor,
+        expense_date: owner.expense_date,
+        request_kind: owner.request_kind,
+        workflow_stage: owner.workflow_stage,
+        attachments: owner.attachments.into_iter().map(attachment_fact).collect(),
+        approval: owner.approval.map(approval_fact),
+        permitted_actions: owner.permitted_actions,
+    }
+}
+
+fn leave_detail_fact(owner: OwnerLeaveDetailFact) -> LeaveDetailFact {
+    LeaveDetailFact {
+        number: owner.number,
+        created_by: owner.created_by,
+        state: owner.state,
+        version: owner.version,
+        handover_note: owner.handover_note,
+        leave_type_name: owner.leave_type_name,
+        start_date: owner.start_date,
+        end_date: owner.end_date,
+        requested_units: owner.requested_units,
+        cancellation_state: owner.cancellation_state,
+        approval: owner.approval.map(approval_fact),
+        permitted_actions: owner.permitted_actions,
+    }
+}
+
 /// The registered-Holding backend injected by composition into
 /// [`crate::adapters::work_intake_review_http::work_intake_review_router`].
 /// One authorizer per Holding, exactly as the navigation backend is
@@ -399,6 +594,7 @@ pub struct PgWorkIntakeReviewBackend {
     holding_slug: String,
     expense_probe: Option<Arc<dyn ExpenseCreationProbe>>,
     leave_probe: Option<Arc<dyn LeavePurchaseProbe>>,
+    expense_purchase_probe: Option<Arc<dyn ExpenseDetailPurchaseProbe>>,
 }
 
 impl PgWorkIntakeReviewBackend {
@@ -415,6 +611,7 @@ impl PgWorkIntakeReviewBackend {
             holding_slug: holding_slug.into(),
             expense_probe: None,
             leave_probe: None,
+            expense_purchase_probe: None,
         }
     }
 
@@ -435,6 +632,14 @@ impl PgWorkIntakeReviewBackend {
     /// enforcement fails closed instead of omitting controls.
     pub fn with_leave_probe(mut self, probe: Arc<dyn LeavePurchaseProbe>) -> Self {
         self.leave_probe = Some(probe);
+        self
+    }
+
+    pub fn with_expense_purchase_probe(
+        mut self,
+        probe: Arc<dyn ExpenseDetailPurchaseProbe>,
+    ) -> Self {
+        self.expense_purchase_probe = Some(probe);
         self
     }
 
@@ -526,6 +731,30 @@ impl PgWorkIntakeReviewBackend {
             Some(probe) => resolve_leave_purchase(
                 mode,
                 probe.leave_purchase_controls(
+                    connection,
+                    &facts.company_id,
+                    mode,
+                    TimestampMillis::new(now),
+                ),
+            )
+            .await
+            .map_err(business),
+            None if mode == PeopleEnforcementMode::Disabled => Ok(None),
+            None => Err(unavailable()),
+        }
+    }
+
+    async fn expense_purchase_with(
+        probe: Option<&dyn ExpenseDetailPurchaseProbe>,
+        connection: &mut PgConnection,
+        facts: &WorkIntakeReviewActorFacts,
+        now: i64,
+    ) -> Result<Option<ExpenseDetailPurchase>, BusinessError> {
+        let mode = people_package_enforcement_mode()?;
+        match probe {
+            Some(probe) => resolve_expense_detail_purchase(
+                mode,
+                probe.expense_detail_purchase(
                     connection,
                     &facts.company_id,
                     mode,
@@ -684,29 +913,122 @@ impl WorkIntakeReviewBackend for PgWorkIntakeReviewBackend {
 
     fn expense_detail<'a>(
         &'a self,
-        _request: WorkIntakeReviewHttpRequest<'a>,
+        request: WorkIntakeReviewHttpRequest<'a>,
         _context: &'a WorkIntakeReviewActorContext,
-        _id: &'a str,
+        id: &'a str,
     ) -> WorkReviewFuture<'a, ExpenseDetailFact> {
-        Box::pin(async move { Err(detail_unavailable()) })
+        Box::pin(async move {
+            let purchase_probe = self.expense_purchase_probe.clone();
+            let headers = request.headers.clone();
+            let id = id.to_owned();
+            self.execute(request, "work/review", move |connection, current, facts| {
+                let purchase_probe = purchase_probe.clone();
+                let headers = headers.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let now = now_ms();
+                    let actor = detail_actor(current, facts, now)?;
+                    let purchase = Self::expense_purchase_with(
+                        purchase_probe.as_deref(),
+                        connection,
+                        facts,
+                        now,
+                    )
+                    .await?;
+                    let scope = detail_scope(
+                        purchase,
+                        attachments_v2_readable(),
+                        attachments_v2_read_only(),
+                    );
+                    let owner = owner_expense_detail(
+                        connection,
+                        &actor,
+                        &scope,
+                        &headers,
+                        &id,
+                        TimestampMillis::new(now),
+                    )
+                    .await
+                    .map_err(business)?;
+                    Ok(expense_detail_fact(owner))
+                })
+            })
+            .await
+        })
     }
 
     fn leave_detail<'a>(
         &'a self,
-        _request: WorkIntakeReviewHttpRequest<'a>,
+        request: WorkIntakeReviewHttpRequest<'a>,
         _context: &'a WorkIntakeReviewActorContext,
-        _id: &'a str,
+        id: &'a str,
     ) -> WorkReviewFuture<'a, LeaveDetailFact> {
-        Box::pin(async move { Err(detail_unavailable()) })
+        Box::pin(async move {
+            let headers = request.headers.clone();
+            let id = id.to_owned();
+            self.execute(request, "work/review", move |connection, current, facts| {
+                let headers = headers.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let now = now_ms();
+                    let actor = detail_actor(current, facts, now)?;
+                    let scope = detail_scope(
+                        None,
+                        attachments_v2_readable(),
+                        attachments_v2_read_only(),
+                    );
+                    let owner = owner_leave_detail(
+                        connection,
+                        &actor,
+                        &scope,
+                        &headers,
+                        &id,
+                        TimestampMillis::new(now),
+                    )
+                    .await
+                    .map_err(business)?;
+                    Ok(leave_detail_fact(owner))
+                })
+            })
+            .await
+        })
     }
 
     fn leave_evidence<'a>(
         &'a self,
-        _request: WorkIntakeReviewHttpRequest<'a>,
+        request: WorkIntakeReviewHttpRequest<'a>,
         _context: &'a WorkIntakeReviewActorContext,
-        _id: &'a str,
+        id: &'a str,
     ) -> WorkReviewFuture<'a, Vec<AttachmentFact>> {
-        Box::pin(async move { Err(detail_unavailable()) })
+        Box::pin(async move {
+            let headers = request.headers.clone();
+            let id = id.to_owned();
+            self.execute(request, "work/review", move |connection, current, facts| {
+                let headers = headers.clone();
+                let id = id.clone();
+                Box::pin(async move {
+                    let now = now_ms();
+                    let actor = detail_actor(current, facts, now)?;
+                    let scope = detail_scope(
+                        None,
+                        attachments_v2_readable(),
+                        attachments_v2_read_only(),
+                    );
+                    let owner = owner_leave_evidence(
+                        connection,
+                        &actor,
+                        &scope,
+                        &headers,
+                        &id,
+                        TimestampMillis::new(now),
+                    )
+                    .await
+                    .map_err(business)?;
+                    Ok(owner.into_iter().map(attachment_fact).collect())
+                })
+            })
+            .await
+        })
     }
 
     fn task_detail<'a>(
@@ -976,5 +1298,236 @@ mod tests {
         let error = detail_unavailable();
         assert_eq!(error.code, "WORK_REVIEW_DETAIL_UNAVAILABLE");
         assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn detail_actor_projects_sealed_tenant_scope() {
+        let actor = detail_actor_from_facts(
+            &facts(),
+            vec!["expense.read".into(), "leave.evidence.read".into()],
+            vec!["u-alias".into()],
+            9_000_000_000_000,
+        );
+        assert_eq!(actor.user_id, "u1");
+        assert_eq!(actor.holding_id, "h1");
+        assert_eq!(actor.company_id, "c1");
+        assert_eq!(actor.branch_id.as_deref(), Some("b1"));
+        assert_eq!(actor.department_id.as_deref(), Some("d1"));
+        assert_eq!(actor.assignment_id, "a1");
+        assert_eq!(actor.role, "staff");
+        assert_eq!(
+            actor.permissions,
+            vec!["expense.read".to_owned(), "leave.evidence.read".to_owned()]
+        );
+        assert_eq!(actor.person_user_ids, vec!["u-alias".to_owned()]);
+        assert_eq!(actor.expires_at, 9_000_000_000_000);
+        assert_eq!(
+            actor.work_context,
+            "3bfac9a64fef2c64a11ec4f4ae6430efbde2e8fdb52aacad81bb2a81856e91bc"
+        );
+    }
+
+    #[test]
+    fn detail_actor_holding_scope_work_context() {
+        let mut plain = facts();
+        plain.branch_id = None;
+        plain.department_id = None;
+        let actor = detail_actor_from_facts(&plain, vec![], vec![], 9_000_000_000_000);
+        assert_eq!(actor.branch_id, None);
+        assert_eq!(actor.department_id, None);
+        assert_eq!(
+            actor.work_context,
+            "7174dda12b5ccd659a03881f44c8f2739527b6bce33b9522f16ae4b849c04a11"
+        );
+    }
+
+    #[test]
+    fn expired_authority_is_conflict_at_the_boundary() {
+        let error = unexpired(100, 100).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert!(unexpired(101, 100).is_ok());
+        assert!(unexpired(99, 100).is_err());
+    }
+
+    #[tokio::test]
+    async fn expense_purchase_disabled_bypasses_the_probe() {
+        let purchase =
+            resolve_expense_detail_purchase(PeopleEnforcementMode::Disabled, async {
+                Err(probe_error())
+            })
+            .await
+            .unwrap();
+        assert_eq!(purchase, None);
+    }
+
+    #[tokio::test]
+    async fn expense_purchase_enabled_delegates_and_propagates() {
+        let fixture = ExpenseDetailPurchase {
+            new_work: true,
+            settle_existing: false,
+            history: true,
+        };
+        let purchase =
+            resolve_expense_detail_purchase(PeopleEnforcementMode::Enforced, async {
+                Ok(fixture)
+            })
+            .await
+            .unwrap();
+        assert_eq!(purchase, Some(fixture));
+        let failed = resolve_expense_detail_purchase(PeopleEnforcementMode::Shadow, async {
+            Err(probe_error())
+        })
+        .await
+        .unwrap_err();
+        match failed {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "LEAVE_PROBE_UNAVAILABLE");
+            }
+            PgTransactionError::Persistence(_) => panic!("business error expected"),
+        }
+    }
+
+    #[test]
+    fn detail_scope_maps_purchase_and_attachment_flags() {
+        let scope = detail_scope(
+            Some(ExpenseDetailPurchase {
+                new_work: true,
+                settle_existing: false,
+                history: true,
+            }),
+            true,
+            false,
+        );
+        assert_eq!(
+            scope.purchase,
+            Some(ExpenseWorkPurchase {
+                new_work: true,
+                settle_existing: false,
+                history: true,
+            })
+        );
+        assert!(scope.attachments_v2_readable);
+        assert!(!scope.attachments_v2_read_only);
+        let disabled = detail_scope(None, false, true);
+        assert_eq!(disabled.purchase, None);
+        assert!(!disabled.attachments_v2_readable);
+        assert!(disabled.attachments_v2_read_only);
+    }
+
+    #[test]
+    fn expense_fact_mapping_is_field_exact() {
+        let mapped = expense_detail_fact(OwnerExpenseDetailFact {
+            merchant: Some("Cafe".into()),
+            legal_name: Some("Owner User".into()),
+            status: "in_review".into(),
+            version: 4,
+            business_purpose: Some("Team books".into()),
+            description: Some("Receipts".into()),
+            currency: "THB".into(),
+            amount_minor: 10_000,
+            tax_minor: 700,
+            expense_date: Some("2026-11-01".into()),
+            request_kind: "expense".into(),
+            workflow_stage: "department_approval".into(),
+            attachments: vec![OwnerAttachmentFact {
+                id: "att-1".into(),
+                original_name: "receipt.pdf".into(),
+                media_type: Some("application/pdf".into()),
+                bytes: 2048,
+                set_id: Some("set-1".into()),
+                preview_available: true,
+            }],
+            approval: Some(OwnerApprovalViewFact {
+                steps: vec![
+                    OwnerApprovalStepFact {
+                        stage: Some("department".into()),
+                        authority: "role:manager".into(),
+                        approver_name: Some("Manager One".into()),
+                        state: "pending".into(),
+                        ordinal: 1,
+                    },
+                    OwnerApprovalStepFact {
+                        stage: None,
+                        authority: "role:finance".into(),
+                        approver_name: None,
+                        state: "waiting".into(),
+                        ordinal: 2,
+                    },
+                ],
+                blocked_reason: Some("Waiting on manager.".into()),
+                current_approver_name: Some("Manager One".into()),
+                current_approver_ordinal: Some(1),
+            }),
+            permitted_actions: vec!["approve".into(), "reject".into()],
+        });
+        assert_eq!(mapped.merchant.as_deref(), Some("Cafe"));
+        assert_eq!(mapped.legal_name.as_deref(), Some("Owner User"));
+        assert_eq!(mapped.status, "in_review");
+        assert_eq!(mapped.version, 4);
+        assert_eq!(mapped.business_purpose.as_deref(), Some("Team books"));
+        assert_eq!(mapped.description.as_deref(), Some("Receipts"));
+        assert_eq!(mapped.currency, "THB");
+        assert_eq!(mapped.amount_minor, 10_000);
+        assert_eq!(mapped.tax_minor, 700);
+        assert_eq!(mapped.expense_date.as_deref(), Some("2026-11-01"));
+        assert_eq!(mapped.request_kind, "expense");
+        assert_eq!(mapped.workflow_stage, "department_approval");
+        assert_eq!(mapped.attachments.len(), 1);
+        assert_eq!(mapped.attachments[0].id, "att-1");
+        assert_eq!(mapped.attachments[0].original_name, "receipt.pdf");
+        assert_eq!(
+            mapped.attachments[0].media_type.as_deref(),
+            Some("application/pdf")
+        );
+        assert_eq!(mapped.attachments[0].bytes, 2048);
+        assert_eq!(mapped.attachments[0].set_id.as_deref(), Some("set-1"));
+        assert!(mapped.attachments[0].preview_available);
+        let approval = mapped.approval.as_ref().unwrap();
+        assert_eq!(approval.steps.len(), 2);
+        assert_eq!(approval.steps[0].stage.as_deref(), Some("department"));
+        assert_eq!(approval.steps[0].authority, "role:manager");
+        assert_eq!(approval.steps[0].approver_name.as_deref(), Some("Manager One"));
+        assert_eq!(approval.steps[0].state, "pending");
+        assert_eq!(approval.steps[0].ordinal, 1);
+        assert_eq!(approval.steps[1].stage, None);
+        assert_eq!(approval.steps[1].approver_name, None);
+        assert_eq!(approval.blocked_reason.as_deref(), Some("Waiting on manager."));
+        assert_eq!(
+            approval.current_approver_name.as_deref(),
+            Some("Manager One")
+        );
+        assert_eq!(approval.current_approver_ordinal, Some(1));
+        assert_eq!(mapped.permitted_actions, vec!["approve", "reject"]);
+    }
+
+    #[test]
+    fn leave_fact_mapping_is_field_exact() {
+        let mapped = leave_detail_fact(OwnerLeaveDetailFact {
+            number: "LV-1".into(),
+            created_by: "u1".into(),
+            state: "pending_approval".into(),
+            version: 2,
+            handover_note: "Cover: u2".into(),
+            leave_type_name: Some("Annual".into()),
+            start_date: "2026-12-01".into(),
+            end_date: Some("2026-12-03".into()),
+            requested_units: "3".into(),
+            cancellation_state: "".into(),
+            approval: None,
+            permitted_actions: vec!["approve".into()],
+        });
+        assert_eq!(mapped.number, "LV-1");
+        assert_eq!(mapped.created_by, "u1");
+        assert_eq!(mapped.state, "pending_approval");
+        assert_eq!(mapped.version, 2);
+        assert_eq!(mapped.handover_note, "Cover: u2");
+        assert_eq!(mapped.leave_type_name.as_deref(), Some("Annual"));
+        assert_eq!(mapped.start_date, "2026-12-01");
+        assert_eq!(mapped.end_date.as_deref(), Some("2026-12-03"));
+        assert_eq!(mapped.requested_units, "3");
+        assert_eq!(mapped.cancellation_state, "");
+        assert_eq!(mapped.approval, None);
+        assert_eq!(mapped.permitted_actions, vec!["approve"]);
     }
 }

@@ -159,7 +159,7 @@ fn is_js_whitespace(candidate: char) -> bool {
 /// Mirrors TS `boundedText`: JS-trim must be identity (no surrounding JS
 /// whitespace) and the UTF-16 length must fit `min..=max`. Interior controls
 /// are allowed, exactly as in TS.
-fn valid_text(value: &str, min: usize, max: usize) -> bool {
+pub(super) fn valid_text(value: &str, min: usize, max: usize) -> bool {
     if !(min..=max).contains(&value.encode_utf16().count()) {
         return false;
     }
@@ -418,15 +418,19 @@ impl FollowupReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FollowupReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
 }
 
 pub fn replay_result(snapshot: &FollowupReceiptSnapshot) -> Result<FollowupReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: serde_json::Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let id = object.get("id").and_then(serde_json::Value::as_str);
     let version = object.get("version").and_then(serde_json::Value::as_i64);

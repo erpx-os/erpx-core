@@ -33,10 +33,25 @@ describe('native bare PMS workspace handler (owner-local)', () => {
 
   it('keeps POST blockers lead-owned: guest-account, charge.import_pos, attachments, dept/beta, refund/booking effects', () => {
     const http = read('../../../modules/pms/server/src/adapters/pms_http.rs');
+    const registry = read('../../../modules/pms/server/src/domain/pms_workspace_command.rs');
+    const retained = read('../../../modules/pms/server/src/application/pms.ts');
+    const backend = read('../../../platform/composition/src/pms.rs');
     expect(http).toContain('`/pms/guest-account`');
     expect(http).toContain('`charge.import_pos`');
-    expect(http).toContain('attachment-bearing variants');
-    expect(http).toContain('the beta-area refusal (no Rust');
-    expect(http).toContain('`refund.*`/`booking.save` effect');
+    expect(http).toContain('Attachment-bearing variants beyond the');
+    expect(http).toContain('guest-account rejection and the beta-area refusal stay rejected');
+    expect(http).toContain('exact_workspace_command_rejection(&operation)');
+    expect(http).toContain('Restaurant charges must come from a POS transaction');
+    expect(registry).toContain('"charge.import_pos"');
+    expect(registry).toContain('D::ExactRejection("PMS_INTERNAL_COMMAND")');
+    expect(registry).toContain('cmd("refund.request", L::Cashier, D::NotYetNative)');
+    expect(registry).toContain('cmd("refund.approve", L::Cashier, D::NotYetNative)');
+    expect(registry).toContain('cmd("booking.save", L::Generic, D::PropertyNative)');
+    expect(retained).toContain('"PMS_ATTACHMENT_ACTION"');
+    expect(retained).toContain('Files can be bound only to room-task completion, lost-property release, or OTA settlement.');
+    expect(backend).toContain('if current.beta()');
+    expect(backend).toContain('"PMS_BRANCH_REQUIRED"');
+    expect(backend).toContain('"Select a company or branch area."');
+    expect(backend).toContain('"PMS_WORKSPACE_COMMAND_UNAVAILABLE"');
   });
 });

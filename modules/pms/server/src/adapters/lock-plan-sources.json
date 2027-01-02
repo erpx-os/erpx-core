@@ -5,5 +5,8 @@
   "pms_lock_social_sources": "LOCK TABLE pms_records,pms_properties,pms_transfer_requests,pms_charge_corrections IN SHARE MODE",
   "pms_lock_social_attachment_sources": "LOCK TABLE pms_records,pms_properties,pms_transfer_requests,pms_charge_corrections IN SHARE ROW EXCLUSIVE MODE",
   "pms_lock_finance_record_sources": "LOCK TABLE pms_properties,pms_documents,pms_postings,pms_import_batches,pms_transfer_requests,pms_import_balances IN SHARE ROW EXCLUSIVE MODE",
-  "pms_lock_crm_attachment_sources": "LOCK TABLE pms_records,pms_properties IN SHARE ROW EXCLUSIVE MODE"
+  "pms_lock_crm_attachment_sources": "LOCK TABLE pms_records,pms_properties IN SHARE ROW EXCLUSIVE MODE",
+  "pms_lock_linen_pool_insert": "INSERT INTO pms_linen_pools(item_id,property_id,fresh_units,deducted_units,legacy_deducted_units,version,updated_at) VALUES(?,?,0,?,?,1,0) ON CONFLICT(item_id) DO NOTHING RETURNING item_id",
+  "pms_lock_linen_pool": "SELECT item_id,property_id,fresh_units,deducted_units,legacy_deducted_units,version FROM pms_linen_pools WHERE item_id=? AND property_id=? FOR UPDATE",
+  "pms_lock_linen_pool_update": "UPDATE pms_linen_pools SET fresh_units=?,deducted_units=?,version=?,updated_at=? WHERE item_id=? AND property_id=? AND version=? AND fresh_units=? AND deducted_units=? AND legacy_deducted_units=? RETURNING item_id"
 }

@@ -6,8 +6,12 @@ mod fixture;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use erpx_pms_server::public::room_board::*;
+use erpx_pms_server::public::stay_room::{
+    PgPmsStayRoomRepository, PmsStayRoomActor, PmsStayRoomCommand, PmsStayRoomEntitlement,
+    PmsStayRoomEntitlementPort, PmsStayRoomOperation, pms_stay_room,
+};
 
 async fn migrate(pool: &DatabasePool) {
     let root =
@@ -253,6 +257,22 @@ impl PmsBoardEntitlementPort for Packages {
             Ok(PmsBoardEntitlement {
                 enforced: true,
                 history_allowed: true,
+            })
+        })
+    }
+}
+
+struct StayPackages;
+impl PmsStayRoomEntitlementPort for StayPackages {
+    type Error = BusinessError;
+    fn entitlement<'a>(
+        &'a mut self,
+        _company_id: &'a str,
+    ) -> PmsBoardFuture<'a, PmsStayRoomEntitlement, Self::Error> {
+        Box::pin(async {
+            Ok(PmsStayRoomEntitlement {
+                enforced: true,
+                settle_existing_allowed: true,
             })
         })
     }
@@ -554,6 +574,177 @@ async fn reads_refuse_missing_and_read_committed_transactions() {
         let mut tx = serializable(&holding).await;
         let error = read_room_properties(&mut tx, "company", Some("north")).await;
         assert!(error.is_ok());
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unauthorized_move_leaves_source_and_destination_occupancy_unchanged() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding).await;
+        record(
+            &holding,
+            "property-1",
+            "room-dest",
+            "room",
+            serde_json::json!({
+                "number": "104",
+                "typeId": "type-1",
+                "building": "Main",
+                "floor": "1",
+                "active": true,
+                "cleanliness": "inspected",
+                "dnd": false,
+                "observedOccupied": null
+            }),
+        )
+        .await;
+        let mut tx = serializable(&holding).await;
+        lock_room_board_sources(&mut tx).await.unwrap();
+        {
+            let mut repo = PgPmsBoardRead::new(&mut tx);
+            let mut staff = Staff;
+            let mut packages = Packages;
+            let workspace = pms_room_board(
+                &actor(),
+                &selection(),
+                &mut repo,
+                &mut staff,
+                &mut packages,
+                1_000,
+            )
+            .await
+            .unwrap();
+            let snapshot = workspace.snapshot.as_ref().unwrap();
+            assert_eq!(
+                snapshot
+                    .list_meta
+                    .as_ref()
+                    .unwrap()
+                    .room_summary
+                    .as_ref()
+                    .unwrap()
+                    .occupied,
+                1
+            );
+            let stay = snapshot
+                .records
+                .iter()
+                .find(|row| row.id == "stay-1")
+                .unwrap();
+            assert_eq!(stay.data["roomId"], "room-1");
+            assert_eq!(stay.data["segments"][0]["roomId"], "room-1");
+            assert!(
+                snapshot
+                    .records
+                    .iter()
+                    .any(|row| row.kind == "room" && row.id == "room-dest")
+            );
+        }
+        {
+            let denied = PmsStayRoomActor {
+                board: actor(),
+                assignment_id: "assignment-1".into(),
+                role: "pms_frontdesk".into(),
+                revision: 1,
+                assignment_version: 1,
+            };
+            let command = PmsStayRoomCommand {
+                operation: PmsStayRoomOperation::Move,
+                property_id: "property-1".into(),
+                stay_id: "stay-1".into(),
+                room_id: "room-dest".into(),
+                reason: "synthetic move".into(),
+                expected_version: 1,
+                expected_stay_version: Some(1),
+            };
+            let key = CommandKey::new("stay-move-0009").unwrap();
+            let mut repo = PgPmsStayRoomRepository::new(&mut tx);
+            let mut packages = StayPackages;
+            let error = pms_stay_room(&denied, &key, &command, &mut repo, &mut packages, 5_000)
+                .await
+                .unwrap_err();
+            let error = business(error);
+            assert_eq!(error.kind, FailureKind::Forbidden);
+            assert_eq!(error.code, "PMS_FRONTDESK_REQUIRED");
+        }
+        {
+            let mut repo = PgPmsBoardRead::new(&mut tx);
+            let mut staff = Staff;
+            let mut packages = Packages;
+            let workspace = pms_room_board(
+                &actor(),
+                &selection(),
+                &mut repo,
+                &mut staff,
+                &mut packages,
+                1_000,
+            )
+            .await
+            .unwrap();
+            let snapshot = workspace.snapshot.as_ref().unwrap();
+            assert_eq!(
+                snapshot
+                    .list_meta
+                    .as_ref()
+                    .unwrap()
+                    .room_summary
+                    .as_ref()
+                    .unwrap()
+                    .occupied,
+                1
+            );
+            let stay = snapshot
+                .records
+                .iter()
+                .find(|row| row.id == "stay-1")
+                .unwrap();
+            assert_eq!(stay.data["roomId"], "room-1");
+            assert_eq!(stay.data["segments"].as_array().unwrap().len(), 1);
+            assert_eq!(stay.data["segments"][0]["roomId"], "room-1");
+        }
+        let source: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='stay' \
+             AND data_json::jsonb->>'roomId'='room-1' AND data_json::jsonb->>'state'='in_house'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let destination: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE property_id='property-1' AND kind='stay' \
+             AND data_json::jsonb->>'roomId'='room-dest' AND data_json::jsonb->>'state'='in_house'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!((source, destination), (1, 0));
+        let stay_version: i64 =
+            sqlx::query_scalar("SELECT version FROM pms_records WHERE id='stay-1'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let property_version: i64 =
+            sqlx::query_scalar("SELECT version FROM pms_properties WHERE id='property-1'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let destination_version: i64 =
+            sqlx::query_scalar("SELECT version FROM pms_records WHERE id='room-dest'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let destination_cleanliness: String = sqlx::query_scalar(
+            "SELECT data_json::jsonb->>'cleanliness' FROM pms_records WHERE id='room-dest'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            (stay_version, property_version, destination_version),
+            (1, 1, 1)
+        );
+        assert_eq!(destination_cleanliness, "inspected");
         tx.rollback().await.unwrap();
     })
     .await;

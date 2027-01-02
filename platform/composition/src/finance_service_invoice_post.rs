@@ -12,11 +12,15 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::HoldingWorkspaceRequest,
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, UserId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, UserId,
+};
 use erpx_workflow_server::public::commands::*;
+use erpx_workflow_server::public::flow_command_target::{FlowCommandTarget, flow_command_target};
+use erpx_workflow_server::public::routing_attention::FlowKind;
 use serde::Deserialize;
 use sqlx::PgConnection;
 use std::sync::Arc;
@@ -27,6 +31,36 @@ fn changed() -> BusinessError {
         "INVOICE_SOURCE_CHANGED",
         "The retained Field invoice source changed.",
     )
+}
+fn record_scope(
+    row: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Result<CommandEventScope, BusinessError> {
+    let company = row
+        .get("company_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(changed)?;
+    let field = |key: &str| -> Result<CommandField<String>, BusinessError> {
+        Ok(match row.get(key) {
+            None => CommandField::Null,
+            Some(serde_json::Value::Null) => CommandField::Null,
+            Some(serde_json::Value::String(v)) if !v.is_empty() => {
+                CommandField::Value(v.clone())
+            }
+            Some(_) => return Err(changed()),
+        })
+    };
+    Ok(CommandEventScope {
+        company_id: CompanyId::new(company)?,
+        branch_id: field("branch_id")?,
+        department_id: field("department_id")?,
+    })
+}
+fn require_post_scope(scope: &Option<CommandEventScope>) -> Result<&CommandEventScope, BusinessError> {
+    scope.as_ref().ok_or_else(changed)
+}
+fn post_installed() -> InstalledActions {
+    InstalledActions::new([(FlowKind::Invoice, "post".to_owned())])
 }
 fn journal_error(e: PgTransactionError<JournalError>) -> Error {
     match e {
@@ -48,6 +82,12 @@ struct Input {
 }
 impl Input {
     fn validate(&self) -> Result<(), BusinessError> {
+        if self.expected_version.is_none() {
+            return Err(BusinessError::invalid(
+                "VALIDATION_FAILED",
+                "Posting period, date and a valid exchange rate are required.",
+            ));
+        }
         validate_service_invoice_post_request(
             &self.period_id,
             &self.entry_date,
@@ -130,6 +170,7 @@ pub(crate) struct Authority<'a, C> {
     no_charge: bool,
     generic_payment: bool,
     generic_invoice_admitted: bool,
+    post_scope: Option<CommandEventScope>,
 }
 impl<C: Clock + Send + Sync> PgCommandAuthority for Authority<'_, C> {
     async fn lock_sources(
@@ -244,6 +285,19 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for Authority<'_, C> {
                 self.current.has_permission("finance.write"),
                 self.current.has_permission("finance.approve"),
             )?;
+            let selection = self.current.selection();
+            let workspace = selection.workspace();
+            if !matches!(selection.assignment().scope_kind, WorkScopeKind::Holding)
+                || workspace.branch_id.is_some()
+                || workspace.department_id.is_some()
+            {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "COMPANY_FINANCE_REQUIRED",
+                    "Use a Company finance assignment to post a service invoice.",
+                )
+                .into());
+            }
         }
         self.current.require_permission("module.finance.read")?;
         Ok(command_actor(self.current)?)
@@ -251,7 +305,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for Authority<'_, C> {
     async fn verify_command(
         &mut self,
         c: &mut PgConnection,
-        _: &CommandActor,
+        actor: &CommandActor,
         r: &WorkflowRequest,
         d: CommandDisposition,
     ) -> Result<(), Error> {
@@ -338,6 +392,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for Authority<'_, C> {
             // Generic invoices have no Field release lineage; the owner
             // command revalidates the persisted invoice and purchase below.
         } else if let Some(lineage) = &self.lineage {
+            require_post_scope(&self.post_scope)?;
             lineage.require_current(c).await?;
         } else {
             let finance = read_service_invoice_workspace(
@@ -361,6 +416,7 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for Authority<'_, C> {
             })?;
             let src = &finance.data().source;
             let row = &finance.data().invoice;
+            self.post_scope = Some(record_scope(row)?);
             let text = |k: &str| {
                 row.get(k)
                     .and_then(|v| v.as_str())
@@ -385,6 +441,13 @@ impl<C: Clock + Send + Sync> PgCommandAuthority for Authority<'_, C> {
                 .await?
                 .ok_or_else(changed)?,
             );
+        }
+        if let Some(target) = flow_command_target(&r.operation, &r.record_id, None) {
+            if target.kind == "invoice" && target.action == "post" {
+                let installed = post_installed();
+                let scope = require_post_scope(&self.post_scope)?;
+                require_target_eligible(actor, scope, &installed, &target)?;
+            }
         }
         if self.flow_assignment && d==CommandDisposition::Execute && !erpx_identity_access_server::public::journal_flow_participants::service_invoice_flow_administrator(c,self.current,self.clock.now().get()).await? {
             return Err(BusinessError::new(FailureKind::Forbidden,"FLOW_ADMIN_REQUIRED","A company administrator must assign workflow responsibilities.").into());
@@ -663,6 +726,7 @@ where
                         receipt_action: None,
                         generic_payment:false,
                         generic_invoice_admitted:false,
+                        post_scope: None,
                     };
                     let mut effects = Effects {
                         current,
@@ -779,6 +843,7 @@ pub(crate) fn service_receipt_create_authority<'a, C: Clock + Send + Sync>(
         receipt_action: Some(ReceiptAction::Create),
         generic_payment: false,
         generic_invoice_admitted: false,
+        post_scope: None,
     }
 }
 
@@ -804,6 +869,7 @@ pub(crate) fn generic_payment_authority<'a, C: Clock + Send + Sync>(
         receipt_action: Some(action),
         generic_payment: true,
         generic_invoice_admitted: false,
+        post_scope: None,
     }
 }
 
@@ -833,6 +899,7 @@ pub(crate) fn service_receipt_review_authority<'a, C: Clock + Send + Sync>(
         }),
         generic_payment: false,
         generic_invoice_admitted: false,
+        post_scope: None,
     }
 }
 
@@ -857,6 +924,7 @@ pub(crate) fn service_receipt_bank_authority<'a, C: Clock + Send + Sync>(
         receipt_action: Some(ReceiptAction::BankImport),
         generic_payment: false,
         generic_invoice_admitted: false,
+        post_scope: None,
     }
 }
 
@@ -879,6 +947,7 @@ pub(crate) fn service_invoice_flow_authority<'a, C: Clock + Send + Sync>(
         no_charge: false,
         generic_payment: false,
         generic_invoice_admitted: false,
+        post_scope: None,
     }
 }
 
@@ -901,5 +970,277 @@ pub(crate) fn service_no_charge_authority<'a, C: Clock + Send + Sync>(
         no_charge: true,
         generic_payment: false,
         generic_invoice_admitted: false,
+        post_scope: None,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn input_validate_requires_expected_version() {
+        let base = |expected_version| Input {
+            period_id: "period-1".to_owned(),
+            entry_date: "2026-01-15".to_owned(),
+            expected_version,
+            fx_rate: None,
+            attachment_set_ids: Vec::new(),
+        };
+        let error = base(None).validate().unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+        assert!(base(Some(2)).validate().is_ok());
+        assert_eq!(base(Some(0)).validate().unwrap_err().code, "VALIDATION_FAILED");
+    }
+
+    #[test]
+    fn post_installed_covers_invoice_post_only() {
+        let installed = post_installed();
+        assert!(installed.contains(FlowKind::Invoice, "post"));
+        assert!(!installed.contains(FlowKind::Journal, "post"));
+        assert!(!installed.contains(FlowKind::Invoice, "submit"));
+    }
+
+    #[test]
+    fn missing_post_scope_fails_closed() {
+        let error = require_post_scope(&None).unwrap_err();
+        assert_eq!(error.code, "INVOICE_SOURCE_CHANGED");
+        let scope = CommandEventScope {
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: CommandField::Null,
+            department_id: CommandField::Null,
+        };
+        assert_eq!(require_post_scope(&Some(scope.clone())).unwrap(), &scope);
+    }
+
+    #[test]
+    fn post_installed_gate_rejects_non_post_targets() {
+        let mut row = BTreeMap::new();
+        row.insert("company_id".to_owned(), serde_json::json!("company-1"));
+        let scope = record_scope(&row).unwrap();
+        let actor = invoice_actor("company-1", "holding", None, authority());
+        let installed = post_installed();
+        let target = |kind: &str, id: &str, action: &str| FlowCommandTarget {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            action: action.to_owned(),
+        };
+        assert_eq!(
+            require_target_eligible(
+                &actor,
+                &scope,
+                &installed,
+                &target("invoice", "field-invoice-1", "post")
+            )
+            .unwrap(),
+            FlowKind::Invoice
+        );
+        for candidate in [
+            target("journal", "field-invoice-1", "post"),
+            target("invoice", "field-invoice-1", "settle"),
+            target("invoice", "field-invoice-1", "create"),
+        ] {
+            assert_eq!(
+                require_target_eligible(&actor, &scope, &installed, &candidate)
+                    .unwrap_err()
+                    .code,
+                "FLOW_ACTION_NOT_INSTALLED",
+                "{} {} {}",
+                candidate.kind,
+                candidate.id,
+                candidate.action
+            );
+        }
+        for candidate in [
+            target("invoice", "", "post"),
+            target("invoice", "field-invoice-1", ""),
+        ] {
+            assert_eq!(
+                require_target_eligible(&actor, &scope, &installed, &candidate)
+                    .unwrap_err()
+                    .code,
+                "FLOW_ACTION_UNAVAILABLE",
+                "{} {} {}",
+                candidate.kind,
+                candidate.id,
+                candidate.action
+            );
+        }
+    }
+
+    #[test]
+    fn post_target_covers_invoice_post_and_service_no_charge() {
+        for operation in ["finance.invoice.post", "finance.service-no-charge.confirm"] {
+            assert_eq!(
+                flow_command_target(operation, "field-invoice-1", None),
+                Some(FlowCommandTarget {
+                    kind: "invoice".to_owned(),
+                    id: "field-invoice-1".to_owned(),
+                    action: "post".to_owned(),
+                }),
+                "{operation}"
+            );
+        }
+        for operation in ["flow.assign", "finance.payment.create", "finance.payment.approve"] {
+            assert_eq!(
+                flow_command_target(operation, "field-invoice-1", None),
+                None,
+                "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_scope_reads_real_invoice_row_as_company_record() {
+        let mut row = BTreeMap::new();
+        for (key, value) in [
+            ("id", serde_json::json!("field-invoice-key-1")),
+            ("company_id", serde_json::json!("company-1")),
+            ("party_id", serde_json::json!("party-1")),
+            ("kind", serde_json::json!("receivable")),
+            ("invoice_number", serde_json::json!("INV-1")),
+            ("invoice_date", serde_json::json!("2026-01-01")),
+            ("currency", serde_json::json!("THB")),
+            ("source_type", serde_json::json!("field_service")),
+            ("status", serde_json::json!("draft")),
+        ] {
+            row.insert(key.to_owned(), value);
+        }
+        let scope = record_scope(&row).unwrap();
+        assert_eq!(scope.company_id, CompanyId::new("company-1").unwrap());
+        assert_eq!(scope.branch_id, CommandField::Null);
+        assert_eq!(scope.department_id, CommandField::Null);
+    }
+
+    #[test]
+    fn record_scope_fails_closed_on_unknown_shape() {
+        assert_eq!(
+            record_scope(&BTreeMap::new()).unwrap_err().code,
+            "INVOICE_SOURCE_CHANGED"
+        );
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(1),
+            serde_json::json!(""),
+        ] {
+            let mut row = BTreeMap::new();
+            row.insert("company_id".to_owned(), value);
+            assert!(record_scope(&row).is_err());
+        }
+        for value in [serde_json::json!(1), serde_json::json!("")] {
+            let mut row = BTreeMap::new();
+            row.insert("company_id".to_owned(), serde_json::json!("company-1"));
+            row.insert("branch_id".to_owned(), value);
+            assert_eq!(
+                record_scope(&row).unwrap_err().code,
+                "INVOICE_SOURCE_CHANGED"
+            );
+        }
+        let mut row = BTreeMap::new();
+        row.insert("company_id".to_owned(), serde_json::json!("company-1"));
+        row.insert("branch_id".to_owned(), serde_json::json!("branch-1"));
+        row.insert("department_id".to_owned(), serde_json::Value::Null);
+        let scope = record_scope(&row).unwrap();
+        assert_eq!(scope.branch_id, CommandField::Value("branch-1".to_owned()));
+        assert_eq!(scope.department_id, CommandField::Null);
+    }
+
+    fn invoice_actor(
+        company: &str,
+        scope_kind: &str,
+        node: Option<&str>,
+        authority: CommandField<WorkAuthority>,
+    ) -> CommandActor {
+        use erpx_platform_shared_server::public::AssignmentId;
+        CommandActor {
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: "manager".to_owned(),
+            company_id: CompanyId::new(company).unwrap(),
+            branch_id: CommandField::Omitted,
+            department_id: CommandField::Omitted,
+            authority,
+            iam: CommandField::Omitted,
+            assignment_scope_kind: scope_kind.to_owned(),
+            assignment_scope_node_id: node.map(str::to_owned),
+        }
+    }
+
+    fn authority() -> CommandField<WorkAuthority> {
+        CommandField::Value(WorkAuthority {
+            session_id: "session-1".to_owned(),
+            revision: 1,
+            assignment_version: 1,
+        })
+    }
+
+    #[test]
+    fn company_only_invoice_post_requires_company_wide_assignment() {
+        let mut row = BTreeMap::new();
+        row.insert("company_id".to_owned(), serde_json::json!("company-1"));
+        let scope = record_scope(&row).unwrap();
+        let installed = post_installed();
+        let target = FlowCommandTarget {
+            kind: "invoice".to_owned(),
+            id: "field-invoice-1".to_owned(),
+            action: "post".to_owned(),
+        };
+        assert!(
+            require_target_eligible(
+                &invoice_actor("company-1", "holding", None, authority()),
+                &scope,
+                &installed,
+                &target
+            )
+            .is_ok()
+        );
+        for actor in [
+            invoice_actor("company-1", "branch", Some("branch-1"), authority()),
+            invoice_actor("company-1", "department", Some("dept-1"), authority()),
+            invoice_actor("company-2", "holding", None, authority()),
+        ] {
+            let error = require_target_eligible(&actor, &scope, &installed, &target).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        }
+        for actor in [
+            invoice_actor("company-1", "holding", Some("branch-1"), authority()),
+            invoice_actor("company-1", "branch", None, authority()),
+            invoice_actor("company-1", "holding", None, CommandField::Omitted),
+            invoice_actor("company-1", "holding", None, CommandField::Null),
+        ] {
+            let error = require_target_eligible(&actor, &scope, &installed, &target).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_AUTHORITY_REQUIRED");
+        }
+    }
+
+    #[test]
+    fn branch_invoice_post_requires_matching_branch_node() {
+        let mut row = BTreeMap::new();
+        row.insert("company_id".to_owned(), serde_json::json!("company-1"));
+        row.insert("branch_id".to_owned(), serde_json::json!("branch-1"));
+        let scope = record_scope(&row).unwrap();
+        let installed = post_installed();
+        let target = FlowCommandTarget {
+            kind: "invoice".to_owned(),
+            id: "field-invoice-1".to_owned(),
+            action: "post".to_owned(),
+        };
+        assert!(
+            require_target_eligible(
+                &invoice_actor("company-1", "branch", Some("branch-1"), authority()),
+                &scope,
+                &installed,
+                &target
+            )
+            .is_ok()
+        );
+        for actor in [
+            invoice_actor("company-1", "branch", Some("branch-2"), authority()),
+            invoice_actor("company-1", "department", Some("dept-1"), authority()),
+        ] {
+            let error = require_target_eligible(&actor, &scope, &installed, &target).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        }
     }
 }

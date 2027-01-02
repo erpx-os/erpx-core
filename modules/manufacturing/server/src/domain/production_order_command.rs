@@ -42,7 +42,10 @@ impl OrderAction {
     /// (`/manufacturing/orders/{id}/{action}`); the retained application fails
     /// closed with `NATIVE_MANUFACTURING_REQUIRED` if one reaches it.
     pub fn is_native_owned(self) -> bool {
-        matches!(self, Self::Issue | Self::PassQc | Self::Cancel | Self::Scrap)
+        matches!(
+            self,
+            Self::Issue | Self::PassQc | Self::Cancel | Self::Scrap
+        )
     }
 
     /// Next order status from the retained application. Native-owned actions
@@ -195,7 +198,8 @@ impl OrderCommand {
             field("action", text(self.action.as_str())),
             field("expectedVersion", self.expected_version.to_string()),
         ];
-        let ids = serde_json::to_string(&self.attachment_set_ids).unwrap_or_else(|_| "[]".to_owned());
+        let ids =
+            serde_json::to_string(&self.attachment_set_ids).unwrap_or_else(|_| "[]".to_owned());
         let entry = || {
             self.entry_date
                 .as_ref()
@@ -228,17 +232,32 @@ impl OrderCommand {
                         )
                     })
                     .collect();
-                parts.push(field("materialLotAllocations", format!("[{}]", allocations.join(","))));
+                parts.push(field(
+                    "materialLotAllocations",
+                    format!("[{}]", allocations.join(",")),
+                ));
                 parts.push(field("attachmentSetIds", ids));
             }
             OrderAction::Report => {
                 let report = self.report.as_ref();
                 let milli = |value: Option<i64>| text(&milli_string(value.unwrap_or(0)));
                 let minor = |value: Option<i64>| text(&minor_string(value.unwrap_or(0)));
-                parts.push(field("outputQuantity", milli(report.map(|item| item.output_milli))));
-                parts.push(field("scrapQuantity", milli(report.map(|item| item.scrap_milli))));
-                parts.push(field("laborCost", minor(report.map(|item| item.labor_minor))));
-                parts.push(field("overheadCost", minor(report.map(|item| item.overhead_minor))));
+                parts.push(field(
+                    "outputQuantity",
+                    milli(report.map(|item| item.output_milli)),
+                ));
+                parts.push(field(
+                    "scrapQuantity",
+                    milli(report.map(|item| item.scrap_milli)),
+                ));
+                parts.push(field(
+                    "laborCost",
+                    minor(report.map(|item| item.labor_minor)),
+                ));
+                parts.push(field(
+                    "overheadCost",
+                    minor(report.map(|item| item.overhead_minor)),
+                ));
                 parts.push(field("reason", text(&self.reason)));
                 parts.push(field("attachmentSetIds", ids));
                 if let Some(entry_date) = entry() {
@@ -259,7 +278,8 @@ impl OrderCommand {
                     .output_lot_allocations
                     .iter()
                     .map(|item| {
-                        let mut parts = vec![field("quantity", text(&milli_string(item.quantity_milli)))];
+                        let mut parts =
+                            vec![field("quantity", text(&milli_string(item.quantity_milli)))];
                         if let Some(lot_code) = &item.lot_code {
                             parts.push(field("lotCode", text(lot_code)));
                         }
@@ -272,21 +292,34 @@ impl OrderCommand {
                         format!("{{{}}}", parts.join(","))
                     })
                     .collect();
-                parts.push(field("outputLotAllocations", format!("[{}]", allocations.join(","))));
+                parts.push(field(
+                    "outputLotAllocations",
+                    format!("[{}]", allocations.join(",")),
+                ));
             }
             OrderAction::CompleteOperation => {
                 let operation = self.operation.as_ref();
                 parts.push(field(
                     "operationId",
-                    text(operation.map(|item| item.operation_id.as_str()).unwrap_or_default()),
+                    text(
+                        operation
+                            .map(|item| item.operation_id.as_str())
+                            .unwrap_or_default(),
+                    ),
                 ));
                 parts.push(field(
                     "laborMinutes",
-                    operation.map(|item| item.labor_minutes).unwrap_or(0).to_string(),
+                    operation
+                        .map(|item| item.labor_minutes)
+                        .unwrap_or(0)
+                        .to_string(),
                 ));
                 parts.push(field(
                     "machineMinutes",
-                    operation.map(|item| item.machine_minutes).unwrap_or(0).to_string(),
+                    operation
+                        .map(|item| item.machine_minutes)
+                        .unwrap_or(0)
+                        .to_string(),
                 ));
                 parts.push(field("reason", text(&self.reason)));
                 if let Some(entry_date) = entry() {
@@ -341,7 +374,11 @@ impl ProductionOrderActor {
         self.permissions.iter().any(|value| value == permission)
     }
 
-    fn require_permission(&self, permission: &str, now: TimestampMillis) -> Result<(), BusinessError> {
+    fn require_permission(
+        &self,
+        permission: &str,
+        now: TimestampMillis,
+    ) -> Result<(), BusinessError> {
         if !self.has_permission(permission) {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
@@ -387,7 +424,11 @@ pub fn request_invalid() -> BusinessError {
 }
 
 pub fn order_not_found() -> BusinessError {
-    BusinessError::new(FailureKind::NotFound, "MANUFACTURING_ORDER_NOT_FOUND", "Order not found.")
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MANUFACTURING_ORDER_NOT_FOUND",
+        "Order not found.",
+    )
 }
 
 pub fn operation_not_found() -> BusinessError {
@@ -399,7 +440,11 @@ pub fn operation_not_found() -> BusinessError {
 }
 
 pub fn version_conflict() -> BusinessError {
-    BusinessError::new(FailureKind::Conflict, "CONFLICT", "Order changed. Reload and retry.")
+    BusinessError::new(
+        FailureKind::Conflict,
+        "CONFLICT",
+        "Order changed. Reload and retry.",
+    )
 }
 
 pub fn independent_conflict() -> BusinessError {
@@ -411,7 +456,11 @@ pub fn independent_conflict() -> BusinessError {
 }
 
 pub fn invalid_transition(message: &'static str) -> BusinessError {
-    BusinessError::new(FailureKind::Conflict, "INVALID_MANUFACTURING_TRANSITION", message)
+    BusinessError::new(
+        FailureKind::Conflict,
+        "INVALID_MANUFACTURING_TRANSITION",
+        message,
+    )
 }
 
 pub fn native_required() -> BusinessError {
@@ -468,7 +517,7 @@ fn decimal_to_minor(value: &str, places: usize) -> Option<i64> {
     };
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > places
+        || fraction.chars().count() > places
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
     {
         return None;
@@ -489,7 +538,8 @@ fn valid_date(value: &str) -> bool {
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;
     }
-    let digits = |range: std::ops::Range<usize>| value[range].bytes().all(|byte| byte.is_ascii_digit());
+    let digits =
+        |range: std::ops::Range<usize>| value[range].bytes().all(|byte| byte.is_ascii_digit());
     if !(digits(0..4) && digits(5..7) && digits(8..10)) {
         return false;
     }
@@ -500,7 +550,20 @@ fn valid_date(value: &str) -> bool {
         return false;
     }
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     day <= days[(month - 1) as usize]
 }
 
@@ -550,7 +613,9 @@ fn reason(value: Option<&Value>) -> Result<String, BusinessError> {
 }
 
 fn attachment_ids(value: Option<&Value>) -> Result<Vec<String>, BusinessError> {
-    let Some(array) = value else { return Ok(Vec::new()) };
+    let Some(array) = value else {
+        return Ok(Vec::new());
+    };
     let items = array.as_array().ok_or_else(request_invalid)?;
     if items.len() > 10 {
         return Err(request_invalid());
@@ -558,7 +623,10 @@ fn attachment_ids(value: Option<&Value>) -> Result<Vec<String>, BusinessError> {
     items
         .iter()
         .map(|item| {
-            let text = item.as_str().filter(|text| !text.is_empty()).ok_or_else(request_invalid)?;
+            let text = item
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .ok_or_else(request_invalid)?;
             Ok(text.to_owned())
         })
         .collect()
@@ -566,7 +634,10 @@ fn attachment_ids(value: Option<&Value>) -> Result<Vec<String>, BusinessError> {
 
 fn entry_date(value: Option<&Value>) -> Result<Option<String>, BusinessError> {
     let Some(raw) = value else { return Ok(None) };
-    let text = raw.as_str().filter(|text| valid_date(text)).ok_or_else(request_invalid)?;
+    let text = raw
+        .as_str()
+        .filter(|text| valid_date(text))
+        .ok_or_else(request_invalid)?;
     Ok(Some(text.to_owned()))
 }
 
@@ -634,12 +705,14 @@ pub fn parse_order_command(raw: &Value) -> Result<OrderCommand, BusinessError> {
                         .and_then(Value::as_str)
                         .and_then(qty_to_milli)
                         .ok_or_else(request_invalid)?;
-                    command.material_lot_allocations.push(MaterialLotAllocation {
-                        product_id: product_id.to_owned(),
-                        lot_id: lot_id.to_owned(),
-                        quantity_milli: quantity,
-                        balance_version: positive_int(allocation.get("balanceVersion"))?,
-                    });
+                    command
+                        .material_lot_allocations
+                        .push(MaterialLotAllocation {
+                            product_id: product_id.to_owned(),
+                            lot_id: lot_id.to_owned(),
+                            quantity_milli: quantity,
+                            balance_version: positive_int(allocation.get("balanceVersion"))?,
+                        });
                 }
             }
         }
@@ -738,14 +811,24 @@ mod tests {
             "action": "report", "expectedVersion": 3, "outputQuantity": "12.5",
             "scrapQuantity": "0.25", "laborCost": "10.5", "overheadCost": "2",
             "reason": "report the finished output", "entryDate": "2026-12-11"
-        })).unwrap();
-        assert_eq!(report.report, Some(ReportInput { output_milli: 12_500, scrap_milli: 250, labor_minor: 1_050, overhead_minor: 200 }));
+        }))
+        .unwrap();
+        assert_eq!(
+            report.report,
+            Some(ReportInput {
+                output_milli: 12_500,
+                scrap_milli: 250,
+                labor_minor: 1_050,
+                overhead_minor: 200
+            })
+        );
         assert_eq!(report.attachment_purpose(), Some("run_report_evidence"));
 
         let complete = parse_order_command(&json!({
             "action": "complete-operation", "expectedVersion": 4, "operationId": "op-1",
             "laborMinutes": 30, "machineMinutes": 0, "reason": "finish the routing step"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(complete.operation.unwrap().operation_id, "op-1");
     }
 
@@ -763,7 +846,10 @@ mod tests {
             json!({"action": "issue", "expectedVersion": 1, "reason": "long enough reason", "materialLotAllocations": [{"productId": "p", "lotId": "l", "quantity": "1", "balanceVersion": 0}]}),
         ] {
             let error = parse_order_command(&invalid).unwrap_err();
-            assert_eq!(error.code, "MANUFACTURING_ORDER_REQUEST_INVALID", "{invalid}");
+            assert_eq!(
+                error.code, "MANUFACTURING_ORDER_REQUEST_INVALID",
+                "{invalid}"
+            );
         }
     }
 
@@ -771,21 +857,34 @@ mod tests {
     fn purchased_facts_match_the_retained_adapter() {
         let scrap = parse_order_command(&json!({
             "action": "scrap", "expectedVersion": 1, "reason": "scrap the failed output"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(scrap.permission(), "records.review");
         assert_eq!(scrap.purpose(), "settle-existing");
         assert_eq!(
             scrap.capabilities(),
-            vec!["manufacturing.execution", "quality.production", "manufacturing.costs", "finance.production-costing"]
+            vec![
+                "manufacturing.execution",
+                "quality.production",
+                "manufacturing.costs",
+                "finance.production-costing"
+            ]
         );
         assert!(scrap.action.is_native_owned());
 
         let pass_qc = parse_order_command(&json!({
             "action": "pass-qc", "expectedVersion": 1, "reason": "accept the reported output"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             pass_qc.capabilities(),
-            vec!["manufacturing.execution", "quality.production", "manufacturing.costs", "finance.production-costing", "inventory.stock-core"]
+            vec![
+                "manufacturing.execution",
+                "quality.production",
+                "manufacturing.costs",
+                "finance.production-costing",
+                "inventory.stock-core"
+            ]
         );
         assert_eq!(pass_qc.attachment_component_ref(), Some("qc-review"));
     }
@@ -803,7 +902,8 @@ mod tests {
             "id": "order-9", "action": "reserve", "expectedVersion": 2,
             "expiresAt": 1_900_000_000_000_i64, "reason": "reserve materials for the run",
             "attachmentSetIds": ["set-1"], "entryDate": "2026-12-11", "unknown": true
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             reserve_dated.canonical_wire(),
             "{\"action\":\"reserve\",\"expectedVersion\":2,\"expiresAt\":1900000000000,\"reason\":\"reserve materials for the run\",\"attachmentSetIds\":[\"set-1\"],\"entryDate\":\"2026-12-11\"}"
@@ -813,7 +913,8 @@ mod tests {
         let fail_qc = parse_order_command(&json!({
             "action": "fail-qc", "expectedVersion": 3, "reason": "reject the reported output",
             "outputLotAllocations": [{"quantity": "1.50", "lotCode": "LOT-1"}]
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             fail_qc.canonical_wire(),
             "{\"action\":\"fail-qc\",\"expectedVersion\":3,\"reason\":\"reject the reported output\",\"attachmentSetIds\":[],\"outputLotAllocations\":[{\"quantity\":\"1.5\",\"lotCode\":\"LOT-1\"}]}"
@@ -821,7 +922,8 @@ mod tests {
         let rework = parse_order_command(&json!({
             "action": "rework", "expectedVersion": 4, "reason": "send failed output back to work",
             "entryDate": "2026-12-12"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             rework.canonical_wire(),
             "{\"action\":\"rework\",\"expectedVersion\":4,\"reason\":\"send failed output back to work\",\"attachmentSetIds\":[],\"entryDate\":\"2026-12-12\",\"outputLotAllocations\":[]}"
@@ -831,7 +933,8 @@ mod tests {
         let complete = parse_order_command(&json!({
             "action": "complete-operation", "expectedVersion": 4, "operationId": "op-1",
             "laborMinutes": 30, "machineMinutes": 0, "reason": "finish the routing step"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             complete.canonical_wire(),
             "{\"action\":\"complete-operation\",\"expectedVersion\":4,\"operationId\":\"op-1\",\"laborMinutes\":30,\"machineMinutes\":0,\"reason\":\"finish the routing step\",\"attachmentSetIds\":[]}"
@@ -843,7 +946,8 @@ mod tests {
             "action": "report", "expectedVersion": 3, "outputQuantity": "12.500",
             "scrapQuantity": "0.25", "laborCost": "10.50", "overheadCost": "2",
             "reason": "report the finished output", "entryDate": "2026-12-11"
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             report.canonical_wire(),
             "{\"action\":\"report\",\"expectedVersion\":3,\"outputQuantity\":\"12.5\",\"scrapQuantity\":\"0.25\",\"laborCost\":\"10.5\",\"overheadCost\":\"2\",\"reason\":\"report the finished output\",\"attachmentSetIds\":[],\"entryDate\":\"2026-12-11\"}"

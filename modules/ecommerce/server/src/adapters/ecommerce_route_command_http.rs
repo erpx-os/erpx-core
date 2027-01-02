@@ -11,19 +11,17 @@
 //! Session, scope, purchase admission and the serializable owner unit
 //! remain composition duties behind those backends; this router never
 //! mints an actor, reads a database or falls back to TypeScript.
-use super::ecommerce_cart_http::{
-    EcommerceCartAbandonHttpRequest, EcommerceCartCreateHttpRequest, EcommerceCartHttpBackend,
-    EcommerceCartLineHttpRequest, parse_abandon, parse_cart, parse_line,
-};
+use super::ecommerce_cart_http::{parse_abandon, parse_cart, parse_line};
 use super::ecommerce_http::{
-    EcommerceChannelHttpRequest, EcommerceHttpBackend, EcommerceHttpResponse,
-    EcommerceReviewHttpRequest, bounded, error_response, parse_channel, parse_review,
-    unique_header, valid_command, valid_origin,
+    EcommerceCatalogHttpRequest, EcommerceChannelHttpRequest, EcommerceHttpBackend,
+    EcommerceHttpResponse, EcommerceReviewHttpRequest, bounded, error_response, parse_channel,
+    parse_review, unique_header, valid_command, valid_origin,
 };
 use super::ecommerce_listing_http::{
     EcommerceListingChangeHttpRequest, EcommerceListingCreateHttpRequest,
     EcommerceListingHttpBackend, parse_change, parse_create,
 };
+use crate::domain::cart::{AbandonCart, AddCartLine, CreateCart, valid_cart_identifier};
 use crate::domain::command::request_invalid;
 use crate::domain::ecommerce_route_command::{EcommerceRouteCommand, ecommerce_route_command};
 use erpx_platform_runtime_server::public::http_support::{
@@ -68,6 +66,27 @@ pub struct EcommerceRouteCheckoutActionHttpRequest<'a> {
 /// order/link/return facts checkout actions need. The router never
 /// invents a sales order, order version, fulfillment link or return id.
 pub trait EcommerceRouteCommandHttpBackend: Send + Sync {
+    fn create_cart<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: CreateCart,
+    ) -> EcommerceRouteCommandHttpFuture<'a>;
+
+    fn add_cart_line<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: AddCartLine,
+    ) -> EcommerceRouteCommandHttpFuture<'a>;
+
+    fn abandon_cart<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: AbandonCart,
+    ) -> EcommerceRouteCommandHttpFuture<'a>;
+
     fn create_checkout<'a>(
         &'a self,
         request: EcommerceRouteCheckoutCreateHttpRequest<'a>,
@@ -86,23 +105,58 @@ pub struct EcommerceRouteCommandHttpTarget {
     pub holding_slug: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
+    pub company_id: String,
     pub channel_backend: Arc<dyn EcommerceHttpBackend>,
     pub listing_backend: Arc<dyn EcommerceListingHttpBackend>,
-    pub cart_backend: Arc<dyn EcommerceCartHttpBackend>,
     pub route_backend: Arc<dyn EcommerceRouteCommandHttpBackend>,
 }
 
 pub struct EcommerceRouteCommandHttpState {
-    targets: BTreeMap<(String, String), EcommerceRouteCommandHttpTarget>,
+    targets: BTreeMap<(String, String, String), EcommerceRouteCommandHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
     target: &'a EcommerceRouteCommandHttpTarget,
     host: &'a str,
+    selection: Result<(), BusinessError>,
+}
+
+impl ParsedTarget<'_> {
+    async fn require_selection(&self, headers: &HeaderMap) -> Result<(), BusinessError> {
+        let Err(selection) = &self.selection else {
+            return Ok(());
+        };
+        let selection = selection.clone();
+        self.target
+            .channel_backend
+            .authenticate(EcommerceCatalogHttpRequest {
+                host: self.host,
+                holding_slug: &self.target.holding_slug,
+                headers,
+            })
+            .await?;
+        Err(selection)
+    }
 }
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+fn company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_COMPANY_REQUIRED",
+        "Select the Company before reading this Holding workspace.",
+    )
 }
 
 fn origin_forbidden() -> BusinessError {
@@ -136,6 +190,20 @@ fn stripped_bytes(body: &Value) -> Result<Vec<u8>, BusinessError> {
     serde_json::to_vec(body).map_err(|_| request_invalid())
 }
 
+fn cart_record_id(value: &str) -> Result<RecordId, BusinessError> {
+    if !valid_cart_identifier(value) {
+        return Err(request_invalid());
+    }
+    RecordId::new(value).map_err(|_| request_invalid())
+}
+
+fn checkout_record_id(value: &str) -> Result<RecordId, BusinessError> {
+    if value.chars().any(char::is_whitespace) {
+        return Err(request_invalid());
+    }
+    RecordId::new(value).map_err(|_| request_invalid())
+}
+
 fn finish(response: EcommerceHttpResponse, message: &'static str) -> Result<Value, BusinessError> {
     if !valid_command(&response.data) || !response.context.is_object() {
         return Err(receipt_invalid(message));
@@ -149,15 +217,23 @@ impl EcommerceRouteCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
                         || matches!(byte, b'_' | b'-')
                 })
                 || !valid_origin(&target.origin)
+                || target.company_id.is_empty()
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(configuration_invalid());
@@ -179,15 +255,40 @@ impl EcommerceRouteCommandHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let mut candidates = self
             .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+            .iter()
+            .filter(|((h, slug, _), _)| h == host && slug == holding_slug);
+        let Some((_, first)) = candidates.next() else {
+            return Err(missing());
+        };
+        let (target, selection) = match requested {
+            Some(company) => match self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            )) {
+                Some(target) => (target, Ok(())),
+                None => (first, Err(context_changed())),
+            },
+            None => {
+                if candidates.next().is_some() {
+                    (first, Err(company_required()))
+                } else {
+                    (first, Ok(()))
+                }
+            }
+        };
         let origin = unique_header(headers, "origin")?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
-        Ok(ParsedTarget { target, host })
+        Ok(ParsedTarget {
+            target,
+            host,
+            selection,
+        })
     }
 
     fn content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -236,15 +337,27 @@ impl EcommerceRouteCommandHttpState {
             return Err(request_invalid());
         }
         let found = self.target(headers, holding_slug)?;
+        if unique_header(headers, "origin")?.is_none()
+            || unique_header(headers, "sec-fetch-site")?.is_some_and(|site| site != "same-origin")
+        {
+            return Err(origin_forbidden());
+        }
         Self::content_type(headers)?;
         let key = Self::command_key(headers)?;
         if raw.len() > BODY_LIMIT {
             return Err(request_invalid());
         }
         let value: Value = serde_json::from_slice(raw).map_err(|_| request_invalid())?;
+        found.require_selection(headers).await?;
         let host = found.host;
         let slug = &found.target.holding_slug;
-        match ecommerce_route_command(&value)? {
+        let command = ecommerce_route_command(&value)?;
+        if matches!(&command, EcommerceRouteCommand::CheckoutCreate { .. })
+            && value.as_object().is_none_or(|object| object.len() != 5)
+        {
+            return Err(request_invalid());
+        }
+        match command {
             EcommerceRouteCommand::ListingCreate { body } => {
                 let listing = parse_create(&stripped_bytes(&body)?, key)?;
                 let validated = listing.validate()?;
@@ -356,20 +469,11 @@ impl EcommerceRouteCommandHttpState {
             }
             EcommerceRouteCommand::CartCreate { body } => {
                 let cart = parse_cart(&stripped_bytes(&body)?, key)?;
-                let validated = cart.validate()?;
+                cart.validate()?;
                 let response = found
                     .target
-                    .cart_backend
-                    .create_cart(EcommerceCartCreateHttpRequest {
-                        host,
-                        holding_slug: slug,
-                        key: cart.key.as_str(),
-                        channel_id: &validated.channel_id,
-                        party_id: &validated.party_id,
-                        warehouse_id: &validated.warehouse_id,
-                        currency: &validated.currency,
-                        headers,
-                    })
+                    .route_backend
+                    .create_cart(host, headers, cart)
                     .await?;
                 finish(
                     response,
@@ -377,23 +481,13 @@ impl EcommerceRouteCommandHttpState {
                 )
             }
             EcommerceRouteCommand::CartLine { cart_id, body } => {
-                let cart_id = RecordId::new(cart_id).map_err(|_| request_invalid())?;
+                let cart_id = cart_record_id(cart_id)?;
                 let command = parse_line(&stripped_bytes(&body)?, key, cart_id)?;
-                let validated = command.validate()?;
+                command.validate()?;
                 let response = found
                     .target
-                    .cart_backend
-                    .add_cart_line(EcommerceCartLineHttpRequest {
-                        host,
-                        holding_slug: slug,
-                        key: command.key.as_str(),
-                        cart_id: &validated.cart_id,
-                        listing_id: &validated.listing_id,
-                        listing_version: validated.listing_version,
-                        expected_version: validated.expected_version,
-                        quantity_milli: validated.quantity_milli,
-                        headers,
-                    })
+                    .route_backend
+                    .add_cart_line(host, headers, command)
                     .await?;
                 finish(
                     response,
@@ -401,21 +495,13 @@ impl EcommerceRouteCommandHttpState {
                 )
             }
             EcommerceRouteCommand::CartAbandon { cart_id, body } => {
-                let cart_id = RecordId::new(cart_id).map_err(|_| request_invalid())?;
+                let cart_id = cart_record_id(cart_id)?;
                 let command = parse_abandon(&stripped_bytes(&body)?, key, cart_id)?;
-                let validated = command.validate()?;
+                command.validate()?;
                 let response = found
                     .target
-                    .cart_backend
-                    .abandon_cart(EcommerceCartAbandonHttpRequest {
-                        host,
-                        holding_slug: slug,
-                        key: command.key.as_str(),
-                        cart_id: &validated.cart_id,
-                        expected_version: validated.expected_version,
-                        reason: &validated.reason,
-                        headers,
-                    })
+                    .route_backend
+                    .abandon_cart(host, headers, command)
                     .await?;
                 finish(
                     response,
@@ -428,6 +514,7 @@ impl EcommerceRouteCommandHttpState {
                 order_date,
                 due_date,
             } => {
+                cart_record_id(cart_id)?;
                 let response = found
                     .target
                     .route_backend
@@ -451,6 +538,7 @@ impl EcommerceRouteCommandHttpState {
                 checkout_id,
                 body: action_body,
             } => {
+                checkout_record_id(checkout_id)?;
                 let response = found
                     .target
                     .route_backend
@@ -472,7 +560,6 @@ impl EcommerceRouteCommandHttpState {
     }
 }
 
-/// Register one exact `host` + `holding_slug` dispatch target per Holding.
 pub fn ecommerce_route_command_http_router(
     targets: Vec<EcommerceRouteCommandHttpTarget>,
 ) -> Result<Router, BusinessError> {
@@ -502,17 +589,15 @@ async fn command_ecommerce_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::ecommerce_cart_http::{
-        EcommerceCheckoutActionHttpRequest, EcommerceCheckoutCreateHttpRequest,
-    };
     use crate::adapters::ecommerce_http::{EcommerceCatalogHttpRequest, EcommerceHttpFuture};
-    use erpx_platform_runtime_server::public::http_support::serve;
+    use erpx_platform_runtime_server::public::http_support::{HeaderValue, header, serve};
     use serde_json::json;
     use std::sync::Mutex;
 
     #[derive(Default)]
     struct Probe {
         seen: Mutex<Vec<String>>,
+        unauthenticated: bool,
     }
 
     fn ok() -> EcommerceHttpFuture<'static, EcommerceHttpResponse> {
@@ -536,6 +621,15 @@ mod tests {
             _request: EcommerceCatalogHttpRequest<'a>,
         ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
             self.record("catalog".into());
+            if self.unauthenticated {
+                return Box::pin(async {
+                    Err(BusinessError::new(
+                        FailureKind::Unauthenticated,
+                        "UNAUTHENTICATED",
+                        "Sign in before continuing.",
+                    ))
+                });
+            }
             ok()
         }
 
@@ -585,11 +679,14 @@ mod tests {
         }
     }
 
-    impl EcommerceCartHttpBackend for Probe {
+    impl EcommerceRouteCommandHttpBackend for Probe {
         fn create_cart<'a>(
             &'a self,
-            request: EcommerceCartCreateHttpRequest<'a>,
-        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            _: &'a str,
+            _: &'a HeaderMap,
+            command: CreateCart,
+        ) -> EcommerceRouteCommandHttpFuture<'a> {
+            let request = command.validate().unwrap();
             self.record(format!(
                 "cart-create:{}:{}:{}:{}",
                 request.channel_id, request.party_id, request.warehouse_id, request.currency
@@ -599,8 +696,11 @@ mod tests {
 
         fn add_cart_line<'a>(
             &'a self,
-            request: EcommerceCartLineHttpRequest<'a>,
-        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            _: &'a str,
+            _: &'a HeaderMap,
+            command: AddCartLine,
+        ) -> EcommerceRouteCommandHttpFuture<'a> {
+            let request = command.validate().unwrap();
             self.record(format!(
                 "cart-line:{}:{}:{}",
                 request.cart_id, request.listing_id, request.quantity_milli
@@ -610,8 +710,11 @@ mod tests {
 
         fn abandon_cart<'a>(
             &'a self,
-            request: EcommerceCartAbandonHttpRequest<'a>,
-        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            _: &'a str,
+            _: &'a HeaderMap,
+            command: AbandonCart,
+        ) -> EcommerceRouteCommandHttpFuture<'a> {
+            let request = command.validate().unwrap();
             self.record(format!(
                 "cart-abandon:{}:{}",
                 request.cart_id, request.expected_version
@@ -619,24 +722,6 @@ mod tests {
             ok()
         }
 
-        fn create_checkout<'a>(
-            &'a self,
-            _request: EcommerceCheckoutCreateHttpRequest<'a>,
-        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
-            self.record("checkout-subpath".into());
-            ok()
-        }
-
-        fn checkout_action<'a>(
-            &'a self,
-            _request: EcommerceCheckoutActionHttpRequest<'a>,
-        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
-            self.record("checkout-action-subpath".into());
-            ok()
-        }
-    }
-
-    impl EcommerceRouteCommandHttpBackend for Probe {
         fn create_checkout<'a>(
             &'a self,
             request: EcommerceRouteCheckoutCreateHttpRequest<'a>,
@@ -671,13 +756,17 @@ mod tests {
     }
 
     fn target(probe: Arc<Probe>) -> EcommerceRouteCommandHttpTarget {
+        target_for(probe, "company-1")
+    }
+
+    fn target_for(probe: Arc<Probe>, company_id: &str) -> EcommerceRouteCommandHttpTarget {
         EcommerceRouteCommandHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
             channel_backend: probe.clone(),
             listing_backend: probe.clone(),
-            cart_backend: probe.clone(),
             route_backend: probe,
         }
     }
@@ -691,6 +780,268 @@ mod tests {
             ecommerce_route_command_http_router(vec![target(probe.clone()), target(probe)])
                 .is_err()
         );
+    }
+
+    fn shop_state(companies: &[&str]) -> EcommerceRouteCommandHttpState {
+        let probe = Arc::new(Probe::default());
+        EcommerceRouteCommandHttpState::new(
+            companies
+                .iter()
+                .map(|c| target_for(probe.clone(), c))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn shop_headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                header::HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn shop_err(result: Result<ParsedTarget<'_>, BusinessError>) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        let probe = Arc::new(Probe::default());
+        assert!(ecommerce_route_command_http_router(vec![target(probe.clone())]).is_ok());
+        assert!(
+            ecommerce_route_command_http_router(vec![
+                target_for(probe.clone(), "company-1"),
+                target_for(probe.clone(), "company-2"),
+            ])
+            .is_ok()
+        );
+        assert!(
+            ecommerce_route_command_http_router(vec![
+                target_for(probe.clone(), "company-1"),
+                target_for(probe.clone(), "company-1"),
+            ])
+            .is_err()
+        );
+        assert!(ecommerce_route_command_http_router(vec![target_for(probe, "")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target() {
+        let multi = shop_state(&["company-1", "company-2"]);
+        let exact_headers = shop_headers(Some("company-2"));
+        let exact = multi.target(&exact_headers, "acme").unwrap();
+        assert_eq!(exact.target.company_id, "company-2");
+        assert!(exact.selection.is_ok());
+        let single = shop_state(&["company-1"]);
+        let only_headers = shop_headers(None);
+        let only = single.target(&only_headers, "acme").unwrap();
+        assert_eq!(only.target.company_id, "company-1");
+        assert!(only.selection.is_ok());
+    }
+
+    #[test]
+    fn selection_defers_mismatch_or_ambiguity_to_fallback_target() {
+        let multi = shop_state(&["company-1", "company-2"]);
+        let ambiguous_headers = shop_headers(None);
+        let ambiguous = multi.target(&ambiguous_headers, "acme").unwrap();
+        assert_eq!(ambiguous.target.company_id, "company-1");
+        let missing_company = ambiguous.selection.unwrap_err();
+        assert_eq!(missing_company.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing_company.kind, FailureKind::Conflict);
+        let forged_headers = shop_headers(Some("company-unknown"));
+        let forged = multi.target(&forged_headers, "acme").unwrap();
+        assert_eq!(forged.target.company_id, "company-1");
+        let forged = forged.selection.unwrap_err();
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = shop_state(&["company-1"]);
+        let mismatched_headers = shop_headers(Some("company-unknown"));
+        let mismatched = single.target(&mismatched_headers, "acme").unwrap();
+        assert_eq!(mismatched.target.company_id, "company-1");
+        let mismatched = mismatched.selection.unwrap_err();
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        let mut duplicate = shop_headers(Some("company-1"));
+        duplicate.append(
+            header::HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        assert_eq!(
+            shop_err(multi.target(&duplicate, "acme")).kind,
+            FailureKind::InvalidInput
+        );
+        let mut wrong_host = shop_headers(Some("company-1"));
+        wrong_host.insert(header::HOST, HeaderValue::from_static("unknown.example.test"));
+        assert_eq!(shop_err(single.target(&wrong_host, "acme")).code, "NOT_FOUND");
+        assert_eq!(
+            shop_err(multi.target(&shop_headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
+    }
+
+    fn gate_state(unauthenticated: bool) -> (EcommerceRouteCommandHttpState, Arc<Probe>) {
+        let probe = Arc::new(Probe {
+            unauthenticated,
+            ..Probe::default()
+        });
+        let state = EcommerceRouteCommandHttpState::new(vec![
+            target_for(probe.clone(), "company-1"),
+            target_for(probe.clone(), "company-2"),
+        ])
+        .unwrap();
+        (state, probe)
+    }
+
+    fn gate_headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = shop_headers(company);
+        headers.insert(header::ORIGIN, HeaderValue::from_static("https://acme.example.test"));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("idempotency-key"),
+            HeaderValue::from_static("key-one-1"),
+        );
+        headers
+    }
+
+    const GATE_BODY: &[u8] =
+        br#"{"entity":"channel","name":"Web shop","channelType":"web","configuration":{}}"#;
+
+    #[tokio::test]
+    async fn cart_writes_never_dispatch_on_forged_or_ambiguous_company() {
+        let (state, probe) = gate_state(true);
+        for company in [Some("foreign-company"), None] {
+            let mut headers = gate_headers(company);
+            for (name, value) in [
+                ("x-erpx-context-user", "forged-user"),
+                ("x-erpx-context-permissions", "commerce.read,commerce.sales"),
+                ("x-erpx-context-branch", "forged-branch"),
+            ] {
+                headers.insert(
+                    header::HeaderName::from_static(name),
+                    HeaderValue::from_static(value),
+                );
+            }
+            for command in [
+                r#"{"entity":"cart","channelId":"channel-1","partyId":"party-1","warehouseId":"warehouse-1","currency":"usd"}"#,
+                r#"{"entity":"cart-line","cartId":"cart-1","expectedVersion":1,"listingId":"listing-1","listingVersion":1,"quantity":"2"}"#,
+                r#"{"entity":"cart","id":"cart-1","action":"abandon","expectedVersion":2,"reason":"Customer cancelled"}"#,
+            ] {
+                let error = state
+                    .dispatch_inner(&headers, "acme", None, command.as_bytes())
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.kind, FailureKind::Unauthenticated);
+            }
+        }
+        assert_eq!(probe.seen.lock().unwrap().as_slice(), ["catalog"; 6]);
+    }
+
+    #[tokio::test]
+    async fn checkout_requires_origin_and_rejects_client_order_identity() {
+        let (state, probe) = gate_state(false);
+        let mut headers = gate_headers(Some("company-1"));
+        headers.remove(header::ORIGIN);
+        let checkout = br#"{"entity":"checkout","cartId":"cart-1","expectedVersion":1,"orderDate":"2026-03-01","dueDate":"2026-03-05"}"#;
+        assert_eq!(
+            state
+                .dispatch_inner(&headers, "acme", None, checkout)
+                .await
+                .unwrap_err()
+                .code,
+            "ORIGIN_FORBIDDEN"
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://acme.example.test"),
+        );
+        let forged = br#"{"entity":"checkout","cartId":"cart-1","expectedVersion":1,"orderDate":"2026-03-01","dueDate":"2026-03-05","salesOrderId":"forged"}"#;
+        assert!(
+            state
+                .dispatch_inner(&headers, "acme", None, forged)
+                .await
+                .is_err()
+        );
+        assert!(probe.seen.lock().unwrap().is_empty());
+        assert!(
+            state
+                .dispatch_inner(&headers, "acme", None, checkout)
+                .await
+                .is_ok()
+        );
+        assert_eq!(probe.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_forged_or_ambiguous_selection_never_reveals_409() {
+        let (state, probe) = gate_state(true);
+        for company in [Some("company-unknown"), None] {
+            let error = state
+                .dispatch_inner(&gate_headers(company), "acme", None, GATE_BODY)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+            assert_ne!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_ne!(error.code, "WORK_COMPANY_REQUIRED");
+        }
+        assert_eq!(
+            probe.seen.lock().unwrap().as_slice(),
+            ["catalog", "catalog"]
+        );
+    }
+
+    #[tokio::test]
+    async fn authenticated_forged_or_ambiguous_selection_defers_then_conflicts() {
+        let (state, probe) = gate_state(false);
+        let forged = state
+            .dispatch_inner(
+                &gate_headers(Some("company-unknown")),
+                "acme",
+                None,
+                GATE_BODY,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let ambiguous = state
+            .dispatch_inner(&gate_headers(None), "acme", None, GATE_BODY)
+            .await
+            .unwrap_err();
+        assert_eq!(ambiguous.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(ambiguous.kind, FailureKind::Conflict);
+        assert_eq!(
+            probe.seen.lock().unwrap().as_slice(),
+            ["catalog", "catalog"]
+        );
+        let single_probe = Arc::new(Probe::default());
+        let single = EcommerceRouteCommandHttpState::new(vec![target_for(
+            single_probe.clone(),
+            "company-1",
+        )])
+        .unwrap();
+        let mismatched = single
+            .dispatch_inner(
+                &gate_headers(Some("company-unknown")),
+                "acme",
+                None,
+                GATE_BODY,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        assert_eq!(single_probe.seen.lock().unwrap().as_slice(), ["catalog"]);
     }
 
     fn post(body: &str) -> String {
@@ -788,5 +1139,118 @@ mod tests {
         );
         assert!(seen[9].contains("\"approve-order\""), "{seen:?}");
         assert!(!seen[9].contains("entity"), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn dispatch_denies_malformed_cart_ids_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let router =
+            ecommerce_route_command_http_router(vec![target(probe.clone())]).expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        for cart_id in ["bad id", "a/b", "..", "../cart-1", "a\\b", " cart-1"] {
+            let line = json!({
+                "entity": "cart-line",
+                "cartId": cart_id,
+                "expectedVersion": 1,
+                "listingId": "listing-1",
+                "listingVersion": 1,
+                "quantity": "2"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&line)).await;
+            assert_eq!(status, 422, "{line} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+            let abandon = json!({
+                "entity": "cart",
+                "id": cart_id,
+                "action": "abandon",
+                "expectedVersion": 2,
+                "reason": "Customer cancelled"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&abandon)).await;
+            assert_eq!(status, 422, "{abandon} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+            let checkout = json!({
+                "entity": "checkout",
+                "cartId": cart_id,
+                "expectedVersion": 1,
+                "orderDate": "2026-03-01",
+                "dueDate": "2026-03-05"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&checkout)).await;
+            assert_eq!(status, 422, "{checkout} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+        }
+        server.abort();
+        assert!(probe.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_denies_malformed_checkout_ids_before_backend() {
+        let probe = Arc::new(Probe::default());
+        let router =
+            ecommerce_route_command_http_router(vec![target(probe.clone())]).expect("router");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
+        let denied = vec![
+            "".to_owned(),
+            "   ".to_owned(),
+            "bad id".to_owned(),
+            " checkout-1".to_owned(),
+            "checkout-1 ".to_owned(),
+            format!("bad{}id", char::from_u32(9).unwrap()),
+            format!("bad{}id", char::from_u32(1).unwrap()),
+            "x".repeat(201),
+        ];
+        for checkout_id in &denied {
+            let body = json!({
+                "entity": "checkout",
+                "id": checkout_id,
+                "action": "approve-order",
+                "expectedVersion": 1,
+                "reason": "Order approved"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&body)).await;
+            assert_eq!(status, 422, "{body} -> {text}");
+            assert!(text.contains("ECOMMERCE_REQUEST_INVALID"), "{text}");
+        }
+        assert!(probe.seen.lock().unwrap().is_empty());
+        let backslash = format!("a{}b", char::from_u32(92).unwrap());
+        let allowed = vec![backslash.clone(), "a/b".to_owned(), "..".to_owned()];
+        for checkout_id in &allowed {
+            let body = json!({
+                "entity": "checkout",
+                "id": checkout_id,
+                "action": "approve-order",
+                "expectedVersion": 1,
+                "reason": "Order approved"
+            })
+            .to_string();
+            let (status, text) = roundtrip(addr, post(&body)).await;
+            assert_eq!(status, 200, "{body} -> {text}");
+        }
+        server.abort();
+        let seen = probe.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(
+            seen[0].starts_with(&format!("route-checkout-action:{backslash}:")),
+            "{seen:?}"
+        );
+        assert!(seen[1].starts_with("route-checkout-action:a/b:"), "{seen:?}");
+        assert!(seen[2].starts_with("route-checkout-action:..:"), "{seen:?}");
     }
 }

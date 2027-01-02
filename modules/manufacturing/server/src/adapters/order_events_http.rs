@@ -7,9 +7,7 @@
 //! immutable history projection.
 
 use crate::adapters::order_events_postgres::PgOrderEventsRead;
-use crate::application::order_events::{
-    OrderEventsHandler, OrderEventsQuery, OrderEventsRead,
-};
+use crate::application::order_events::{OrderEventsHandler, OrderEventsQuery, OrderEventsRead};
 use crate::domain::order_events::validate_order;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Response, Router, State,
@@ -54,10 +52,10 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.chars().count() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -123,8 +121,16 @@ fn handlers(reader: Arc<dyn OrderEventsRead>) -> TargetHandlers {
 }
 
 /// Build from one owner pool shared by all targets.
-pub fn router(pool: DatabasePool, targets: Vec<OrderEventsTarget>) -> Result<Router, BusinessError> {
-    router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<OrderEventsTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings(
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+    )
 }
 
 /// Build with one owner reader per target/pool, keyed by `(host, holding_slug)`.
@@ -286,20 +292,23 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     async fn serve_probe() -> (u16, tokio::task::JoinHandle<()>) {
         serve_with(Arc::new(Probe)).await
     }
 
-    async fn serve_with(
-        reader: Arc<dyn OrderEventsRead>,
-    ) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve_with(reader: Arc<dyn OrderEventsRead>) -> (u16, tokio::task::JoinHandle<()>) {
         let router = router_with_reader(reader, vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 
@@ -492,11 +501,7 @@ mod tests {
                 .to_owned(),
         )
         .await;
-        let empty_history = http_raw(
-            addr,
-            request("order-empty", "acme.example.test"),
-        )
-        .await;
+        let empty_history = http_raw(addr, request("order-empty", "acme.example.test")).await;
         let control_order_id = http_raw(
             addr,
             "GET /api/v1/holdings/acme/production/orders/bad%00id/events HTTP/1.1\r\n\
@@ -547,26 +552,46 @@ mod tests {
         let probe = Arc::new(Probe);
         let long_slug = "a".repeat(129);
         for target in [
-            OrderEventsTarget { host: String::new(), holding_slug: "acme".into() },
-            OrderEventsTarget { host: "acme.example.test".into(), holding_slug: String::new() },
-            OrderEventsTarget { host: "acme.example.test".into(), holding_slug: "Acme".into() },
-            OrderEventsTarget { host: "acme.example.test".into(), holding_slug: "acme!".into() },
-            OrderEventsTarget { host: "acme.example.test".into(), holding_slug: long_slug },
+            OrderEventsTarget {
+                host: String::new(),
+                holding_slug: "acme".into(),
+            },
+            OrderEventsTarget {
+                host: "acme.example.test".into(),
+                holding_slug: String::new(),
+            },
+            OrderEventsTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "Acme".into(),
+            },
+            OrderEventsTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme!".into(),
+            },
+            OrderEventsTarget {
+                host: "acme.example.test".into(),
+                holding_slug: long_slug,
+            },
         ] {
             let error = router_with_reader(probe.clone(), vec![target]).unwrap_err();
             assert_eq!(error.code, "MANUFACTURING_ORDER_EVENTS_CONFIG_INVALID");
-            assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+            assert_eq!(
+                error.message,
+                "Use exact distinct registered Holding targets."
+            );
             assert_eq!(error.kind, FailureKind::InvalidInput);
         }
         for slug in ["a".repeat(128), "acme_1-x".to_owned()] {
-            assert!(router_with_reader(
-                probe.clone(),
-                vec![OrderEventsTarget {
-                    host: "acme.example.test".into(),
-                    holding_slug: slug,
-                }],
-            )
-            .is_ok());
+            assert!(
+                router_with_reader(
+                    probe.clone(),
+                    vec![OrderEventsTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: slug,
+                    }],
+                )
+                .is_ok()
+            );
         }
     }
 
@@ -577,7 +602,10 @@ mod tests {
         for targets in [vec![target(), target()], vec![]] {
             let error = router_with_reader(probe.clone(), targets).unwrap_err();
             assert_eq!(error.code, "MANUFACTURING_ORDER_EVENTS_CONFIG_INVALID");
-            assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+            assert_eq!(
+                error.message,
+                "Use exact distinct registered Holding targets."
+            );
             assert_eq!(error.kind, FailureKind::InvalidInput);
         }
     }

@@ -12,6 +12,8 @@ pub(crate) mod record_source;
 
 pub(crate) mod operations_http;
 
+pub mod operations_plan_execute;
+
 pub(crate) mod staff_task_owner;
 pub(crate) mod staff_task_sources;
 
@@ -49,3 +51,4 @@ pub mod native_task_projection_source;
 pub mod native_people_core_ports;
 pub mod native_hr_settings_ports;
 pub mod self_service_staff;
+pub mod native_field_operations_loopback;

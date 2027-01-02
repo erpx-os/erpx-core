@@ -77,7 +77,7 @@ impl TemplateReadHandler {
             validate_identity(&assignment, "assignment")?;
             let scope = self.scope.fragment(actor);
             if scope.predicate.is_empty()
-                || scope.predicate.len() > 4096
+                || scope.predicate.chars().count() > 4096
                 || !scope
                     .predicate
                     .bytes()
@@ -92,7 +92,7 @@ impl TemplateReadHandler {
                 || scope
                     .binds
                     .iter()
-                    .any(|value| value.is_empty() || value.len() > crate::domain::routine_template_read::MAX_ID_BYTES)
+                    .any(|value| value.is_empty() || value.chars().count() > crate::domain::routine_template_read::MAX_ID_BYTES)
             {
                 return Err(BusinessError::invalid(
                     "OPERATIONS_ROUTINE_SCOPE_INVALID",

@@ -11,7 +11,8 @@ use crate::application::project_commands::{
 use crate::domain::project_commands::{
     DependencyFact, MilestoneCommandReceipt, ParentMilestone, ProjectCommandMilestone,
     ProjectCommandProject, SaveMilestonePlan, StoredMilestoneReceipt,
-    TransitionMilestonePlan, dependencies_incomplete, dependent_completed, dependency_changed,
+    TransitionMilestonePlan, children_open, dependencies_incomplete, dependent_completed,
+    dependency_changed,
     idempotency_conflict, member_required, missing_milestone, missing_project,
     prerequisite_still_used, source_changed, structure_frozen, transition_invalid,
 };
@@ -113,7 +114,7 @@ type MilestoneRow = (
     i64,
     Option<i64>,
 );
-const MILESTONE: &str = "SELECT id,company_id,project_id,parent_milestone_id,ordinal_position,\
+const MILESTONE: &str = "SELECT id,company_id,project_id,parent_milestone_id,ordinal_position::bigint,\
     title,description,due_at,owner_user_id,state,version,completed_at \
     FROM staff_project_milestones WHERE id=$1 AND company_id=$2 AND project_id=$3 FOR UPDATE";
 
@@ -337,16 +338,38 @@ async fn completed_successor(
     .await?)
 }
 
+async fn has_open_child(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    project_id: &str,
+    milestone_id: &str,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM staff_project_milestones \
+         WHERE company_id=$1 AND project_id=$2 AND parent_milestone_id=$3 \
+           AND state IN ('planned','in_progress'))",
+    )
+    .bind(company.as_str())
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
+struct ReceiptRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    request_fingerprint: &'a str,
+    record_id: &'a str,
+    authority_json: &'a str,
+    now: i64,
+}
+
 async fn write_receipt(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    request_fingerprint: &str,
-    record_id: &str,
+    req: &ReceiptRequest<'_>,
     result: &MilestoneCommandReceipt,
-    authority_json: &str,
-    now: i64,
 ) -> Result<(), Error> {
     let result_json = serde_json::to_string(result).map_err(|_| {
         BusinessError::new(
@@ -359,45 +382,49 @@ async fn write_receipt(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
          result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(actor_id)
-    .bind(request_fingerprint)
-    .bind(record_id)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.actor_id)
+    .bind(req.request_fingerprint)
+    .bind(req.record_id)
     .bind(result_json)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await
     .map_err(sql_error)?;
     Ok(())
 }
 
+struct AuditRequest<'a> {
+    command_id: &'a str,
+    operation: &'a str,
+    actor_id: &'a str,
+    assignment_id: &'a str,
+    record_id: &'a str,
+    record_version: i64,
+    authority_json: &'a str,
+    payload: &'a serde_json::Value,
+    now: i64,
+}
+
 async fn write_audit_outbox(
     connection: &mut PgConnection,
-    command_id: &str,
-    operation: &str,
-    actor_id: &str,
-    assignment_id: &str,
-    record_id: &str,
-    record_version: i64,
-    authority_json: &str,
-    payload: &serde_json::Value,
-    now: i64,
+    req: &AuditRequest<'_>,
 ) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,\
          record_id,record_version,purpose,created_at,authority_json) \
          VALUES(gen_random_uuid()::text,$1,$2,$3,$4,'project_milestone',$5,$6,$4,$7,$8)",
     )
-    .bind(command_id)
-    .bind(actor_id)
-    .bind(assignment_id)
-    .bind(operation)
-    .bind(record_id)
-    .bind(record_version)
-    .bind(now)
-    .bind(authority_json)
+    .bind(req.command_id)
+    .bind(req.actor_id)
+    .bind(req.assignment_id)
+    .bind(req.operation)
+    .bind(req.record_id)
+    .bind(req.record_version)
+    .bind(req.now)
+    .bind(req.authority_json)
     .execute(&mut *connection)
     .await?;
     sqlx::query(
@@ -405,12 +432,12 @@ async fn write_audit_outbox(
          aggregate_version,payload_json,created_at) \
          VALUES(gen_random_uuid()::text,$1,$2,'project_milestone',$3,$4,$5,$6)",
     )
-    .bind(command_id)
-    .bind(operation)
-    .bind(record_id)
-    .bind(record_version)
-    .bind(payload.to_string())
-    .bind(now)
+    .bind(req.command_id)
+    .bind(req.operation)
+    .bind(req.record_id)
+    .bind(req.record_version)
+    .bind(req.payload.to_string())
+    .bind(req.now)
     .execute(&mut *connection)
     .await?;
     Ok(())
@@ -430,8 +457,8 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         key: &str,
     ) -> Result<Option<StoredMilestoneReceipt>, Error> {
         serializable_checked(&mut *self.connection).await?;
-        sqlx::query_as::<_, (String, String, String, Option<String>)>(
-            "SELECT operation,record_id,request_hash,result_json FROM command_receipts \
+        sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
+            "SELECT operation,record_id,request_hash,result_json,authority_json FROM command_receipts \
              WHERE command_id=$1",
         )
         .bind(key)
@@ -439,11 +466,12 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         .await
         .map(|row| {
             row.map(
-                |(operation, record_id, request_fingerprint, result_json)| StoredMilestoneReceipt {
+                |(operation, record_id, request_fingerprint, result_json, authority_json)| StoredMilestoneReceipt {
                     operation,
                     record_id,
                     request_fingerprint,
                     result_json,
+                    authority_json,
                 },
             )
         })
@@ -607,6 +635,16 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         completed_successor(&mut *self.connection, company, project_id, milestone_id).await
     }
 
+    pub async fn has_open_child(
+        &mut self,
+        company: &CompanyId,
+        project_id: &str,
+        milestone_id: &str,
+    ) -> Result<bool, Error> {
+        serializable_checked(&mut *self.connection).await?;
+        has_open_child(&mut *self.connection, company, project_id, milestone_id).await
+    }
+
     pub async fn save(&mut self, plan: SaveMilestonePlan) -> Result<MilestoneCommandReceipt, Error> {
         serializable_checked(&mut *self.connection).await?;
         sqlx::query(
@@ -687,6 +725,17 @@ impl<'a> PgProjectMilestoneCommands<'a> {
             }
         }
         if !plan.depends_on_milestone_ids.is_empty() {
+            if plan
+                .depends_on_milestone_ids
+                .iter()
+                .any(|id| id == &plan.milestone_id)
+            {
+                return Err(BusinessError::invalid(
+                    "PROJECT_DEPENDENCY_CYCLE",
+                    "A milestone cannot depend on itself.",
+                )
+                .into());
+            }
             let facts = dependency_facts(
                 &mut *self.connection,
                 &plan.company_id,
@@ -694,10 +743,19 @@ impl<'a> PgProjectMilestoneCommands<'a> {
                 &plan.depends_on_milestone_ids,
             )
             .await?;
-            if facts.len() != plan.depends_on_milestone_ids.len()
-                || facts.iter().any(|row| row.state == "cancelled")
-            {
-                return Err(dependency_changed().into());
+            if facts.len() != plan.depends_on_milestone_ids.len() {
+                return Err(BusinessError::invalid(
+                    "PROJECT_DEPENDENCY_SCOPE_INVALID",
+                    "Prerequisites must be milestones in this project.",
+                )
+                .into());
+            }
+            if facts.iter().any(|row| row.state == "cancelled") {
+                return Err(BusinessError::invalid(
+                    "PROJECT_DEPENDENCY_CANCELLED",
+                    "A cancelled milestone cannot be a prerequisite.",
+                )
+                .into());
             }
         }
         if plan.current.is_some() {
@@ -828,14 +886,16 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         };
         write_receipt(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.request_fingerprint,
-            &plan.milestone_id,
+            &ReceiptRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                request_fingerprint: &plan.request_fingerprint,
+                record_id: &plan.milestone_id,
+                authority_json: &plan.authority_json,
+                now: plan.now,
+            },
             &receipt,
-            &plan.authority_json,
-            plan.now,
         )
         .await?;
         let payload = serde_json::json!({
@@ -848,15 +908,17 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         });
         write_audit_outbox(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.assignment_id,
-            &plan.milestone_id,
-            plan.version,
-            &plan.authority_json,
-            &payload,
-            plan.now,
+            &AuditRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                assignment_id: &plan.assignment_id,
+                record_id: &plan.milestone_id,
+                record_version: plan.version,
+                authority_json: &plan.authority_json,
+                payload: &payload,
+                now: plan.now,
+            },
         )
         .await?;
         Ok(receipt)
@@ -905,6 +967,20 @@ impl<'a> PgProjectMilestoneCommands<'a> {
                 "The milestone changed. Reload it before transitioning.",
             )
             .into());
+        }
+        if matches!(
+            plan.action,
+            crate::domain::project_commands::MilestoneAction::Complete
+                | crate::domain::project_commands::MilestoneAction::Cancel
+        ) && has_open_child(
+            &mut *self.connection,
+            &plan.company_id,
+            &plan.project_id,
+            &plan.milestone.id,
+        )
+        .await?
+        {
+            return Err(children_open().into());
         }
         match plan.action {
             crate::domain::project_commands::MilestoneAction::Start
@@ -1008,14 +1084,16 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         };
         write_receipt(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.request_fingerprint,
-            &plan.milestone.id,
+            &ReceiptRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                request_fingerprint: &plan.request_fingerprint,
+                record_id: &plan.milestone.id,
+                authority_json: &plan.authority_json,
+                now: plan.now,
+            },
             &receipt,
-            &plan.authority_json,
-            plan.now,
         )
         .await?;
         let payload = serde_json::json!({
@@ -1028,15 +1106,17 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         });
         write_audit_outbox(
             &mut *self.connection,
-            plan.key.as_str(),
-            &plan.operation,
-            &plan.actor_id,
-            &plan.assignment_id,
-            &plan.milestone.id,
-            plan.version,
-            &plan.authority_json,
-            &payload,
-            plan.now,
+            &AuditRequest {
+                command_id: plan.key.as_str(),
+                operation: &plan.operation,
+                actor_id: &plan.actor_id,
+                assignment_id: &plan.assignment_id,
+                record_id: &plan.milestone.id,
+                record_version: plan.version,
+                authority_json: &plan.authority_json,
+                payload: &payload,
+                now: plan.now,
+            },
         )
         .await?;
         Ok(receipt)
@@ -1206,6 +1286,18 @@ impl ProjectMilestoneCommandRepository for PgProjectMilestoneCommands<'_> {
                 milestone_id,
             )
             .await
+        })
+    }
+
+    fn has_open_child<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        project_id: &'a str,
+        milestone_id: &'a str,
+    ) -> ProjectCommandFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            PgProjectMilestoneCommands::has_open_child(self, company, project_id, milestone_id)
+                .await
         })
     }
 

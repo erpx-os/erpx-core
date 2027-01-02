@@ -14,5 +14,8 @@ pub use application::{ChartListFuture, ChartListRead, handle};
 pub use domain::{
     PG_CHART_LIST_SQL, TS_CHART_LIST_SQL, chart_list_wire, valid_company_id, valid_host, valid_slug,
 };
-pub use http::{LaneTarget, router_for_holdings, router_with_reader};
+pub use http::{
+    LaneTarget, router_for_holdings, router_for_holdings_with_actor, router_with_reader,
+    router_with_reader_and_actor,
+};
 pub use postgres::PgChartListRead;

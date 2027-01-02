@@ -4,7 +4,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {primePurchaseBoundary, observePurchaseResults, checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {commercePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {commercePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
 import type {AttachmentOperation,AttachmentPolicy} from "@erpx/files-server/public/attachments/types";
@@ -40,11 +40,11 @@ export async function transferAttachmentCommandBoundary(database:SqlDatabase,sco
   for(const scope of unique){
    const key=`transfer-file-${phase}:${randomUUID()}`,actor=scope.actor;
    statements.push(
-    ...(await nativeInventoryLock(rowLock(scope.target),[scope.target.id,scope.companyId],database)),
-    ...(await nativeInventoryLock('inventory_lock_assignment_row',[actor.assignmentId,scope.companyId],database)),
+    ...(await nativeInventoryLock(rowLock(scope.target),[scope.target.id,scope.companyId],database,actor)),
+    ...(await nativeInventoryLock('inventory_lock_assignment_row',[actor.assignmentId,scope.companyId],database,actor)),
     ...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),
-    nativeInventoryGuard(ownerGuard(scope.target),key,"transfer-file-owner",[scope.target.id,scope.companyId,scope.witness]),
-    nativeInventoryGuard(authorityGuard(scope.target),key,"transfer-file-authority",[scope.target.id,scope.target.id,scope.companyId,actor.branchId,actor.branchId,actor.departmentId,...Array.from({length:4},()=>[actor.assignmentId,actor.userId,actor.role]).flat()]),clearWorkflowCommandAssertions(database, key),
+    nativeInventoryGuard(ownerGuard(scope.target),key,"transfer-file-owner",[scope.target.id,scope.companyId,scope.witness],actor),
+    nativeInventoryGuard(authorityGuard(scope.target),key,"transfer-file-authority",[scope.target.id,scope.target.id,scope.companyId,actor.branchId,actor.branchId,actor.departmentId,...Array.from({length:4},()=>[actor.assignmentId,actor.userId,actor.role]).flat()],actor),clearWorkflowCommandAssertions(database, key),
    );
   }
   return statements;

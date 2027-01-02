@@ -33,12 +33,12 @@ impl FieldReservationReadbackQuery {
     /// The closed identifier shape admitted by the retired readback branch.
     pub fn validate(&self) -> Result<(), BusinessError> {
         let ids = [self.order_id.as_str(), self.reservation_id.as_str()];
-        if self.holding_slug.is_empty() || self.holding_slug.len() > 128 {
+        if self.holding_slug.is_empty() || self.holding_slug.chars().count() > 128 {
             return Err(missing());
         }
         for id in ids {
             if id.is_empty()
-                || id.len() > 2 * 1024 * 1024
+                || id.chars().count() > 2 * 1024 * 1024
                 || id.contains('/')
                 || id.contains('\\')
                 || id.chars().any(char::is_control)
@@ -87,6 +87,28 @@ mod tests {
         assert!(query("order", "a/b").validate().is_err());
         assert!(query("order", "a\\b").validate().is_err());
         assert!(query("order", "a\nb").validate().is_err());
+    }
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(query(&"😀".repeat(1024 * 1024), "reservation")
+            .validate()
+            .is_ok());
+        assert!(query(&"ก".repeat(2 * 1024 * 1024), "reservation")
+            .validate()
+            .is_ok());
+        assert_eq!(
+            query(&"ก".repeat(2 * 1024 * 1025), "reservation")
+                .validate()
+                .unwrap_err()
+                .code,
+            "NOT_FOUND"
+        );
+        let mut wide = query("order", "reservation");
+        wide.holding_slug = "ก".repeat(128);
+        assert!(wide.validate().is_ok());
+        wide.holding_slug = "ก".repeat(129);
+        assert!(wide.validate().is_err());
     }
 
     #[test]

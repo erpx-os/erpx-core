@@ -90,7 +90,7 @@ pub struct SalesServiceProductRow {
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
 }
 
 /// Bounds persisted source text against the retained row contract.

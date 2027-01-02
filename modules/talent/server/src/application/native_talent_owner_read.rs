@@ -9,7 +9,9 @@
 //! LOCK TABLE fences and deferred witness guards — are not in the
 //! domain allow-list and cannot reach this port.
 
-use crate::domain::native_talent_owner_read::validate_values;
+use crate::domain::native_talent_owner_read::{
+    OwnerReadActor, apply_actor, invalid, validate_values,
+};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
@@ -30,6 +32,7 @@ pub trait TalentOwnerRead: Send + Sync {
 pub struct OwnerReadQuery {
     pub kind: String,
     pub values: Vec<Value>,
+    pub actor: Option<OwnerReadActor>,
 }
 
 impl OwnerReadQuery {
@@ -38,7 +41,25 @@ impl OwnerReadQuery {
         Ok(Self {
             kind: kind.to_owned(),
             values,
+            actor: None,
         })
+    }
+
+    pub fn with_actor(
+        kind: &str,
+        values: Vec<Value>,
+        actor: OwnerReadActor,
+    ) -> Result<Self, BusinessError> {
+        let values = apply_actor(kind, &values, &actor)?;
+        Ok(Self {
+            kind: kind.to_owned(),
+            values,
+            actor: Some(actor),
+        })
+    }
+
+    pub fn require_actor(&self) -> Result<&OwnerReadActor, BusinessError> {
+        self.actor.as_ref().ok_or_else(invalid)
     }
 }
 

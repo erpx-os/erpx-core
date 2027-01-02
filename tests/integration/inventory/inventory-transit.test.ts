@@ -31,6 +31,7 @@ vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:
 // no Next server in this lane, so the suite supplies the minted session
 // headers through a module mock (set by transferSession below).
 vi.mock('next/headers', () => ({ headers: async () => (globalThis as any).__transferHeaders ?? new Headers({ host: 'acme.jesadakorn.com', origin: 'https://acme.jesadakorn.com' }) }));
+vi.mock("@erpx/identity-access-server/public/authorization", async (importOriginal) => { const actual = await importOriginal<typeof import("@erpx/identity-access-server/public/authorization")>(); return { ...actual, currentSession: async () => ({ session: {} as any, requestHeaders: (globalThis as any).__transferHeaders ?? new Headers({ host: "acme.jesadakorn.com", origin: "https://acme.jesadakorn.com" }) }) }; });
 let f:Awaited<ReturnType<typeof expenseFixture>>,source:string,target:string,product:string;
 
 // Retained workflow helpers resolve person identities through lane-11's

@@ -63,6 +63,7 @@ fn transition(command: &MaintenanceWorkCommand) -> Result<MaintenanceTransition,
         }
     })
 }
+const WORK_UPDATE_SQL: &str = "UPDATE maintenance_work_orders SET status=$2,owner_id=$3,scheduled_at=$4,downtime_started_at=$5,downtime_ended_at=$6,blocked_reason=$7,completion_evidence=$8,resulting_condition=$9,version=$10,updated_at=$11 WHERE id=$1 AND version=$12 AND company_id=$13 AND status=$14";
 impl CurrentMaintenanceWork<'_> {
     pub async fn retain_transition_effects(
         &self,
@@ -228,8 +229,8 @@ impl PgMaintenanceTransitionPlan {
         };
         self.after_digest = sqlx::query_scalar("SELECT encode(sha256(convert_to((to_jsonb(w)||jsonb_build_object('status',$2::text,'owner_id',$3::text,'scheduled_at',$4::bigint,'downtime_started_at',$5::bigint,'downtime_ended_at',$6::bigint,'blocked_reason',$7::text,'completion_evidence',$8::text,'resulting_condition',$9::text,'version',$10::bigint,'updated_at',$11::bigint))::text,'UTF8')),'hex') FROM maintenance_work_orders w WHERE id=$1")
             .bind(self.facts.id.as_str()).bind(self.state.status).bind(&self.state.owner_id).bind(self.state.scheduled_at).bind(self.state.downtime_started_at).bind(self.state.downtime_ended_at).bind(blocked).bind(completion(&self.command).0).bind(completion(&self.command).1).bind(self.version).bind(self.at.get()).fetch_one(&mut *c).await?;
-        let n=sqlx::query("UPDATE maintenance_work_orders SET status=$2,owner_id=$3,scheduled_at=$4,downtime_started_at=$5,downtime_ended_at=$6,blocked_reason=$7,completion_evidence=$8,resulting_condition=$9,version=$10,updated_at=$11 WHERE id=$1 AND version=$12")
-   .bind(self.facts.id.as_str()).bind(self.state.status).bind(self.state.owner_id.as_str()).bind(self.state.scheduled_at).bind(self.state.downtime_started_at).bind(self.state.downtime_ended_at).bind(blocked).bind(completion(&self.command).0).bind(completion(&self.command).1).bind(self.version).bind(self.at.get()).bind(self.facts.version).execute(&mut*c).await?.rows_affected();
+        let n=sqlx::query(WORK_UPDATE_SQL)
+   .bind(self.facts.id.as_str()).bind(self.state.status).bind(self.state.owner_id.as_str()).bind(self.state.scheduled_at).bind(self.state.downtime_started_at).bind(self.state.downtime_ended_at).bind(blocked).bind(completion(&self.command).0).bind(completion(&self.command).1).bind(self.version).bind(self.at.get()).bind(self.facts.version).bind(self.facts.company_id.as_str()).bind(self.facts.status.as_str()).execute(&mut*c).await?.rows_affected();
         if n != 1 {
             return Err(changed().into());
         }
@@ -355,5 +356,16 @@ fn completion(command: &MaintenanceWorkCommand) -> (Option<&str>, Option<&str>) 
             resulting_condition,
         } => (Some(evidence), Some(resulting_condition)),
         _ => (None, None),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::WORK_UPDATE_SQL;
+
+    #[test]
+    fn work_update_sql_fences_company_status_and_version() {
+        assert!(WORK_UPDATE_SQL
+            .contains("WHERE id=$1 AND version=$12 AND company_id=$13 AND status=$14"));
+        assert!(WORK_UPDATE_SQL.contains("blocked_reason=$7"));
     }
 }

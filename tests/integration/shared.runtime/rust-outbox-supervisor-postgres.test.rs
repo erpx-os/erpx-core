@@ -121,6 +121,35 @@ fn supervisor_with_policy(
     OutboxSupervisor::new(vec![holding], &registry, policy).unwrap()
 }
 
+fn supervisor_with_guard(
+    holding_id: &str,
+    pool: &DatabasePool,
+    owned: &str,
+    guard: &str,
+    handler: Arc<dyn OutboxJobHandler>,
+) -> OutboxSupervisor {
+    let holding = OutboxHolding::new(
+        holding_id,
+        pool.raw().clone(),
+        owned,
+        attestation(holding_id),
+    )
+    .unwrap()
+    .with_guard(guard)
+    .unwrap();
+    let mut registry = OutboxHandlerRegistry::new();
+    registry.register(holding_id, handler).unwrap();
+    OutboxSupervisor::new(vec![holding], &registry, policy()).unwrap()
+}
+
+async fn event_attempts(pool: &DatabasePool, id: &str) -> (i64, Option<String>, Option<i64>) {
+    sqlx::query_as("SELECT attempts,lease_token,processed_at FROM outbox_events WHERE id=$1")
+        .bind(id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
 struct RecordingHandler {
     seen: Arc<Mutex<Vec<String>>>,
 }
@@ -625,6 +654,123 @@ async fn attestation_proof_is_recorded_as_one_control_health_row() {
 }
 
 #[tokio::test]
+async fn orphaned_reclaim_reports_the_prior_lease_and_completes() {
+    fixture::with_database(2, |pool| async move {
+        migrate_holding(&pool).await;
+        seed(&pool, "event-orphan", "owned", 5, 10).await;
+        sqlx::query(
+            "UPDATE outbox_events SET lease_token='prior-token',claim_until=$1 WHERE id='event-orphan'",
+        )
+        .bind(NOW - 1)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let supervisor = build_supervisor(
+            "h001",
+            &pool,
+            "event_type='owned'",
+            Arc::new(RecordingHandler {
+                seen: seen.clone(),
+            }),
+        );
+        let report = supervisor.run_once(NOW).await;
+        assert_eq!(report.orphaned, 1);
+        assert_eq!(report.completed, 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["event-orphan"]);
+        let state: (Option<i64>, Option<i64>, i64, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT processed_at,dead_letter_at,attempts,claim_until,last_error \
+             FROM outbox_events WHERE id='event-orphan'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(state.0.is_some());
+        assert_eq!(state.1, None);
+        assert_eq!(state.2, 6);
+        assert_eq!(state.3, None);
+        assert_eq!(state.4, None);
+        assert_eq!(supervisor.run_once(NOW + 1).await.orphaned, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn orphaned_reclaim_failure_dead_letters_by_handler_outcome() {
+    fixture::with_database(2, |pool| async move {
+        migrate_holding(&pool).await;
+        seed(&pool, "event-orphan-fail", "owned", 5, 10).await;
+        sqlx::query(
+            "UPDATE outbox_events SET lease_token='prior-token',claim_until=$1 WHERE id='event-orphan-fail'",
+        )
+        .bind(NOW - 1)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let supervisor = build_supervisor(
+            "h001",
+            &pool,
+            "event_type='owned'",
+            Arc::new(FailHandler),
+        );
+        let report = supervisor.run_once(NOW).await;
+        assert_eq!(report.orphaned, 1);
+        assert_eq!(report.retried, 1);
+        assert_eq!(report.dead_lettered, 1);
+        let state: (Option<i64>, i64, Option<String>) = sqlx::query_as(
+            "SELECT dead_letter_at,attempts,last_error FROM outbox_events WHERE id='event-orphan-fail'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(state.0.is_some());
+        assert_eq!(state.1, 6);
+        assert_eq!(state.2, Some("TRANSIENT".into()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn orphaned_reclaim_is_aggregated_into_run_summary() {
+    fixture::with_database(2, |pool| async move {
+        migrate_holding(&pool).await;
+        seed(&pool, "event-orphan-summary", "owned", 5, 10).await;
+        sqlx::query(
+            "UPDATE outbox_events SET lease_token='prior-token',claim_until=$1 WHERE id='event-orphan-summary'",
+        )
+        .bind(NOW - 1)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let supervisor = supervisor_with_policy(
+            "h001",
+            &pool,
+            "event_type='owned'",
+            Arc::new(RecordingHandler {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }),
+            OutboxSupervisorPolicy {
+                idle_interval: Duration::from_millis(20),
+                ..policy()
+            },
+        );
+        let summary = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_outbox_supervisor(supervisor, Arc::new(FixedClock(NOW)), async {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }),
+        )
+        .await
+        .expect("supervisor shutdown timed out")
+        .unwrap();
+        assert!(summary.graceful_shutdown);
+        assert_eq!(summary.orphaned, 1);
+        assert!(summary.completed >= 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn graceful_shutdown_drains_a_completed_pass_and_reports_it() {
     fixture::with_database(2, |pool| async move {
         migrate_holding(&pool).await;
@@ -689,6 +835,81 @@ async fn a_closed_pool_logs_restarts_and_shutdown_still_returns_cleanly() {
         assert!(summary.restarts >= 1);
         assert!(summary.rejected >= 1);
         assert_eq!(summary.completed, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn due_guard_skips_only_when_no_due_family_row_exists() {
+    fixture::with_database(2, |pool| async move {
+        migrate_holding(&pool).await;
+        let owned = "(e.event_type LIKE 'task.%' AND e.event_type<>'task.quarantined')";
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let supervisor = supervisor_with_guard(
+            "h001",
+            &pool,
+            owned,
+            "e.event_type LIKE 'task.%'",
+            Arc::new(RecordingHandler { seen: seen.clone() }),
+        );
+        seed(&pool, "other-1", "other.due", 0, 10).await;
+        let report = supervisor.run_once(NOW).await;
+        assert_eq!(report.completed, 0);
+        assert_eq!(report.rejected, 0);
+        assert!(matches!(report.holdings[0].1, OutboxHoldingOutcome::Idle));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(event_attempts(&pool, "other-1").await, (0, None, None));
+
+        seed(&pool, "quar-1", "task.quarantined", 0, 11).await;
+        let report = supervisor.run_once(NOW + 1).await;
+        assert_eq!(report.completed, 0);
+        assert_eq!(report.rejected, 0);
+        assert!(matches!(report.holdings[0].1, OutboxHoldingOutcome::Idle));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(event_attempts(&pool, "quar-1").await, (0, None, None));
+
+        seed(&pool, "task-1", "task.started", 0, 12).await;
+        let report = supervisor.run_once(NOW + 2).await;
+        assert_eq!(report.completed, 1);
+        assert_eq!(report.rejected, 0);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["task-1"]);
+        let state = event_attempts(&pool, "task-1").await;
+        assert_eq!(state.0, 1);
+        assert_eq!(state.1, None);
+        assert!(state.2.is_some());
+        assert_eq!(event_attempts(&pool, "other-1").await, (0, None, None));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn guard_reclaim_still_reports_the_expired_prior_lease() {
+    fixture::with_database(2, |pool| async move {
+        migrate_holding(&pool).await;
+        seed(&pool, "task-orphan", "task.started", 5, 10).await;
+        sqlx::query(
+            "UPDATE outbox_events SET lease_token='prior-token',claim_until=$1 WHERE id='task-orphan'",
+        )
+        .bind(NOW - 1)
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let supervisor = supervisor_with_guard(
+            "h001",
+            &pool,
+            "(e.event_type LIKE 'task.%' AND e.event_type<>'task.quarantined')",
+            "e.event_type LIKE 'task.%'",
+            Arc::new(RecordingHandler { seen: seen.clone() }),
+        );
+        let report = supervisor.run_once(NOW).await;
+        assert_eq!(report.orphaned, 1);
+        assert_eq!(report.completed, 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), ["task-orphan"]);
+        let state = event_attempts(&pool, "task-orphan").await;
+        assert_eq!(state.0, 6);
+        assert_eq!(state.1, None);
+        assert!(state.2.is_some());
     })
     .await;
 }

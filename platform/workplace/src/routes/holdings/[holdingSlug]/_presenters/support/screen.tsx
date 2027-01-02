@@ -1,11 +1,10 @@
 import { readSourceRecord } from "@erpx/records-server/public/source-record-policy";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { createNativeSupportReader } from "@erpx/support-ui/lib/native-support-read";
 import { SupportWorkspaceView } from "@erpx/support-ui/components/support-workspace";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { headers } from "next/headers";
 import { PageContent } from "@erpx/platform-ui/components/foundation";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +30,7 @@ export default async function Page({
   if (!config) throw new ApiError(503, "NATIVE_SUPPORT_READ_UNAVAILABLE", "The native Support reader is unavailable.");
   const query = await searchParams,
     reader = createNativeSupportReader(config),
-    incoming = await headers(),
+    incoming = (await currentSession()).requestHeaders,
     data = await reader.workspace(incoming, holdingSlug).catch((error) => pageError(error, holdingSlug)),
     creating = value(query, "new") === "1",
     orderId = creating ? value(query, "orderId") : "",

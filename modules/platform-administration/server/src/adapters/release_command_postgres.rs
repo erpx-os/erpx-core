@@ -5,11 +5,14 @@
 //! values on the caller-owned serializable connection, then writes the
 //! workflow-compatible receipt/audit/outbox ledger in that same unit. It never
 //! opens a transaction, never mints authority and never accepts caller SQL.
+use crate::adapters::owner_write_postgres::PgOwnerWrite;
 use crate::adapters::release_command_http::{
     ReleaseCommandHttpBackend, ReleaseCommandHttpFuture, ReleaseCommandHttpRequest,
     ReleaseCommandHttpResponse,
 };
-use crate::application::release_command::{execute_release_command, ReleaseCommandFuture, ReleaseCommandRepository};
+use crate::application::release_command::{
+    ReleaseCommandFuture, ReleaseCommandRepository, execute_release_command,
+};
 use crate::domain::release_command::{self, ReleaseCommand};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -34,13 +37,9 @@ impl<'a> PgReleaseCommandRepository<'a> {
 }
 
 impl ReleaseCommandRepository for PgReleaseCommandRepository<'_> {
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
-
     fn execute<'a>(
         &'a mut self,
-        sql: &'static str,
+        kind: &'a str,
         values: &'a [Value],
         _key: &'a str,
     ) -> ReleaseCommandFuture<'a, u64> {
@@ -48,6 +47,7 @@ impl ReleaseCommandRepository for PgReleaseCommandRepository<'_> {
             if !self.connection.is_in_transaction() {
                 return Err(release_command::unavailable());
             }
+            let sql = PgOwnerWrite::sql(kind)?;
             let mut query = sqlx::query(sql);
             for value in values {
                 query = bind_one(query, value.clone());
@@ -88,19 +88,32 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     }
 }
 
+struct Ledger<'a> {
+    key: &'a str,
+    actor: &'a str,
+    assignment: &'a str,
+    company: &'a str,
+    now: i64,
+    command: &'a ReleaseCommand,
+    rows: u64,
+}
+
 /// Write the workflow-compatible receipt, audit and outbox rows on the same
 /// serializable unit as the owner statements. The stored fingerprint is
 /// compared so a key can never be replayed for a different request.
-pub(crate) async fn write_ledger(
+async fn write_ledger(
     connection: &mut PgConnection,
-    key: &str,
-    actor: &str,
-    assignment: &str,
-    company: &str,
-    now: i64,
-    command: &ReleaseCommand,
-    rows: u64,
+    ledger: Ledger<'_>,
 ) -> Result<Value, Error> {
+    let Ledger {
+        key,
+        actor,
+        assignment,
+        company,
+        now,
+        command,
+        rows,
+    } = ledger;
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *connection)
@@ -249,7 +262,7 @@ impl<C: Clock + Send + Sync + 'static> ReleaseCommandHttpBackend for PgReleaseCo
                 })
                 .ok_or_else(release_command::context_invalid)?
                 .to_owned();
-            if company.is_empty() || company.len() > 200 {
+            if company.is_empty() || company.chars().count() > 200 {
                 return Err(release_command::context_invalid());
             }
             let actor = header(request.headers, "x-erpx-context-user")
@@ -283,7 +296,16 @@ impl<C: Clock + Send + Sync + 'static> ReleaseCommandHttpBackend for PgReleaseCo
                                 .rows
                         };
                         write_ledger(
-                            connection, &key, &actor, &assignment, &company, now, &command, rows,
+                            connection,
+                            Ledger {
+                                key: &key,
+                                actor: &actor,
+                                assignment: &assignment,
+                                company: &company,
+                                now,
+                                command: &command,
+                                rows,
+                            },
                         )
                         .await
                     })

@@ -18,8 +18,7 @@
     "./lib/routine-command": "./src/lib/routine-command.ts",
     "./lib/operations-work-model": "./src/lib/operations-work-model.ts",
     "./public/native-routines-read": "./src/public/native-routines-read.ts",
-    "./public/native/native-handover-ack": "./src/public/native/native-handover-ack.ts",
-    "./public/native/native-staff-settings": "./src/public/native/native-staff-settings.ts"
+    "./public/native/native-handover-ack": "./src/public/native/native-handover-ack.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",

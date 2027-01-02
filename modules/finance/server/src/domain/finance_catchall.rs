@@ -29,6 +29,8 @@
 //!   (finance-ai queue env/resources, CSV/HTML export streams with
 //!   SHA-256 headers) beyond owner SQL parity.
 
+mod bank;
+
 /// One retained error fact: HTTP status, stable code, exact message.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatchAllError {
@@ -644,8 +646,8 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             _ => {}
         }
     }
-    if n == 1 && s0 == "bank" {
-        return Ok(classified(Action::BankWorkspace, TRANSPORT));
+    if let Some(c) = bank::workspace(segments) {
+        return Ok(c);
     }
     if s0.starts_with("expense-setup") {
         if s0 != "expense-setup" || n != 1 {
@@ -659,6 +661,9 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             ));
         }
         return Ok(classified(Action::ExpenseSetupWorkspace, CROSS));
+    }
+    if let Some(c) = bank::match_workspace(segments) {
+        return Ok(c);
     }
     match s0 {
         "due-drafts" if n == 1 => return Ok(classified(Action::DueDraftWorkspace, RUST)),
@@ -680,9 +685,6 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             return Ok(classified(Action::BusinessContractWorkspace, RUST));
         }
         "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, RUST)),
-        "bank-match-groups" if n == 1 => {
-            return Ok(classified(Action::BankMatchGroupWorkspace, RUST));
-        }
         "collection-cases" if n == 1 => return Ok(classified(Action::CollectionWorkspace, RUST)),
         "cash-forecast" if n == 1 => return Ok(classified(Action::CashForecast, RUST)),
         "book-mappings" if n == 1 => return Ok(classified(Action::BookMappingWorkspace, RUST)),
@@ -966,8 +968,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             PINNED,
         ));
     }
-    if s0 == "periods" && n == 3 {
-        if let Some(a) = sub_action(
+    if s0 == "periods" && n == 3
+        && let Some(a) = sub_action(
             segments,
             2,
             &["begin-close", "cancel-close", "close", "reopen"],
@@ -980,7 +982,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 PINNED,
             ));
         }
-    }
     if s0 == "revenue-obligations" && n == 3 && segments[2] == "recognize" {
         return Ok(classified(
             Action::RevenueRecognize {
@@ -992,8 +993,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
     if s0 == "due-drafts" && n == 1 {
         return Ok(classified(Action::DueDraftCreate, PINNED));
     }
-    if s0 == "due-drafts" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["retry", "cancel"]) {
+    if s0 == "due-drafts" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["retry", "cancel"]) {
             return Ok(classified(
                 Action::DueDraftDecide {
                     id: id(segments, 1),
@@ -1002,40 +1003,24 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 PINNED,
             ));
         }
-    }
     // After actor resolution: opening balances (line 299; second
     // segment only, any further segments ignored by the retained arm).
-    if s0 == "opening-balances" {
-        if let Some(step) = sub_action(segments, 1, &["preview", "import"]) {
+    if s0 == "opening-balances"
+        && let Some(step) = sub_action(segments, 1, &["preview", "import"]) {
             return Ok(classified(Action::OpeningBalance { step }, PINNED));
         }
-    }
     // Bank native command (line 307): the whole `bank` family is
     // offered to the transport first; import/reconcile misses are 503,
     // every other miss falls through to the TS tail (404).
-    if s0 == "bank" {
-        if segments.get(1) == Some(&"statements") && segments.get(2) == Some(&"import") {
-            return Ok(classified(Action::BankStatementsImport, PINNED));
-        }
-        if n == 3 && segments[1] == "statements" && segments[2] == "generic-import" {
-            return Ok(classified(Action::BankGenericImport, PINNED));
-        }
-        if n == 4 && segments[1] == "transactions" && segments[3] == "reconcile" {
-            return Ok(classified(
-                Action::BankTransactionReconcile {
-                    id: id(segments, 2),
-                },
-                PINNED,
-            ));
-        }
-        return Ok(classified(Action::BankOther, TRANSPORT));
+    if let Some(c) = bank::command(segments) {
+        return Ok(c);
     }
     // Service-payment native command (line 314): retained predicate
     // `parts[0]==='payments' || parts[0]==='bank'&&...` (bank handled
     // above). Exact action subpaths are gateway-pinned; the remaining
     // `payments` shapes fall through to the TS create/export arms.
-    if s0 == "payments" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "confirm", "release"]) {
+    if s0 == "payments" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "confirm", "release"]) {
             return Ok(classified(
                 Action::ServicePaymentAction {
                     id: id(segments, 1),
@@ -1044,7 +1029,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 PINNED,
             ));
         }
-    }
     if s0 == "periods" && n == 1 {
         return Ok(classified(Action::PeriodCreate, PINNED));
     }
@@ -1074,8 +1058,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
         ));
     }
     // TS-executed families (lines 324-455), retained order per family.
-    if s0 == "zero-usage-bills" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "zero-usage-bills" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::ZeroUsageBillDecide {
                     id: id(segments, 1),
@@ -1084,7 +1068,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "instruments" && n == 1 {
         return Ok(classified(Action::InstrumentPrepare, DUE));
     }
@@ -1219,8 +1202,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             DUE,
         ));
     }
-    if s0 == "billing-corrections" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["post", "reject"]) {
+    if s0 == "billing-corrections" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["post", "reject"]) {
             return Ok(classified(
                 Action::BillingCorrectionDecide {
                     id: id(segments, 1),
@@ -1229,7 +1212,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "business-bills" && n == 3 && segments[2] == "revisions" {
         return Ok(classified(
             Action::BusinessBillRevision {
@@ -1266,8 +1248,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
     if s0 == "group-editions" && n == 1 {
         return Ok(classified(Action::GroupEditionPrepare, DUE));
     }
-    if s0 == "group-editions" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "group-editions" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::GroupEditionDecide {
                     id: id(segments, 1),
@@ -1276,12 +1258,11 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "ownership-editions" && n == 1 {
         return Ok(classified(Action::OwnershipEditionPrepare, DUE));
     }
-    if s0 == "ownership-editions" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "ownership-editions" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::OwnershipEditionDecide {
                     id: id(segments, 1),
@@ -1290,12 +1271,11 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "acquisition-editions" && n == 1 {
         return Ok(classified(Action::AcquisitionEditionPrepare, DUE));
     }
-    if s0 == "acquisition-editions" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "acquisition-editions" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::AcquisitionEditionDecide {
                     id: id(segments, 1),
@@ -1304,12 +1284,11 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "intercompany-pairs" && n == 1 {
         return Ok(classified(Action::IntercompanyPairPrepare, RUST));
     }
-    if s0 == "intercompany-pairs" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["confirm", "reverse", "reject"]) {
+    if s0 == "intercompany-pairs" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["confirm", "reverse", "reject"]) {
             return Ok(classified(
                 Action::IntercompanyPairDecide {
                     id: id(segments, 1),
@@ -1318,26 +1297,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 RUST,
             ));
         }
-    }
-    if s0 == "bank-csv-mappings" && n == 1 {
-        return Ok(classified(Action::BankCsvMappingCreate, RUST));
-    }
-    if s0 == "bank-csv-imports" && n == 1 {
-        return Ok(classified(Action::BankCsvImportCreate, RUST));
-    }
-    if s0 == "bank-match-groups" && n == 1 {
-        return Ok(classified(Action::BankMatchGroupPropose, RUST));
-    }
-    if s0 == "bank-match-groups" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["confirm", "reverse", "reject"]) {
-            return Ok(classified(
-                Action::BankMatchGroupDecide {
-                    id: id(segments, 1),
-                    action: a,
-                },
-                RUST,
-            ));
-        }
+    if let Some(c) = bank::csv_match(segments) {
+        return Ok(c);
     }
     if s0 == "collection-cases" && n == 1 {
         return Ok(classified(Action::CollectionCasePrepare, RUST));
@@ -1350,8 +1311,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
             RUST,
         ));
     }
-    if s0 == "collection-cases" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "cancel", "test-deliver"]) {
+    if s0 == "collection-cases" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "cancel", "test-deliver"]) {
             return Ok(classified(
                 Action::CollectionCaseDecide {
                     id: id(segments, 1),
@@ -1360,7 +1321,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 RUST,
             ));
         }
-    }
     if s0 == "budget-revisions" && n == 1 {
         return Ok(classified(Action::BudgetRevisionPrepare, DUE));
     }
@@ -1373,8 +1333,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
     if s0 == "report-definitions" && n == 1 {
         return Ok(classified(Action::ReportDefinitionPrepare, DUE));
     }
-    if matches!(s0, "budget-revisions" | "forecasts" | "report-definitions") && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if matches!(s0, "budget-revisions" | "forecasts" | "report-definitions") && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::PlanDecide {
                     family: match s0 {
@@ -1388,7 +1348,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "report-definitions" && n == 3 && segments[2] == "snapshot" {
         return Ok(classified(
             Action::ReportSnapshot {
@@ -1403,8 +1362,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
     if s0 == "book-mappings" && n == 1 {
         return Ok(classified(Action::BookRulePrepare, DUE));
     }
-    if s0 == "book-mappings" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "book-mappings" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::BookRuleDecide {
                     id: id(segments, 1),
@@ -1413,7 +1372,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "tax-identities" && n == 1 {
         return Ok(classified(Action::TaxIdentityPrepare, DUE));
     }
@@ -1495,8 +1453,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
     if s0 == "statement-packages" && n == 1 {
         return Ok(classified(Action::StatementPackagePrepare, DUE));
     }
-    if s0 == "statement-packages" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["issue", "reject", "cancel"]) {
+    if s0 == "statement-packages" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["issue", "reject", "cancel"]) {
             return Ok(classified(
                 Action::StatementPackageDecide {
                     id: id(segments, 1),
@@ -1505,12 +1463,11 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "year-closings" && n == 1 {
         return Ok(classified(Action::YearClosingPrepare, DUE));
     }
-    if s0 == "year-closings" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["post", "reject", "cancel"]) {
+    if s0 == "year-closings" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["post", "reject", "cancel"]) {
             return Ok(classified(
                 Action::YearClosingDecide {
                     id: id(segments, 1),
@@ -1519,7 +1476,6 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 DUE,
             ));
         }
-    }
     if s0 == "ai" {
         if n == 2 && segments[1] == "policy" {
             return Ok(classified(Action::AiPolicySave, PROVIDER));
@@ -1554,8 +1510,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
     if s0 == "accounting-profiles" && n == 1 {
         return Ok(classified(Action::AccountingProfilePrepare, RUST));
     }
-    if s0 == "accounting-profiles" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "accounting-profiles" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::AccountingProfileDecide {
                     id: id(segments, 1),
@@ -1564,7 +1520,6 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 RUST,
             ));
         }
-    }
     if s0 == "tax-entries" && n == 1 {
         return Ok(classified(Action::VatEntryPrepare, DUE));
     }
@@ -1576,8 +1531,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             DUE,
         ));
     }
-    if s0 == "vat-corrections" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "vat-corrections" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::VatCorrectionReview {
                     id: id(segments, 1),
@@ -1586,9 +1541,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
-    if s0 == "tax-entries" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "tax-entries" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::VatEntryReview {
                     id: id(segments, 1),
@@ -1597,7 +1551,6 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
     if s0 == "vat-packages" && n == 1 {
         return Ok(classified(Action::VatPackagePrepare, DUE));
     }
@@ -1652,8 +1605,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
     if s0 == "calculation-runs" && n == 1 {
         return Ok(classified(Action::CalculationRunCreate, DUE));
     }
-    if s0 == "calculation-runs" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["review", "approve", "reject"]) {
+    if s0 == "calculation-runs" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["review", "approve", "reject"]) {
             return Ok(classified(
                 Action::CalculationRunDecide {
                     id: id(segments, 1),
@@ -1662,12 +1615,11 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
     if s0 == "intercompany" && n == 1 {
         return Ok(classified(Action::IntercompanyCreate, RUST));
     }
-    if s0 == "intercompany" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["match", "settle", "eliminate"]) {
+    if s0 == "intercompany" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["match", "settle", "eliminate"]) {
             return Ok(classified(
                 Action::IntercompanyDecide {
                     id: id(segments, 1),
@@ -1676,7 +1628,6 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 RUST,
             ));
         }
-    }
     if s0 == "group-entities" && n == 1 {
         return Ok(classified(Action::GroupEntityCreate, RUST));
     }
@@ -1688,8 +1639,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             DUE,
         ));
     }
-    if s0 == "consolidation-eliminations" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "post"]) {
+    if s0 == "consolidation-eliminations" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "post"]) {
             return Ok(classified(
                 Action::ConsolidationEliminationDecide {
                     id: id(segments, 1),
@@ -1698,12 +1649,11 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
     if s0 == "consolidation-runs" && n == 1 {
         return Ok(classified(Action::ConsolidationRunCreate, DUE));
     }
-    if s0 == "consolidation-runs" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["review", "approve", "publish"]) {
+    if s0 == "consolidation-runs" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["review", "approve", "publish"]) {
             return Ok(classified(
                 Action::ConsolidationRunDecide {
                     id: id(segments, 1),
@@ -1712,7 +1662,6 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
     if s0 == "accrual-schedules" && n == 1 {
         return Ok(classified(Action::AccrualScheduleCreate, DUE));
     }
@@ -1746,8 +1695,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
     if s0 == "fx-revaluations" && n == 1 {
         return Ok(classified(Action::FxRevaluationPrepare, DUE));
     }
-    if s0 == "fx-revaluations" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
+    if s0 == "fx-revaluations" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["approve", "reject"]) {
             return Ok(classified(
                 Action::FxRevaluationDecide {
                     id: id(segments, 1),
@@ -1756,7 +1705,6 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
     if s0 == "periods" && n == 3 && segments[2] == "close-checks" {
         return Ok(classified(
             Action::PeriodCloseChecks {
@@ -1917,8 +1865,8 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
             _ => {}
         }
     }
-    if s0 == "asset-disposals" && n == 3 {
-        if let Some(a) = sub_action(segments, 2, &["post", "cancel"]) {
+    if s0 == "asset-disposals" && n == 3
+        && let Some(a) = sub_action(segments, 2, &["post", "cancel"]) {
             return Ok(classified(
                 Action::AssetDisposalDecide {
                     id: id(segments, 1),
@@ -1927,7 +1875,6 @@ fn finish_post(segments: &[&str], s0: &str, n: usize) -> Result<Classification, 
                 DUE,
             ));
         }
-    }
     if s0 == "budgets" && n == 1 {
         return Ok(classified(Action::BudgetCreate, DUE));
     }

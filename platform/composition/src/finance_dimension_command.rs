@@ -288,7 +288,7 @@ impl erpx_finance_server::public::dimension_create_http::FinanceDimensionCreateH
                                 (facts, Some(witness))
                             };
                             lock_dimension_create_sources(c).await?;
-                            let actor = dimension_actor(&current);
+                            let actor = dimension_actor(current);
                             let result = create_dimension(
                                 c,
                                 &actor,

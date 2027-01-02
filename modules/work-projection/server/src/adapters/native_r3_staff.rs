@@ -544,7 +544,7 @@ fn slug_header(
     for name in names {
         if let Some(value) = unique_request_header(headers, name)? {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -636,7 +636,7 @@ impl StaffApiAuthority for PgStaffApiAuthority {
         Box::pin(async move {
             let authorizer = authorizer.ok_or_else(authority_missing)?;
             let host = unique_request_header(&headers, "host")?
-                .filter(|host| !host.is_empty() && host.len() <= 253)
+                .filter(|host| !host.is_empty() && host.chars().count() <= 253)
                 .ok_or_else(authority_missing)?
                 .to_owned();
             let inbound = parse_inbound_account_request(&policy, &headers)?;
@@ -651,6 +651,8 @@ impl StaffApiAuthority for PgStaffApiAuthority {
             let selection =
                 CapturedHoldingMutation::capture(&headers, branch, department).resolve()?;
             let proof = inbound.into_proof();
+            let actor_proof = proof.clone();
+            let actor_selection = selection.clone();
             authorizer
                 .execute_with_sources_deferred(
                     &host,
@@ -663,14 +665,26 @@ impl StaffApiAuthority for PgStaffApiAuthority {
                         api: true,
                     },
                     StaffSources,
-                    |_connection: &mut PgConnection, current: &AuthorizedWorkContext| {
+                    move |_connection: &mut PgConnection, current: &AuthorizedWorkContext| {
+                        let actor_proof = actor_proof.clone();
+                        let actor_selection = actor_selection.clone();
                         Box::pin(async move {
                             let selection = current.selection();
+                            let assignment = selection.assignment();
+                            if actor_selection.company_id != selection.workspace().company_id
+                                || actor_selection.expected.as_ref().is_some_and(|expected| {
+                                    expected.assignment_id != assignment.id
+                                })
+                            {
+                                return Err(PgTransactionError::Business(authority_missing()));
+                            }
                             Ok(StaffApiActor {
                                 company_id: selection.workspace().company_id.as_str().to_owned(),
                                 user_id: current.user_id().as_str().to_owned(),
                                 beta: current.beta(),
-                                assignment_id: Some(selection.assignment().id.as_str().to_owned()),
+                                assignment_id: Some(assignment.id.as_str().to_owned()),
+                                proof: Some(actor_proof),
+                                selection: Some(actor_selection),
                             })
                         })
                     },
@@ -690,7 +704,7 @@ mod tests {
         let mut map = HeaderMap::new();
         for (name, value) in pairs {
             map.insert(
-                HeaderName::from_static(name),
+                name.parse::<HeaderName>().unwrap(),
                 HeaderValue::from_str(value).unwrap(),
             );
         }
@@ -699,7 +713,10 @@ mod tests {
 
     #[test]
     fn holdings_map_rejects_empty_set() {
-        let err = staff_holdings_map(Vec::new()).unwrap_err();
+        let err = match staff_holdings_map(Vec::new()) {
+            Ok(_) => panic!("empty holdings must be rejected"),
+            Err(err) => err,
+        };
         assert_eq!(err.code, "STAFF_API_AUTHORITY_CONFIGURATION_INVALID");
     }
 

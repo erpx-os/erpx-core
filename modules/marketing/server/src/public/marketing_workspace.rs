@@ -5,7 +5,7 @@
 //! the `MarketingWorkspaceActorResolver`, then mounts it as the
 //! exact-path `GET .../marketing` router's workspace backend. The
 //! unbound defaults fail closed.
-pub use crate::adapters::marketing_workspace::{
+pub use crate::workspace::adapters::marketing_workspace::{
     MarketingActorFacts, MarketingActorFactsFuture, MarketingActorIdentityPort,
     MarketingActorIdentityRequest, MarketingExpectedSelection, MarketingPurchaseEnvelope,
     MarketingWorkspaceActorFuture, MarketingWorkspaceActorResolver, MarketingWorkspacePorts,

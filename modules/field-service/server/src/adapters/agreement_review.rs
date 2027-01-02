@@ -59,6 +59,7 @@ pub async fn read_agreement_review(
         .await?
         .map(|(facts, image)| CurrentAgreementReview { facts, image, unit }))
 }
+const SQL: &str = "SELECT b.bounded,CASE WHEN b.bounded THEN g.branch_id END branch_id,CASE WHEN b.bounded THEN g.department_id END department_id,CASE WHEN b.bounded THEN g.created_by END created_by,CASE WHEN b.bounded THEN g.status END status,g.asset_id IS NOT NULL AND g.asset_id<>'' has_asset,g.version::bigint version,encode(sha256(convert_to(to_jsonb(g)::text,'UTF8')),'hex') image FROM field_service_agreements g CROSS JOIN LATERAL (SELECT octet_length(g.branch_id)::bigint+coalesce(octet_length(g.department_id),0)::bigint<=2097152 AND char_length(g.created_by)<=200 AND char_length(g.status)<=32 AS bounded) b WHERE g.id=$1 AND g.company_id=$2 AND ($3::text IS NULL OR g.branch_id=$3) AND ($4::text IS NULL OR g.department_id=$4) FOR SHARE OF g";
 async fn capture(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -66,7 +67,7 @@ async fn capture(
 ) -> Result<Option<(AgreementReviewFacts, String)>, Error> {
     let scope = current.selection().workspace();
     let assignment = current.selection().assignment();
-    let row=sqlx::query("SELECT b.bounded,CASE WHEN b.bounded THEN g.branch_id END branch_id,CASE WHEN b.bounded THEN g.department_id END department_id,CASE WHEN b.bounded THEN g.created_by END created_by,CASE WHEN b.bounded THEN g.status END status,g.asset_id IS NOT NULL AND g.asset_id<>'' has_asset,g.version::bigint version,encode(sha256(convert_to(to_jsonb(g)::text,'UTF8')),'hex') image FROM field_service_agreements g CROSS JOIN LATERAL (SELECT octet_length(g.branch_id)::bigint+coalesce(octet_length(g.department_id),0)::bigint<=2097152 AND octet_length(g.created_by)<=200 AND octet_length(g.status)<=32 AS bounded) b WHERE g.id=$1 AND g.company_id=$2 AND ($3::text IS NULL OR g.branch_id=$3) AND ($4::text IS NULL OR g.department_id=$4) FOR SHARE OF g")
+    let row=sqlx::query(SQL)
         .bind(id).bind(scope.company_id.as_str()).bind(scope.branch_id.as_ref().map(RecordId::as_str)).bind(scope.department_id.as_ref().map(RecordId::as_str)).fetch_optional(c).await?;
     let Some(row) = row else { return Ok(None) };
     if !row.try_get::<bool, _>("bounded")? {
@@ -257,4 +258,17 @@ fn changed() -> Error {
         "The original Agreement source changed.",
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn field_bounds_count_unicode_scalars() {
+        assert!(SQL.contains("char_length(g.created_by)<=200"));
+        assert!(SQL.contains("char_length(g.status)<=32"));
+        assert!(!SQL.contains("octet_length(g.created_by)"));
+        assert!(!SQL.contains("octet_length(g.status)"));
+    }
 }

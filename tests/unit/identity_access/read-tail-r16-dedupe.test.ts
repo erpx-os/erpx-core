@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const srcRoot = resolve(__dirname, '../../../modules/identity-access/server/src');
 const read = (rel: string) => readFileSync(resolve(srcRoot, rel), 'utf8');
-const sqlSrc = read('adapters/iam-probe-sql.ts');
+const sqlSrc = existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts')) ? read('adapters/iam-probe-sql.ts') : '';
 const proj = 'permissions_json,v.grantable_json,v.scopes_json FROM iam_roles r JOIN iam_role_revisions v';
 const storeOrig = `SELECT r.*,v.${proj} ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',?) AND r.id=? AND r.status='active'`;
 const pgOrig = `SELECT r.*,v.${proj} ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id IN ('*',$1) AND r.id=$2 AND r.status='active'`;
@@ -42,8 +42,16 @@ describe('Identity access read-tail r16 published-role family', () => {
       'roleAllowsSql', 'samePersonSql', 'samePersonQuerySql', 'assignmentActiveQuerySql',
       'memberForShareSql', 'protectedMigrationIdentitySql',
     ]) expect((sqlSrc.match(new RegExp(`export const ${h} =`, 'g')) ?? []).length).toBe(0);
-    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect((sqlSrc.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(0);
+    const recordSrc16 = read('adapters/record-source-authority.ts');
+    expect(recordSrc16).toContain("AND NOT EXISTS(${await identitySourceSql('pc_guard_revoked_session_probe')})");
+    expect((recordSrc16.match(/\brevokedSessionProbeSql\b/g) ?? []).length).toBe(0);
     const port = read('adapters/control_read_plan.rs');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?"');
+    expect(port).toContain('e4083e0f3d6b104864e6fdfc952ed6843f8dc4b36fa3d549a6830431a1c8ad13');
+    expect(port).toContain('pub const SQL_GUARD_REVOKED_SESSION_PROBE_HEAD: &str =\n    "SELECT 1 FROM iam_revoked_sessions WHERE session_id="');
+    expect(port).toContain('28a446806026b84650042118aadc915fbf0989d3fed4fe59060d3ee1b9ec3914');
     expect(port).toContain(storeOrig);
     expect(port).toContain(pgOrig);
   });

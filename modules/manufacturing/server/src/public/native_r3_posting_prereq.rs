@@ -3,13 +3,13 @@
 //! Company scope, Finance authority, purchased admission, locks, `contextKey`
 //! and the complete retained view; consumers never import adapter internals.
 pub use crate::adapters::native_r3_posting_prereq_http::{
-    prerequisites_router, PrereqHttpBackend, PrereqHttpFuture, PrereqHttpRequest,
-    PrereqHttpResponse, PrereqHttpTarget,
+    PrereqHttpBackend, PrereqHttpFuture, PrereqHttpRequest, PrereqHttpResponse, PrereqHttpTarget,
+    prerequisites_router,
 };
 pub use crate::adapters::native_r3_posting_prereq_read::{
-    posting_prereq_in_unit, PgPostingPrereqRead, PERIODS_SQL, RATES_SQL,
+    PERIODS_SQL, PgPostingPrereqRead, RATES_SQL, posting_prereq_in_unit,
 };
 pub use crate::application::native_r3_posting_prereq::{
-    posting_prerequisites, PrereqFuture, PrereqRepository,
+    PrereqFuture, PrereqRepository, posting_prerequisites,
 };
 pub use crate::domain::native_r3_posting_prereq::project_prerequisites;

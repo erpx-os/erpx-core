@@ -11,14 +11,12 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
 
-/// JS string length (UTF-16 code units), matching Zod `.max()` and the TS
-/// service `.length` checks; astral characters count twice.
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalars(value: &str) -> usize {
+    value.chars().count()
 }
 
 fn bounded(value: &str, min: usize, max: usize) -> bool {
-    (min..=max).contains(&js_len(value))
+    (min..=max).contains(&scalars(value))
 }
 
 /// Zod `z.number().int()` plus the TS service `Number.isSafeInteger` gate:
@@ -143,13 +141,12 @@ pub fn parse_order(value: &Value) -> Result<OrderInput, BusinessError> {
 }
 
 /// Exact Zod-equivalent body for POST /media-publications/{id}/revoke.
-/// The TS service re-checks the JS-trimmed reason at 3..=1000 UTF-16 units.
 pub fn parse_reason(value: &Value) -> Result<String, BusinessError> {
     let reason = value
         .as_object()
         .and_then(|object| object.get("reason"))
         .and_then(Value::as_str)
-        .filter(|value| (3..=1000).contains(&js_len(js_trim(value))))
+        .filter(|value| (3..=1000).contains(&scalars(js_trim(value))))
         .ok_or_else(|| invalid("VALIDATION_FAILED", "A revocation reason is required."))?;
     Ok(js_trim(reason).to_owned())
 }
@@ -208,6 +205,14 @@ pub fn can_review(permissions: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(bounded(&"ก".repeat(3), 3, 1000));
+        assert!(bounded(&"\u{1F600}".repeat(1000), 3, 1000));
+        assert!(!bounded(&"\u{1F600}".repeat(1001), 3, 1000));
+        assert!(!bounded(&"ก".repeat(2), 3, 1000));
+    }
 
     #[test]
     fn order_accepts_exact_shape_and_sorts_for_replay() {
@@ -289,18 +294,16 @@ mod tests {
     }
 
     #[test]
-    fn lengths_count_utf16_units_like_js() {
-        // One astral character is two JS units: still below the reason minimum.
+    fn lengths_count_unicode_scalars() {
         assert!(parse_reason(&serde_json::json!({"reason":"\u{1f600}"})).is_err());
         assert_eq!(
-            parse_reason(&serde_json::json!({"reason":"\u{1f600}x"})).unwrap(),
-            "\u{1f600}x"
+            parse_reason(&serde_json::json!({"reason":"\u{1f600}xy"})).unwrap(),
+            "\u{1f600}xy"
         );
-        let long_reason = "\u{1f600}".repeat(501);
+        let long_reason = "\u{1f600}".repeat(1001);
         assert!(parse_reason(&serde_json::json!({"reason": long_reason})).is_err());
-        // 91 astral characters are 182 JS units, over the 180 targetId bound.
         let long_target = serde_json::json!({
-            "targetType": "holding_brand", "targetId": "\u{1f600}".repeat(91),
+            "targetType": "holding_brand", "targetId": "\u{1f600}".repeat(181),
             "expectedVersion": 1, "items": [{"id":"a","ordinal":0}]
         });
         assert!(parse_order(&long_target).is_err());

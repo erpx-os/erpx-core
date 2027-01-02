@@ -7,7 +7,7 @@ import {Pool} from 'pg';
 import {PostgresDatabase} from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import {LocalFileStore} from "@erpx/platform-runtime-server/adapters/runtime/filesystem";
 import {applyMigrations,env} from "../../support/runtime-env";
-import {qualityWork} from "@erpx/quality-server/public/quality";
+import {nativeQualityWork} from "../../../modules/quality/ui/src/public/server";
 import {qualityAlertWork} from "@erpx/quality-server/public/quality-alerts";
 const qualityAlertCounts=async()=>({dueSoon:Number(await db.prepare("SELECT count(*)::int n FROM inventory_quality_alerts WHERE phase='due_soon'").first('n')),overdue:Number(await db.prepare("SELECT count(*)::int n FROM inventory_quality_alerts WHERE phase='overdue'").first('n'))});
 import { seedInventoryReservationAlertNotices as escalateInventoryReservations } from "../../support/inventory/reservation-alert-notice-fixture";
@@ -42,6 +42,7 @@ beforeEach(async()=>{
  vi.stubEnv('NODE_ENV','production');vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('PORT','3104');vi.stubEnv('ERPX_BROWSER_SIMULATION_PORT','3104');vi.stubEnv('ERPX_ENGINEERING_VERIFICATION_RUN',run);vi.stubEnv('ERPX_DATA_DIR',directory);
 });
 async function sources(adapter:'sandbox'|'resend'='sandbox'){return seedBusinessWorkerSources(db,files,{now,label:'Native production-mode isolated fixture',proof:'declared-source-fixture',nativeOpening:true,adapter});}
+async function qualityWork(actor:Parameters<typeof nativeQualityWork>[0]){return (await nativeQualityWork(actor)).items;}
 async function counts(s:typeof enabled){return {alerts:Number(await db.prepare('SELECT count(*) n FROM inventory_quality_alerts WHERE hold_id IN (?,?)').bind(...s.holdIds).first('n')),notifications:Number(await db.prepare('SELECT count(*) n FROM staff_notifications WHERE company_id=? AND (record_type=\'quality_alert\' OR message LIKE \'Stock reservation%\')').bind(s.f.company).first('n')),mail:await db.prepare('SELECT status,attempts,provider_message_id FROM commerce_customer_notifications WHERE id=?').bind(s.messageId).first()};}
 async function stockAndDeliveryJournal(s:typeof enabled){return {
  physicalStockMinor:Number(await db.prepare('SELECT COALESCE(SUM(s.value_minor),0) value FROM commerce_stock s JOIN commerce_warehouses w ON w.id=s.warehouse_id WHERE w.company_id=?').bind(s.f.company).first('value')),

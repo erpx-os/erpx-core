@@ -2,7 +2,7 @@
 //! establish the supplied proof before this recheck; no business grant is made.
 use crate::adapters::portal_session::verify_portal_session;
 use crate::domain::{
-    account_auth::SESSION_LIFETIME_MS,
+    account_auth::valid_session_window,
     portal_session::{PortalSessionProof, PortalSessionReadRequest},
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
@@ -48,14 +48,23 @@ struct Binding {
     authenticated: i64,
     expires: i64,
 }
+fn timely(authenticated: i64, expires: i64, now: i64) -> bool {
+    authenticated > 0 && now > 0 && valid_session_window(authenticated, expires, now)
+}
+fn proof_timely(bound: bool, authenticated: i64, expires: i64, now: i64) -> bool {
+    if bound {
+        timely(authenticated, expires, now)
+    } else {
+        now > 0 && authenticated > 0 && authenticated <= now && expires > now
+    }
+}
+fn fresh(seen: i64, now: i64) -> bool {
+    now > 0 && now >= seen
+}
 fn current(b: &Binding, audience: &str, environment: &str, now: i64) -> bool {
     b.audience == audience
         && b.environment == environment
-        && b.authenticated <= now
-        && b.expires > now
-        && b.authenticated
-            .checked_add(SESSION_LIFETIME_MS)
-            .is_some_and(|limit| b.expires <= limit)
+        && timely(b.authenticated, b.expires, now)
 }
 async fn binding(
     c: &mut sqlx::PgConnection,
@@ -93,6 +102,7 @@ pub struct PortalPrivateSessionLease {
     expected: PortalSessionProof,
     audience: Option<String>,
     environment: String,
+    seen: i64,
 }
 impl PortalPrivateSessionLease {
     /// Retained development-environment form for recheck-only callers whose
@@ -139,12 +149,24 @@ impl PortalPrivateSessionLease {
             expected,
             audience,
             environment: environment.to_owned(),
+            seen: now,
         };
         lease.require_current(now).await?;
         Ok(lease)
     }
     /// Recheck while holding the same Control lease; caller supplies fresh time.
     pub async fn require_current(&mut self, now: i64) -> Result<(), Error> {
+        if !fresh(self.seen, now)
+            || !proof_timely(
+                self.audience.is_some(),
+                self.expected.authenticated_at,
+                self.expected.expires_at,
+                now,
+            )
+        {
+            return Err(revoked());
+        }
+        self.seen = now;
         let c = &mut *self.tx;
         let id = &self.expected.session_id;
         let first = binding(&mut *c, id, false).await?;
@@ -287,7 +309,7 @@ impl AuthenticatedPortalLease {
 
 #[cfg(test)]
 mod tests {
-    use super::{Binding, current};
+    use super::{Binding, current, fresh, proof_timely, timely};
 
     const NOW: i64 = 1_800_000_000_000;
 
@@ -324,5 +346,34 @@ mod tests {
             ..binding("portal", "staging")
         };
         assert!(!current(&future_auth, "portal", "staging", NOW));
+    }
+
+    #[test]
+    fn timely_rejects_missing_time_and_exact_expiry() {
+        assert!(!timely(NOW - 1_000, NOW + 1_000, 0));
+        assert!(!timely(NOW - 1_000, NOW + 1_000, -1));
+        assert!(!timely(0, NOW + 1_000, NOW));
+        assert!(!timely(NOW - 1_000, NOW, NOW));
+        assert!(timely(NOW - 1_000, NOW + 1_000, NOW));
+    }
+
+    #[test]
+    fn proof_timely_caps_only_bound_proofs() {
+        let long_auth = NOW - 379 * 24 * 60 * 60 * 1000;
+        assert!(proof_timely(false, long_auth, NOW + 1_000, NOW));
+        assert!(!proof_timely(true, long_auth, NOW + 1_000, NOW));
+        assert!(proof_timely(true, NOW - 1_000, NOW + 1_000, NOW));
+        assert!(!proof_timely(false, 0, NOW + 1_000, NOW));
+        assert!(!proof_timely(false, NOW + 1, NOW + 1_000, NOW));
+        assert!(!proof_timely(false, NOW - 1_000, NOW, NOW));
+        assert!(!proof_timely(false, NOW - 1_000, NOW + 1_000, 0));
+    }
+
+    #[test]
+    fn fresh_rejects_clock_rollback() {
+        assert!(fresh(NOW, NOW));
+        assert!(fresh(NOW, NOW + 1));
+        assert!(!fresh(NOW, NOW - 1));
+        assert!(!fresh(0, 0));
     }
 }

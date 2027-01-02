@@ -53,7 +53,7 @@ const fail = (status: number, code: string, message = 'The native Procurement po
 const invalid = (): never => fail(503, 'NATIVE_PROCUREMENT_RESPONSE_INVALID');
 const record = (value: unknown): value is Row => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 const identifier = (value: unknown): value is string => text(value, 200) && value.length > 0 && !/[\u0000-\u001f\u007f]/.test(value);
 const integer = (value: unknown, min = 0): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min;

@@ -95,7 +95,7 @@ use erpx_people_payroll_server::public::retirement_work::{
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock as _, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis,
 };
 use erpx_pms_server::public::pms_work::{PgPmsWork, PmsFrontDeskPurchase, PmsWorkActor, pms_work};
 use erpx_pos_server::public::native_room_charges::{
@@ -118,15 +118,13 @@ use erpx_sales_server::public::customer_followup_work::{
     FollowupActor, PgCustomerFollowupWork, customer_followup_work,
 };
 use erpx_support_server::public::incident::{IncidentActor, IncidentPermissions, IncidentWorkItem};
-use erpx_support_server::public::session::SessionWorkItem;
-use erpx_support_server::public::session::{SessionActor, SessionPermissions, SessionStatus};
+use erpx_support_server::public::session::{SessionActor, SessionPermissions};
 use erpx_support_server::public::sla_alert_work::{SlaAlertWorkScope, load_sla_alert_work};
-use erpx_support_server::public::sla_policy_read::SlaPolicyWorkItem;
 use erpx_support_server::public::sla_policy_read::{
     PgSlaPolicyRead, SlaPolicyReadScope, read_policy_work,
 };
 use erpx_support_server::public::support_work_ports::{
-    PgIncidentPorts, PgSessionPorts, PgTicketPorts,
+    PgIncidentPorts, PgTicketPorts,
 };
 use erpx_support_server::public::ticket::{TicketActor, TicketPermissions, TicketWorkItem};
 use erpx_talent_server::public::talent_work::{
@@ -832,6 +830,7 @@ impl erpx_commerce_server::public::order_flow::CommercePurchaseAccessPort
 }
 
 /// RFQ write-staging purchase port over the same Commerce owner read.
+#[cfg(feature = "private-field-api")]
 pub(crate) fn commerce_purchased_access_port(
     holding: HoldingId,
 ) -> Arc<dyn erpx_commerce_server::public::order_flow::CommercePurchaseAccessPort> {
@@ -1389,12 +1388,14 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
             let route = erpx_people_payroll_server::public::expense_route::expense_route(
                 connection,
                 &mut department,
-                company,
-                owner,
-                &excluded,
-                false,
-                erpx_people_payroll_server::public::expense_route::SpendingKind::Purchase,
-                now,
+                erpx_people_payroll_server::public::expense_route::ExpenseRouteRequest {
+                    company_id: company,
+                    user_id: owner,
+                    excluded: &excluded,
+                    department_only: false,
+                    kind: erpx_people_payroll_server::public::expense_route::SpendingKind::Purchase,
+                    now,
+                },
             )
             .await?;
             Ok(other_flow_route_fact(route))
@@ -1436,20 +1437,15 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
         &'a self,
         connection: &'a mut PgConnection,
         actor: &'a erpx_workflow_server::public::flow_resolution::FlowResolutionActor,
-        branch_id: Option<&'a str>,
-        department_id: Option<&'a str>,
-        owner: &'a str,
-        preparers: &'a [&'a str],
-        step: &'a erpx_workflow_server::public::flow_resolution::RequestRouteStepFact,
-        decisions: &'a [&'a str],
-        now: TimestampMillis,
+        input: &'a erpx_workflow_server::public::flow_resolution::RequestSpendingStepInput<'a>,
     ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
         Box::pin(async move {
             let scope = erpx_people_payroll_server::public::spending_users::SpendingScope {
                 company_id: actor.company_id.clone(),
-                branch_id: branch_id.map(str::to_owned),
-                department_id: department_id.map(str::to_owned),
+                branch_id: input.branch_id.map(str::to_owned),
+                department_id: input.department_id.map(str::to_owned),
             };
+            let step = input.step;
             let snapshot = if step.snapshot_department_policy {
                 let mut object = serde_json::Map::new();
                 object.insert(
@@ -1467,9 +1463,9 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
                 snapshot,
             };
             let preparers: Vec<String> =
-                preparers.iter().map(|value| (*value).to_owned()).collect();
+                input.preparers.iter().map(|value| (*value).to_owned()).collect();
             let decisions: Vec<String> =
-                decisions.iter().map(|value| (*value).to_owned()).collect();
+                input.decisions.iter().map(|value| (*value).to_owned()).collect();
             let mut department =
                 erpx_people_payroll_server::public::expense_ports::PgExpenseDepartmentPort;
             let mut identities =
@@ -1478,12 +1474,14 @@ impl erpx_workflow_server::public::flow_resolution::RequestFlowFactsPort for Oth
                 connection,
                 &mut department,
                 &mut identities,
-                &scope,
-                owner,
-                &preparers,
-                &saved,
-                &decisions,
-                now,
+                erpx_people_payroll_server::public::expense_route::SpendingStepCandidatesRequest {
+                    scope: &scope,
+                    requester: input.owner,
+                    preparers: &preparers,
+                    step: &saved,
+                    decisions: &decisions,
+                    now: input.now,
+                },
             )
             .await
         })
@@ -1593,6 +1591,23 @@ pub(crate) fn flow_resolution_actor(
         emergency_until: None,
         hr_appointment_version: None,
     }
+}
+
+fn resolved_or_unavailable(
+    facts: Vec<Option<EnrichedFlowFact>>,
+    expected: usize,
+) -> Result<Vec<OtherFlowResolved>, Error> {
+    if facts.len() != expected {
+        return unavailable();
+    }
+    let mut resolved = Vec::with_capacity(facts.len());
+    for fact in facts {
+        match fact {
+            Some(fact) => resolved.push(OtherFlowResolved { fact }),
+            None => return unavailable(),
+        }
+    }
+    Ok(resolved)
 }
 
 impl DomainWorkProbe for WorkSnapshotProbe {
@@ -1797,38 +1812,40 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         Box::pin(async move {
             let routing = erpx_workflow_server::public::flow_resolution::PgEnrichedFlowRouting::new(
                 erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
-                    erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
-                        OtherFlowInventoryGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OtherFlowMarkedAuthority,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
-                        OtherFlowJournalGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
-                        OrderFlowGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OrderFlowFactsAdapter,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
-                        OtherFlowInvoiceGuard,
-                        OtherFlowInvoiceFacts,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
-                        crate::expenses_flow::PgExpenseFlowGuardAdapter,
-                        crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
-                        OtherFlowRequestFacts,
-                    ),
+                    erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolvers {
+                        inventory: erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                            OtherFlowInventoryGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OtherFlowMarkedAuthority,
+                        ),
+                        leave: erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        journal: erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                            OtherFlowJournalGuard,
+                        ),
+                        order: erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                            OrderFlowGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OrderFlowFactsAdapter,
+                        ),
+                        invoice: erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                            OtherFlowInvoiceGuard,
+                            OtherFlowInvoiceFacts,
+                        ),
+                        expense: erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                            crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                            crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                        ),
+                        payroll: erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        request: erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                            OtherFlowRequestFacts,
+                        ),
+                    },
                 ),
             );
             let actor = flow_resolution_actor(current);
@@ -1844,21 +1861,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             let facts = routing
                 .resolve_enriched_batch(connection, &actor, &batch_refs, now)
                 .await?;
-            // The source zips survivors with facts by index and a
-            // resolved slot cannot hold None, so a mid-list refusal
-            // cannot drop just that row here. Truncate at the first
-            // refusal: the admitted prefix keeps exact pairing and
-            // the tail drops (fail-closed over-drop, never a wrong
-            // pairing). The faithful fix is an Option fact in the
-            // source probe; see the R7T6W12 report.
-            let mut resolved = Vec::with_capacity(facts.len());
-            for fact in facts {
-                match fact {
-                    Some(fact) => resolved.push(OtherFlowResolved { fact }),
-                    None => break,
-                }
-            }
-            Ok(resolved)
+            resolved_or_unavailable(facts, refs.len())
         })
     }
 
@@ -1872,38 +1875,40 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         Box::pin(async move {
             let routing = erpx_workflow_server::public::flow_resolution::PgEnrichedFlowRouting::new(
                 erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolver::new(
-                    erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
-                        OtherFlowInventoryGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OtherFlowMarkedAuthority,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
-                        OtherFlowJournalGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
-                        OrderFlowGuard {
-                            holding: current.holding_id().clone(),
-                        },
-                        OrderFlowFactsAdapter,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
-                        OtherFlowInvoiceGuard,
-                        OtherFlowInvoiceFacts,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
-                        crate::expenses_flow::PgExpenseFlowGuardAdapter,
-                        crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
-                        OtherFlowWorkforceGuard,
-                    ),
-                    erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
-                        OtherFlowRequestFacts,
-                    ),
+                    erpx_workflow_server::public::flow_resolution::PgCombinedFlowResolvers {
+                        inventory: erpx_workflow_server::public::flow_resolution::PgInventoryFlowResolver::with_authority(
+                            OtherFlowInventoryGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OtherFlowMarkedAuthority,
+                        ),
+                        leave: erpx_workflow_server::public::flow_resolution::PgLeaveFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        journal: erpx_workflow_server::public::flow_resolution::PgJournalFlowResolver::new(
+                            OtherFlowJournalGuard,
+                        ),
+                        order: erpx_workflow_server::public::flow_resolution::PgOrderFlowResolver::new(
+                            OrderFlowGuard {
+                                holding: current.holding_id().clone(),
+                            },
+                            OrderFlowFactsAdapter,
+                        ),
+                        invoice: erpx_workflow_server::public::flow_resolution::PgInvoiceFlowResolver::new(
+                            OtherFlowInvoiceGuard,
+                            OtherFlowInvoiceFacts,
+                        ),
+                        expense: erpx_workflow_server::public::flow_resolution::PgExpenseFlowResolver::new(
+                            crate::expenses_flow::PgExpenseFlowGuardAdapter,
+                            crate::expenses_flow::PgExpenseFlowFactsAdapter::new(),
+                        ),
+                        payroll: erpx_workflow_server::public::flow_resolution::PgPayrollFlowResolver::new(
+                            OtherFlowWorkforceGuard,
+                        ),
+                        request: erpx_workflow_server::public::flow_resolution::PgRequestFlowResolver::new(
+                            OtherFlowRequestFacts,
+                        ),
+                    },
                 ),
             );
             let actor = flow_resolution_actor(current);
@@ -3873,7 +3878,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
         &'a self,
         connection: &'a mut PgConnection,
         current: &'a AuthorizedWorkContext,
-        now: TimestampMillis,
+        _now: TimestampMillis,
     ) -> PgWorkFuture<'a, Vec<AssignmentRow>, BusinessError> {
         Box::pin(async move {
             let actor = crate::learning::learning_actor(current)?;
@@ -4669,14 +4674,24 @@ impl DomainWorkProbe for WorkSnapshotProbe {
     ) -> PgWorkFuture<'a, Vec<StaffTaskWorkRow>, BusinessError> {
         Box::pin(async move {
             let actor = crate::operations::current_staff_actor(current);
+            let axes = crate::operations::OperationsPurchaseHistoryAdapter::project_task_axes(
+                &mut *connection,
+                current.holding_id(),
+                &actor.company_id,
+                now.get(),
+            )
+            .await?;
             let mut repository =
                 erpx_operations_server::public::staff_tasks::PgStaffTasks::new(connection);
+            repository
+                .set_project_history(crate::operations::project_list_include(axes));
             let mut sources = erpx_operations_server::public::staff_tasks::PgStaffTaskSources::new(
                 crate::operations::StaffWorkFactDelegates {
                     now: now.get(),
                     actor_user_id: actor.user_id.clone(),
-                    actor_assignment_id: actor.assignment_id.clone(),
                     actor_company_id: actor.company_id.clone(),
+                    actor_assignment_id: actor.assignment_id.clone(),
+                    actor_role: current.selection().assignment().role.clone(),
                 },
             );
             let rows = erpx_operations_server::public::staff_tasks::staff_task_work_rows(
@@ -4688,19 +4703,44 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             .await?;
             Ok(rows
                 .into_iter()
-                .map(|row| StaffTaskWorkRow {
-                    id: row.id,
-                    title: row.title,
-                    state: row.state,
-                    assignee_name: row.assignee_name,
-                    assignee_user_id: row.assignee_user_id,
-                    creator_user_id: row.creator_user_id,
-                    project_title: row.project_title,
-                    due_at: row.due_at,
-                    updated_at: row.updated_at,
-                    permitted_actions: row.permitted_actions,
-                    blocked_reason: row.blocked_reason,
-                    current_approver_name: row.current_approver_name,
+                .map(|row| {
+                    let mut permitted_actions = row.permitted_actions;
+                    let mut blocked_reason = row.blocked_reason;
+                    if row.project_id.is_some() {
+                        if let Some((_, new_work, settle_existing)) = axes {
+                            let before = permitted_actions.len();
+                            permitted_actions.retain(|action| {
+                                crate::operations::project_action_qualifies(
+                                    action,
+                                    new_work,
+                                    settle_existing,
+                                )
+                            });
+                            if blocked_reason.is_none()
+                                && permitted_actions.is_empty()
+                                && before > 0
+                            {
+                                blocked_reason = Some(
+                                    "This retained Project task is available for history."
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                    }
+                    StaffTaskWorkRow {
+                        id: row.id,
+                        title: row.title,
+                        state: row.state,
+                        assignee_name: row.assignee_name,
+                        assignee_user_id: row.assignee_user_id,
+                        creator_user_id: row.creator_user_id,
+                        project_title: row.project_title,
+                        due_at: row.due_at,
+                        updated_at: row.updated_at,
+                        permitted_actions,
+                        blocked_reason,
+                        current_approver_name: row.current_approver_name,
+                    }
                 })
                 .collect())
         })
@@ -5111,7 +5151,7 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             binds.extend(extra_binds);
             let planned =
                 erpx_legal_server::public::legal_read_plan::plan_legal_read(&kind, &binds)
-                    .map_err(|error| PgTransactionError::Business(error))?;
+                    .map_err(PgTransactionError::Business)?;
             let mut query = sqlx::query(sqlx::AssertSqlSafe(renumber(&planned.sql)));
             for value in &planned.values {
                 query = match value {
@@ -5471,5 +5511,69 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             }
             Ok(items)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(key: &str) -> EnrichedFlowFact {
+        EnrichedFlowFact {
+            can_act: false,
+            has_current: true,
+            current_action: None,
+            current_team_name: Some("Team".into()),
+            current_primary: None,
+            blocker: None,
+            step_primary_user_ids: vec![],
+            history_actor_names: vec![],
+            history_actor_user_ids: vec![],
+            can_manage: false,
+            current_key: Some(key.to_owned()),
+            state: Some("in_review".into()),
+            route_blocked_reason: None,
+        }
+    }
+
+    fn assert_unavailable(result: Result<Vec<OtherFlowResolved>, Error>) {
+        match result {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.kind, FailureKind::Unavailable);
+                assert_eq!(error.code, "WORK_PROBE_UNAVAILABLE");
+            }
+            other => panic!("expected unavailable, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolved_or_unavailable_keeps_all_facts_in_order() {
+        let resolved = resolved_or_unavailable(
+            vec![Some(fact("submitted")), Some(fact("in_review"))],
+            2,
+        )
+        .unwrap();
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].fact.current_key.as_deref(), Some("submitted"));
+        assert_eq!(resolved[1].fact.current_key.as_deref(), Some("in_review"));
+        assert!(resolved_or_unavailable(vec![], 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolved_or_unavailable_fails_loud_on_any_missing_fact() {
+        assert_unavailable(resolved_or_unavailable(
+            vec![Some(fact("submitted")), None, Some(fact("in_review"))],
+            3,
+        ));
+        assert_unavailable(resolved_or_unavailable(
+            vec![Some(fact("submitted")), None],
+            2,
+        ));
+        assert_unavailable(resolved_or_unavailable(vec![None], 1));
+        assert_unavailable(resolved_or_unavailable(vec![Some(fact("submitted"))], 2));
+        assert_unavailable(resolved_or_unavailable(
+            vec![Some(fact("submitted")), Some(fact("in_review"))],
+            1,
+        ));
     }
 }

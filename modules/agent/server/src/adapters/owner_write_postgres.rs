@@ -73,11 +73,51 @@ fn bind_all<'q>(mut query: BoundQuery<'q>, values: &'q [Value]) -> BoundQuery<'q
     query
 }
 
+fn not_found() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "CONFLICT",
+        "The record changed, a reference is unavailable, or this value already exists. Refresh and review again.",
+    )
+}
+
+async fn update_error(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: &[Value],
+) -> BusinessError {
+    if !matches!(kind, AG_WORKSPACE_TURN_READY | AG_WORKSPACE_TURN_FAILED) {
+        return not_found();
+    }
+    let Some(id) = values.last().and_then(Value::as_str) else {
+        return not_found();
+    };
+    match sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM ai_workspace_turns WHERE id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *connection)
+    .await
+    {
+        Ok(true) => conflict(),
+        Ok(false) => not_found(),
+        Err(_) => BusinessError::new(
+            FailureKind::Unavailable,
+            "AGENT_OWNER_WRITE_UNAVAILABLE",
+            "The Agent owner write is unavailable.",
+        ),
+    }
+}
+
 fn text(values: &[Value], index: usize, max: usize) -> Result<&str, BusinessError> {
     values
         .get(index)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= max)
+        .filter(|value| !value.is_empty() && value.chars().count() <= max)
         .ok_or_else(|| BusinessError::invalid("AGENT_OWNER_WRITE_INVALID", "Invalid workflow ledger value."))
 }
 
@@ -93,7 +133,7 @@ async fn write_workflow_commit(
     let operation = text(command.values, 0, 180)?;
     let record_id = text(command.values, 1, 200)?;
     let request_hash = text(command.values, 2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(BusinessError::invalid("AGENT_OWNER_WRITE_INVALID", "Invalid replay fingerprint.").into());
     }
     let result_json = text(command.values, 3, 64 * 1024)?;
@@ -179,9 +219,24 @@ impl OwnerWritePort for PgOwnerWrite<'_> {
             return write_workflow_commit(&mut *self.connection, command, key).await;
         }
         let sql = Self::sql(command.kind).map_err(OwnerWriteError::from)?;
-        bind_all(sqlx::query(sql), command.values)
+        let changed = bind_all(sqlx::query(sql), command.values)
             .execute(&mut *self.connection)
             .await?;
+        if matches!(
+            command.kind,
+            AG_WORKSPACE_TURN_READY
+                | AG_WORKSPACE_TURN_FAILED
+                | AG_WORKSPACE_TURN_ENGLISH
+                | AG_WORKSPACE_TURN_TRANSLATION_READY
+                | AG_WORKSPACE_TURN_TRANSLATION_FAILED
+        ) && changed.rows_affected() != 1
+        {
+            return Err(
+                update_error(&mut *self.connection, command.kind, command.values)
+                    .await
+                    .into(),
+            );
+        }
 
         let receipt_id = format!("agent-owner-write:{}:{}", command.kind, key);
         let audit_id = format!("agent-owner-write-audit:{}:{}", command.kind, key);

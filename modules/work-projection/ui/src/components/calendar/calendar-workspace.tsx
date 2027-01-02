@@ -1,4 +1,5 @@
 "use client";
+import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { FormDisclosure } from "@erpx/platform-ui/components/form-disclosure";
 import { ActionLink as UiActionLink } from "@erpx/platform-ui/components/foundation";
 
@@ -42,7 +43,7 @@ import {
   Search,
   Users,
 } from "lucide-react";
-import Link from "next/link";
+import Link from "@erpx/platform-workplace/components/workspace-link";
 import {
   useCallback,
   useEffect,
@@ -678,7 +679,7 @@ function CalendarView({
                       </Button>
                       {data.selfPersonId && (
                         <Link
-                          href={`${base}/staff-tasks/new?dueDate=${encodeURIComponent(q.date)}`}
+                          href={canonicalUiHref(`${base}/staff-tasks/new?dueDate=${encodeURIComponent(q.date)}`)}
                         >
                           New task
                         </Link>
@@ -699,7 +700,7 @@ function CalendarView({
                       Plan roster
                     </Button>
                   )}
-                  {data.selfPersonId && <Link href={`${base}/leave/new`}>Request leave</Link>}
+                  {data.selfPersonId && <Link href={canonicalUiHref(`${base}/leave/new`)}>Request leave</Link>}
                 </div>
               </details>
             )}

@@ -13,12 +13,12 @@ import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-avail
 import {assignmentReadSql} from "@erpx/identity-access-server/public/record-source-authority";
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {pmsFinanceRecordSources} from "@erpx/pms-server/public/finance-record-sources";
 import {payrollFinanceRecordSources} from "@erpx/people-payroll-server/public/finance-record-sources";
 import {commerceFinanceRecordSource,commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
 import {inventoryFinanceRecordSources,inventoryFinanceSourceReadLocks,salesCountJournal,inventoryFinanceRecordSourcesJournal} from "@erpx/inventory-server/public/finance-record-sources";
-import {maintenanceFinanceJournalSourceStatement,maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/adapters/finance-record-sources";
+import {maintenanceFinanceJournalSourceStatement,maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/public/finance-record-sources";
 import {holdingResources} from "../../../../../platform/runtime/server/src/public/runtime";
 import {isTransactionalSqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";

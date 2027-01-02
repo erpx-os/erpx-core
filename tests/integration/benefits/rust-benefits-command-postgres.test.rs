@@ -103,7 +103,8 @@ impl BenefitsEntitlementPort for Packages {
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -233,6 +234,24 @@ async fn commands_persist_scoped_rows_receipts_audit_cas_and_payroll_handoff() {
                     .await?;
                     assert_eq!(replay, plan);
                     drop(command);
+
+                    let mut revoked = owner.clone();
+                    revoked.assignment_id = "assignment-revoked".into();
+                    for denied in [reviewer.clone(), revoked] {
+                        let mut denied_command = PgBenefitsCommand::new(connection, &denied);
+                        let denied_replay = create_plan(
+                            &denied,
+                            &plan_input,
+                            &plan_key,
+                            &mut denied_command,
+                            &mut packages,
+                            NOW,
+                        )
+                        .await
+                        .unwrap_err();
+                        assert_eq!(business(denied_replay).code, "IDEMPOTENCY_CONFLICT");
+                        drop(denied_command);
+                    }
 
                     let mut command = PgBenefitsCommand::new(connection, &reviewer);
                     let published = change(

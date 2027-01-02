@@ -671,3 +671,51 @@ async fn revoked_queued_assignment_fails_closed_before_any_provider_call() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn duplicate_deliver_replay_of_sent_notice_invokes_provider_once() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        seed_source(&pool, "resend").await;
+        seed_notice(&pool, "notice-11", "resend", "pending", 0, None, true).await;
+        let dispatch = TestDispatch::new(Behaviour::Accepted);
+
+        assert_eq!(
+            run_mode(&pool, &dispatch, "notice-11", false, PackageEnforcementMode::Shadow)
+                .await
+                .unwrap(),
+            Some("notice-11".into())
+        );
+        assert_eq!(dispatch.calls(), 1);
+        assert_eq!(
+            notice(&pool, "notice-11").await,
+            (
+                "sent".into(),
+                1,
+                Some("declared-provider-message".into()),
+                None
+            )
+        );
+        assert_eq!(attempt_states(&pool, "notice-11").await, vec!["sent"]);
+
+        assert_eq!(
+            run_mode(&pool, &dispatch, "notice-11", false, PackageEnforcementMode::Shadow)
+                .await
+                .unwrap(),
+            None,
+            "explicit replay of a sent notice is not claimable again"
+        );
+        assert_eq!(dispatch.calls(), 1, "replay never invokes the provider twice");
+        assert_eq!(
+            notice(&pool, "notice-11").await,
+            (
+                "sent".into(),
+                1,
+                Some("declared-provider-message".into()),
+                None
+            )
+        );
+        assert_eq!(attempt_states(&pool, "notice-11").await, vec!["sent"]);
+    })
+    .await;
+}

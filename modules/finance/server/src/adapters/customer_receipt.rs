@@ -187,7 +187,7 @@ pub async fn read_customer_receipt(
     let html = text("export_html")?;
     let hash = text("export_sha256")?;
     let json = text("snapshot_json")?;
-    if html.len() > 2 * 1024 * 1024 || json.len() > 2 * 1024 * 1024 {
+    if html.chars().count() > 2 * 1024 * 1024 || json.chars().count() > 2 * 1024 * 1024 {
         return Err(changed());
     }
     let snapshot: CustomerReceiptSnapshot = serde_json::from_str(json).map_err(|_| changed())?;

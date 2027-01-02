@@ -1263,14 +1263,14 @@ pub fn evaluate_save(
                 "This engagement has already ended. Choose the current engagement.",
             ));
         }
-        if let Some(last) = &input.last_working_date {
-            if last.as_str() < engagement.start_date.as_str() {
-                return Err(err(
-                    FailureKind::InvalidInput,
-                    "INVALID_DATES",
-                    "The last working date cannot precede the engagement start date.",
-                ));
-            }
+        if let Some(last) = &input.last_working_date
+            && last.as_str() < engagement.start_date.as_str()
+        {
+            return Err(err(
+                FailureKind::InvalidInput,
+                "INVALID_DATES",
+                "The last working date cannot precede the engagement start date.",
+            ));
         }
         if preview.accounts.iter().any(|a| a == &actor.user_id) {
             return Err(err(
@@ -1355,18 +1355,18 @@ pub fn evaluate_save(
         ];
         for (index, kind) in CLEARANCE_KINDS.iter().enumerate() {
             let mut owner = owners[index].clone();
-            if let Some(owner_id) = &owner {
-                if !facts.eligible[index] {
-                    if matches!(*kind, "equipment" | "payroll" | "finance") {
-                        return Err(err(
-                            FailureKind::InvalidInput,
-                            "CLEARANCE_ASSIGNEE",
-                            "Choose a currently eligible clearance owner.",
-                        ));
-                    }
-                    let _ = owner_id;
-                    owner = None;
+            if let Some(owner_id) = &owner
+                && !facts.eligible[index]
+            {
+                if matches!(*kind, "equipment" | "payroll" | "finance") {
+                    return Err(err(
+                        FailureKind::InvalidInput,
+                        "CLEARANCE_ASSIGNEE",
+                        "Choose a currently eligible clearance owner.",
+                    ));
                 }
+                let _ = owner_id;
+                owner = None;
             }
             clearance_tasks.push(ClearanceTask {
                 task_id: format!("{record_id}-clearance-{kind}"),
@@ -1398,27 +1398,27 @@ pub fn evaluate_save(
         if !outgoing && placement_only {
             titles.push(("Prepare access for employee placement".into(), true));
         }
-        if let Some(def_raw) = &preview.definition {
-            if let Ok(def) = parse_package_def(&def_raw.to_string()) {
-                for (task_kind, label) in &def.tasks {
-                    titles.push((
-                        label.clone(),
-                        !matches!(task_kind.as_str(), "equipment" | "handover"),
-                    ));
+        if let Some(def_raw) = &preview.definition
+            && let Ok(def) = parse_package_def(&def_raw.to_string())
+        {
+            for (task_kind, label) in &def.tasks {
+                titles.push((
+                    label.clone(),
+                    !matches!(task_kind.as_str(), "equipment" | "handover"),
+                ));
+            }
+            for group in &def.directory_group_ids {
+                titles.push((format!("Prepare directory membership · {group}"), true));
+            }
+            for policy in &def.windows_policies {
+                let mut title = format!(
+                    "Apply and verify GPO · {} · {}",
+                    policy.name, policy.target_ou
+                );
+                if let Some(computer) = &policy.computer_target {
+                    title.push_str(&format!(" · Computers: {computer}"));
                 }
-                for group in &def.directory_group_ids {
-                    titles.push((format!("Prepare directory membership · {group}"), true));
-                }
-                for policy in &def.windows_policies {
-                    let mut title = format!(
-                        "Apply and verify GPO · {} · {}",
-                        policy.name, policy.target_ou
-                    );
-                    if let Some(computer) = &policy.computer_target {
-                        title.push_str(&format!(" · Computers: {computer}"));
-                    }
-                    titles.push((title, true));
-                }
+                titles.push((title, true));
             }
         }
         if outgoing {
@@ -1670,7 +1670,7 @@ pub struct CurrentEmployee {
 pub enum PreparedItem {
     Ready {
         engagement_id: String,
-        input: LifecycleInput,
+        input: Box<LifecycleInput>,
     },
     Error {
         engagement_id: String,
@@ -1716,7 +1716,7 @@ pub fn prepare_batch_items(
                 },
                 (None, Some(person)) => PreparedItem::Ready {
                     engagement_id: item.engagement_id.clone(),
-                    input: LifecycleInput {
+                    input: Box::new(LifecycleInput {
                         id: None,
                         expected_version: 0,
                         kind: if person.status == "onboarding" {
@@ -1740,7 +1740,7 @@ pub fn prepare_batch_items(
                         },
                         last_working_date: None,
                         reason: batch.reason.clone(),
-                    },
+                    }),
                 },
             }
         })

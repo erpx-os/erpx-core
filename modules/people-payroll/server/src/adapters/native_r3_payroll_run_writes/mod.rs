@@ -16,7 +16,7 @@ mod postgres;
 
 pub use application::{
     BindingContext, BindingRequest, BindingStep, FinishRequest, JournalLineOut,
-    JournalPrepareRequest, MoneyRequest, PayrollAttachmentBindingPort,
+    JournalPrepareRequest, MoneyRequest, NotificationRequest, PayrollAttachmentBindingPort,
     PayrollBenefitGuardPort, PayrollFilePutPort, PayrollJournalPreparePort, PayrollMoneyPort,
     PayrollModulePort, PayrollNotificationPort, PreparedBinding, RunWriteFuture, RunWritePorts,
     RunWriteStore, accounting_preview, create_adjustment, decide_correction, edit_adjustment,

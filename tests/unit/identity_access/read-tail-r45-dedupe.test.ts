@@ -171,12 +171,21 @@ describe('Identity access read-tail r45 plan wiring', () => {
     expect(approvals).toContain("'pc_assignment_workflow_approver'");
     const lifecycle = read('adapters/people-lifecycle-facts.ts');
     expect((lifecycle.match(/planIdentityGuard\(/g) ?? []).length).toBe(3);
-    expect((lifecycle.match(/planIdentityControlRead\(/g) ?? []).length).toBe(10);
+    expect((lifecycle.match(/planIdentityControlRead\(/g) ?? []).length).toBe(11);
     for (const kind of [
       'pc_assignment_lifecycle_clearance',
       'pc_protected_person_guard',
       'pc_protected_person_owner',
       'pc_um_group_lifecycle',
+      'pc_lifecycle_gpo_accounts',
+      'pc_lifecycle_preview_assignments',
+      'pc_lifecycle_work_reviews',
+      'pc_lifecycle_role_revision',
+      'pc_lifecycle_connection_probe',
+      'pc_lifecycle_group_probe',
+      'pc_lifecycle_review_case_probe',
+      'pc_lifecycle_revoke_case_assignments_pg',
+      'pc_same_person_query',
     ])
       expect(lifecycle).toContain(kind);
     const payroll = read('adapters/payroll-owner-facts.ts');

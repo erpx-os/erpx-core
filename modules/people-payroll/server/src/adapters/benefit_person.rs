@@ -80,10 +80,12 @@ pub async fn inspect_benefit_person(
     if outer.as_ref().map(|p| &p.person_id) != selected.as_ref().map(|p| &p.person_id) {
         return Err(changed());
     }
-    if let Some(person) = &selected {
-        if source.is_none() || !member(c, company, user, person).await? {
-            return Err(changed());
-        }
+    let stale = match &selected {
+        Some(person) => source.is_none() || !member(c, company, user, person).await?,
+        None => false,
+    };
+    if stale {
+        return Err(changed());
     }
     Ok(CurrentBenefitPerson {
         company: company.to_owned(),

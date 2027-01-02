@@ -27,8 +27,9 @@ use super::native_lane_11::domain::{
 };
 use super::native_lane_45::application::{SessionListRead, execute as execute_session_list};
 use super::native_lane_45::postgres::PgSessionListRead;
+use super::iam_console_postgres::overview_value;
 use crate::application::iam_console::{
-    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts,
+    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts, IamInspectorPorts,
 };
 use crate::domain::iam_console::{AuditCursor, IamConsoleActor};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
@@ -311,6 +312,55 @@ impl<P: IamConsoleCommandPorts, S> IamConsoleCommandPorts for ConsoleReadsWithSe
     }
 }
 
+impl<P: IamConsoleReadPorts + IamInspectorPorts + Send, S: ConsoleSessionSource> IamInspectorPorts
+    for ConsoleReadsWithSessions<P, S>
+{
+    fn overview<'a>(&'a mut self, actor: &'a IamConsoleActor) -> IamConsoleFuture<'a, Value> {
+        Box::pin(async move { overview_value(self, actor).await })
+    }
+    fn person<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> IamConsoleFuture<'a, Option<String>> {
+        self.inner.person(company_id, user_id)
+    }
+    fn aliases<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        person_id: &'a str,
+    ) -> IamConsoleFuture<'a, Vec<String>> {
+        self.inner.aliases(company_id, person_id)
+    }
+    fn access<'a>(
+        &'a mut self,
+        target: &'a Value,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        self.inner.access(target, kind, id)
+    }
+    fn record<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, Value> {
+        self.inner.record(company_id, kind, id)
+    }
+    fn flow<'a>(
+        &'a mut self,
+        target: &'a Value,
+        kind: &'a str,
+        id: &'a str,
+    ) -> IamConsoleFuture<'a, (bool, Option<String>)> {
+        self.inner.flow(target, kind, id)
+    }
+    fn is_api_error(error: &BusinessError) -> bool {
+        P::is_api_error(error)
+    }
+}
+
 /// Lane-11 shaping inputs for the console directory/role reads.
 /// Each call runs the lane-11 `load_*` boundary (Company check,
 /// fixed kind, `can_manage` flag, bounded ids, projection pin)
@@ -330,51 +380,61 @@ impl<Q: PersonIdentityQuery> Lane11ConsoleShaping<Q> {
     pub async fn connections(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "connections", can_manage).await
+        load_directory_config(&self.query, company, actor, "connections").await
     }
     pub async fn groups(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "groups", can_manage).await
+        load_directory_config(&self.query, company, actor, "groups").await
     }
     pub async fn previews(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "previews", can_manage).await
+        load_directory_config(&self.query, company, actor, "previews").await
     }
     pub async fn identities(
         &self,
         company: &str,
-        can_manage: bool,
+        actor: &str,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, "identities", can_manage).await
+        load_directory_config(&self.query, company, actor, "identities").await
     }
     pub async fn directory(
         &self,
         company: &str,
+        actor: &str,
         kind: &str,
-        can_manage: bool,
     ) -> Result<DirectoryConfigResponse, BusinessError> {
-        load_directory_config(&self.query, company, kind, can_manage).await
+        load_directory_config(&self.query, company, actor, kind).await
     }
-    pub async fn role(&self, company: &str, id: &str) -> Result<RoleResponse, BusinessError> {
-        load_role(&self.query, company, id).await
+    pub async fn role(
+        &self,
+        company: &str,
+        actor: &str,
+        id: &str,
+    ) -> Result<RoleResponse, BusinessError> {
+        load_role(&self.query, company, actor, id).await
     }
     pub async fn roles(
         &self,
         company: &str,
+        actor: &str,
         ids: &[String],
     ) -> Result<RolesResponse, BusinessError> {
-        load_roles(&self.query, company, ids).await
+        load_roles(&self.query, company, actor, ids).await
     }
-    pub async fn role_ids(&self, company: &str) -> Result<RoleIdsResponse, BusinessError> {
-        load_role_ids(&self.query, company).await
+    pub async fn role_ids(
+        &self,
+        company: &str,
+        actor: &str,
+    ) -> Result<RoleIdsResponse, BusinessError> {
+        load_role_ids(&self.query, company, actor).await
     }
 }
 

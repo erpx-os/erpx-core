@@ -83,10 +83,12 @@ export default async function CommercePage({ params, searchParams, }: {
       holdingSlug,
     ).catch((error) => pageError(error, holdingSlug));
     const nativeStock = await nativeInventoryAvailabilityFromHeaders(
+      await headers(),
       nativeActor,
       holdingSlug,
     ).catch((error) => pageError(error, holdingSlug));
     const nativeMovements = await nativeInventoryMovementsFromHeaders(
+      await headers(),
       nativeActor,
       holdingSlug,
       typeof search.movementCursor === "string" ? search.movementCursor : undefined,

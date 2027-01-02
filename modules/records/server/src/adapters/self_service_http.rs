@@ -6,7 +6,9 @@
 //! remain composition responsibilities behind [`SelfServiceHttpBackend`];
 //! the router never mints a session, actor, Company or permission.
 use crate::domain::record_search::valid_slug;
-use crate::domain::self_service::{SelfServiceSummary, configuration_invalid, request_invalid};
+use crate::domain::self_service::{
+    SelfServiceActor, SelfServiceSummary, configuration_invalid, request_invalid,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::get, serde_json,
@@ -15,6 +17,42 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
+
+pub type SelfServiceApplication =
+    crate::application::self_service::SelfServiceApplication<HeaderMap>;
+
+pub trait ActorPort: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> crate::application::self_service::SelfServiceFuture<'a, SelfServiceActor>;
+}
+
+struct ActorBridge(Arc<dyn ActorPort>);
+
+impl ActorPort for ActorBridge {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> crate::application::self_service::SelfServiceFuture<'a, SelfServiceActor> {
+        self.0.resolve(host, holding_slug, headers)
+    }
+}
+
+impl<T: ActorPort + ?Sized> crate::application::self_service::ActorPort<HeaderMap> for T {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> crate::application::self_service::SelfServiceFuture<'a, SelfServiceActor> {
+        <T as ActorPort>::resolve(self, host, holding_slug, headers)
+    }
+}
 
 pub type SelfServiceHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -783,5 +821,52 @@ mod tests {
             body,
             r#"{"data":{"attention":[{"apiHref":"/api/v1/holdings/acme/work/items/w1","href":"/finance/documents/invoices/inv-1","path":"/finance/invoices/inv-1"}],"recentRequests":[{"detail_href":"/services/desk/req-9"}]}}"#
         );
+    }
+}
+
+impl SelfServiceHttpBackend for SelfServiceApplication {
+    fn summary<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> SelfServiceHttpFuture<'a, SelfServiceSummary> {
+        Box::pin(async move {
+            let actor = self.actor.resolve(host, holding_slug, headers).await?;
+            self.summary_for(&actor).await
+        })
+    }
+}
+
+pub struct SystemClock;
+
+impl SystemClock {
+    pub fn now_ms(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or(0)
+    }
+}
+
+impl SelfServiceApplication {
+    pub fn new(
+        actor: Arc<dyn ActorPort>,
+        staff: Arc<dyn crate::application::self_service::StaffPort>,
+        shift: Arc<dyn crate::application::self_service::ShiftPort>,
+        leave: Arc<dyn crate::application::self_service::LeavePort>,
+        overtime: Arc<dyn crate::application::self_service::OvertimePort>,
+        work: Arc<dyn crate::application::self_service::WorkPort>,
+    ) -> Self {
+        let clock = Arc::new(SystemClock);
+        Self::new_with_clock(
+            Arc::new(ActorBridge(actor)),
+            staff,
+            shift,
+            leave,
+            overtime,
+            work,
+            Arc::new(move || clock.now_ms()),
+        )
     }
 }

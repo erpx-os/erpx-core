@@ -1,7 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
-import { executeNativeAll, executeNativeFirst, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
+import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from '@erpx/platform-runtime-server/public/native-plan';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 
@@ -19,7 +19,7 @@ type Settings = Readonly<{
 }>;
 
 type Reply = Readonly<{
-  data?: Readonly<{ kind?: string; rows?: number; sql?: string; values?: unknown[] }>;
+  data?: Readonly<{ kind?: string; rows?: number | unknown[]; sql?: string; values?: unknown[] }>;
   error?: Readonly<{ code?: string; message?: string }>;
 }>;
 
@@ -42,7 +42,7 @@ function configuration(): Settings {
 }
 
 function identifier(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).length <= 200;
+  return typeof value === 'string' && value.length > 0 && [...value].length <= 200;
 }
 
 async function post(path: string, headers: Record<string, string>, body: unknown, timeoutMs: number): Promise<Reply> {
@@ -210,7 +210,7 @@ export async function nativeOrgLock(
   return nativeStatement(db, { sql: planned.query, values: planned.args });
 }
 
-async function planUnbound(kind: string, values: readonly unknown[]): Promise<Readonly<{ sql: string; values: unknown[] }>> {
+async function planUnbound(kind: string, values: readonly unknown[]): Promise<Readonly<{ sql: string; values: unknown[]; rows?: unknown[] }>> {
   const config = configuration();
   const key = randomUUID();
   const payload = await post(
@@ -222,7 +222,9 @@ async function planUnbound(kind: string, values: readonly unknown[]): Promise<Re
   const data = payload.data!;
   if (typeof data.sql !== 'string' || !Array.isArray(data.values) || data.values.length > 64)
     throw new ApiError(503, 'NATIVE_ORGANIZATION_RESPONSE_INVALID', 'The native owner statement was invalid.');
-  return { sql: data.sql, values: data.values };
+  if (data.rows !== undefined && (!Array.isArray(data.rows) || !data.rows.every(row => !!row && typeof row === 'object' && !Array.isArray(row))))
+    throw new ApiError(503, 'NATIVE_ORGANIZATION_RESPONSE_INVALID', 'The native owner statement was invalid.');
+  return Array.isArray(data.rows) ? { sql: data.sql, values: data.values, rows: data.rows } : { sql: data.sql, values: data.values };
 }
 
 /** Execute one allow-listed unbound system read on the caller's unit. The read
@@ -232,7 +234,9 @@ export async function nativeOrgUnboundAll<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[] = [],
 ): Promise<T[]> {
-  return (await executeNativeAll<T>(db, await planUnbound(kind, values))).results;
+  const planned = await planUnbound(kind, values);
+  if (planned.rows) return planned.rows as T[];
+  return (await executeNativeAll<T>(db, { sql: planned.sql, values: planned.values })).results;
 }
 
 /** Execute one allow-listed unbound system read and return its first row. */
@@ -241,14 +245,50 @@ export async function nativeOrgUnboundOne<T = Record<string, unknown>>(
   kind: string,
   values: readonly unknown[] = [],
 ): Promise<T | null> {
-  return executeNativeFirst<T>(db, await planUnbound(kind, values));
+  const planned = await planUnbound(kind, values);
+  if (planned.rows) return (planned.rows[0] as T | undefined) ?? null;
+  return executeNativeFirst<T>(db, { sql: planned.sql, values: planned.values });
+}
+
+const DYNAMIC_KINDS = new Set([
+  'org_guard_conversation_rollout_eng',
+  'org_guard_conversation_rollout_built',
+  'org_guard_executive_workspace_rollout_eng',
+  'org_guard_executive_workspace_rollout_built',
+]);
+
+async function planDynamicGuard(
+  companyId: string,
+  kind: string,
+  key: string,
+  step: string,
+  values: unknown[],
+): Promise<{ sql: string; values: unknown[] }> {
+  if (!identifier(companyId) || !identifier(key) || !identifier(step))
+    throw new ApiError(422, 'ORGANIZATION_OWNER_WRITE_INVALID', 'Review the organization write request.');
+  const config = configuration();
+  const payload = await post(
+    `${config.privateBaseUrl}/api/v1/companies/${encodeURIComponent(companyId)}/organization/owner-write`,
+    {
+      'content-type': 'application/json',
+      'idempotency-key': randomUUID(),
+      'x-erpx-context-company': companyId,
+    },
+    { kind, values, key, step, mode: 'assertion' },
+    config.timeoutMs,
+  );
+  const data = payload.data!;
+  if (typeof data.sql !== 'string' || !Array.isArray(data.values) || data.values.length > 64 ||
+      !data.values.every(v => v === null || typeof v === 'string' || typeof v === 'number'))
+    throw new ApiError(503, 'NATIVE_ORGANIZATION_RESPONSE_INVALID', 'The native owner statement was invalid.');
+  return { sql: data.sql, values: data.values };
 }
 
 /** Plan one allow-listed caller-unit guard and hand it to the unchanged
  * Workflow assertion writer, which records the audit row and executes the
  * condition on the caller's open unit. The condition is selected by the Rust
  * owner registry; this bridge accepts no SQL from a caller. Caller-unit
- * flushes supply `{holdingId, companyId, db, key, now}` through withContext;
+ * flushes supply `{holdingId, companyId, userId, assignmentId, db, key, now}` through withContext;
  * forward it merged with the creation defaults to the Workflow assertion so
  * it executes on that unit. Without a caller context the creation defaults
  * are forwarded unchanged, as before (the Organization commit flush runs
@@ -262,9 +302,32 @@ export function nativeOrgGuard(
   companyId: string,
 ): SqlStatement {
   const bound = [...values];
-  let context: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
+  let context: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number } | undefined;
+  const planStatement = async (): Promise<SqlStatement> => {
+    const effectiveCompanyId = context?.companyId ?? companyId;
+    const effectiveDb = context?.db ?? db;
+    const effectiveKey = context?.key ?? key;
+    if (DYNAMIC_KINDS.has(kind)) {
+      const planned = await planDynamicGuard(effectiveCompanyId, kind, effectiveKey, step, bound);
+      return nativeStatement(effectiveDb, { sql: planned.sql, values: planned.values });
+    }
+    const planned = await nativeOrgSql(effectiveCompanyId, kind, bound);
+    return assertionPlan(effectiveDb, effectiveKey, step, { sql: planned.query, values: planned.args })
+      .withContext({
+        ...context,
+        companyId: effectiveCompanyId,
+        db: effectiveDb,
+        key: effectiveKey,
+        now: context?.now ?? Date.now(),
+      })
+      .planStatement();
+  };
   const run = async () => {
     const effectiveCompanyId = context?.companyId ?? companyId;
+    if (DYNAMIC_KINDS.has(kind)) {
+      const planned = await planDynamicGuard(effectiveCompanyId, kind, context?.key ?? key, step, bound);
+      return executeNativeRun(context?.db ?? db, { sql: planned.sql, values: planned.values });
+    }
     const planned = await nativeOrgSql(effectiveCompanyId, kind, bound);
     const effectiveDb = context?.db ?? db;
     const effectiveKey = context?.key ?? key;
@@ -280,7 +343,7 @@ export function nativeOrgGuard(
   };
   const descriptor = {
     __nativeWrite: true as const,
-    withContext(next: { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number }) {
+    withContext(next: { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number }) {
       context = { ...context, ...next };
       return descriptor;
     },
@@ -288,6 +351,7 @@ export function nativeOrgGuard(
       bound.push(...extra);
       return descriptor;
     },
+    planStatement,
     async run() { return run(); },
     async first<T = Record<string, unknown>>(): Promise<T | null> { await run(); return null; },
     async all<T = Record<string, unknown>>() { return run() as Promise<{ results: T[]; success: boolean; meta: { changes: number; duration: number } }>; },

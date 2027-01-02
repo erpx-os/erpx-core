@@ -1,6 +1,7 @@
 //! Native Projects attachment target policy and Files port.
 pub use crate::adapters::project_attachment::{
     PgProjectAttachmentCommandReceipts, PgProjectAttachmentFacts, ProjectAttachmentReadAuthority,
+    advance_project_attachment_target_with_connection,
     authorize_project_attachment_read_with_connection,
     authorize_project_attachment_stage_with_connection,
 };

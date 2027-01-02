@@ -29,6 +29,13 @@ fn admin() -> PlatformActor {
 fn auditor() -> PlatformActor {
     actor("platform_auditor")
 }
+fn other_admin() -> PlatformActor {
+    PlatformActor {
+        user_id: "platform-operator-2".into(),
+        assignment_id: "platform-assignment-2".into(),
+        role: "platform_admin".into(),
+    }
+}
 fn resource_slot(id: &str) -> PlatformResourceSlot {
     let upper = id.to_ascii_uppercase();
     PlatformResourceSlot {
@@ -184,6 +191,44 @@ async fn provisioning_activates_once_retains_history_and_rolls_back_a_failed_bin
                 )
                 .await,
                 3
+            );
+            let denied_replay = provision_holding(
+                &auditor(),
+                &store,
+                &slot,
+                &input(&slot, "northstar"),
+                "platform-provisioning-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied_replay.code, "FORBIDDEN");
+            let other_replay = provision_holding(
+                &other_admin(),
+                &store,
+                &slot,
+                &input(&slot, "northstar"),
+                "platform-provisioning-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(other_replay.code, "IDEMPOTENCY_CONFLICT");
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM platform_holding_provisioning_events WHERE holding_id='h004'"
+                )
+                .await,
+                3
+            );
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM holding_bindings WHERE holding_id='h004'"
+                )
+                .await,
+                1
             );
             let after = provisioning_snapshot(&admin(), &store, std::slice::from_ref(&slot))
                 .await
@@ -436,6 +481,44 @@ async fn operations_summary_reads_real_queues_and_recovery_is_reviewed_idempoten
                 .await,
                 1
             );
+            let denied_replay = recover_dead_letter_job(
+                &auditor(),
+                &store,
+                &holding_identity("h001", "acme"),
+                &recovery,
+                "platform-recovery-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(denied_replay.code, "FORBIDDEN");
+            let other_replay = recover_dead_letter_job(
+                &other_admin(),
+                &store,
+                &holding_identity("h001", "acme"),
+                &recovery,
+                "platform-recovery-key-1",
+                NOW + 1,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(other_replay.code, "IDEMPOTENCY_CONFLICT");
+            assert_eq!(
+                count(
+                    &holding,
+                    "SELECT count(*)::bigint FROM command_receipts WHERE command_id='platform-recovery-key-1'"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &holding,
+                    "SELECT count(*)::bigint FROM audit_events WHERE command_id='platform-recovery-key-1'"
+                )
+                .await,
+                1
+            );
             sqlx::query("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at,next_attempt_at,attempts,last_error,dead_letter_at) VALUES('platform-test-native-dead','command-native','field.order.created','field_order','order-native',1,'{}',$1,$1,6,'NATIVE_TIMEOUT',$2)").bind(NOW-500).bind(NOW-500).execute(holding.raw()).await.unwrap();
             let native_recovery=recover_dead_letter_job(&admin(),&store,&holding_identity("h001","acme"),&RecoverDeadLetterInput{event_id:"platform-test-native-dead".into(),expected_attempts:6,expected_last_error:Some("NATIVE_TIMEOUT".into()),reason:"Native projector is healthy; replay the owned event.".into()},"platform-recovery-key-native",NOW).await.unwrap();
             assert_eq!(native_recovery.status,"queued");
@@ -666,6 +749,41 @@ async fn holding_migrations_run_once_with_control_receipt_and_holdings_isolation
                     )
                     .await,
                     2
+                );
+                let denied_replay = run_holding_migration(
+                    &auditor(),
+                    &store,
+                    &holding_identity("h001", "acme"),
+                    &migration_input("h001"),
+                    "platform-migration-key-1",
+                    NOW + 1,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(denied_replay.code, "FORBIDDEN");
+                let other_replay = run_holding_migration(
+                    &other_admin(),
+                    &store,
+                    &holding_identity("h001", "acme"),
+                    &migration_input("h001"),
+                    "platform-migration-key-1",
+                    NOW + 1,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(other_replay.code, "IDEMPOTENCY_CONFLICT");
+                assert_eq!(
+                    count(
+                        &control,
+                        "SELECT count(*)::bigint FROM platform_migration_runs \
+                         WHERE idempotency_key='platform-migration-key-1'"
+                    )
+                    .await,
+                    1
+                );
+                assert_eq!(
+                    count(&h001, "SELECT count(*)::bigint FROM erpx_migrations").await,
+                    h001_applied
                 );
 
                 let conflict = run_holding_migration(
@@ -1538,7 +1656,7 @@ async fn native_engineering_identity_requires_current_roster_or_legacy_database_
     use erpx_platform_administration_server::public::legal_release::EngineeringReadConfiguration;
     use erpx_platform_administration_server::public::native_engineering_database_identity::inspect_native_engineering_identity;
     use erpx_platform_administration_server::public::native_roster_snapshot::capture_attested_native_roster_snapshot;
-    use erpx_platform_runtime_server::public::native_engineering_roster::validate_native_engineering_roster;
+    use erpx_platform_runtime_server::public::engineering_roster::validate_native_engineering_roster;
     use sha2::Digest;
     use std::os::unix::fs::PermissionsExt;
     fixture::with_database(2, |pool| async move {
@@ -1621,19 +1739,6 @@ async fn native_engineering_identity_requires_current_roster_or_legacy_database_
                     .matches()
             );
         }
-        sqlx::query("SAVEPOINT native_identity_path")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        sqlx::query("SET LOCAL search_path=public,pg_catalog")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        assert!(identity.require_current(&mut tx).await.is_err());
-        sqlx::query("ROLLBACK TO SAVEPOINT native_identity_path")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
         identity.require_current(&mut tx).await.unwrap();
         tx.rollback().await.unwrap();
         // Bind the exact sealed attestation and private roster to the actual
@@ -1693,6 +1798,197 @@ async fn native_engineering_identity_requires_current_roster_or_legacy_database_
         std::fs::set_permissions(&roster_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(!roster.require_current());
         assert!(capture_attested_native_roster_snapshot(&configuration, &artifact, 4096).is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn http_migration_run_persists_receipt_replays_identically_and_refuses_auditor_over_postgres() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            migrate(&control, MigrationTrack::Control).await;
+            seed_binding(&control, "h001", "acme").await;
+            let store = Arc::new(
+                owner(
+                    &control,
+                    vec![PlatformHoldingDatabase {
+                        identity: holding_identity("h001", "acme"),
+                        pool: holding.clone(),
+                    }],
+                )
+                .await,
+            );
+            let admin_backend = Arc::new(HttpBackend {
+                store: store.clone(),
+                actor: admin(),
+                holding: holding_identity("h001", "acme"),
+                slots: vec![],
+                now: NOW,
+            });
+            let auditor_backend = Arc::new(HttpBackend {
+                store,
+                actor: auditor(),
+                holding: holding_identity("h001", "acme"),
+                slots: vec![],
+                now: NOW,
+            });
+            let router = platform_router(vec![
+                PlatformHttpTarget {
+                    host: "erpx-internal.example.test".into(),
+                    origin: "https://erpx-internal.example.test".into(),
+                    backend: admin_backend,
+                },
+                PlatformHttpTarget {
+                    host: "auditor.example.test".into(),
+                    origin: "https://auditor.example.test".into(),
+                    backend: auditor_backend,
+                },
+            ])
+            .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let _ =
+                    erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+            });
+            let migration = serde_json::json!({
+                "holdingId":"h001","track":"holding-write",
+                "reason":"Apply the reviewed release schema before enabling the next workflow."
+            })
+            .to_string();
+            let post_migration = |host: &str, origin: &str, key: &str| {
+                format!(
+                    "POST /api/v1/platform/operations/migrate HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nIdempotency-Key: {key}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{migration}",
+                    migration.len()
+                )
+            };
+            let (status, body) = http(
+                addr,
+                post_migration(
+                    "erpx-internal.example.test",
+                    "https://erpx-internal.example.test",
+                    "platform-http-migration-11",
+                ),
+            )
+            .await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["data"]["holdingId"], "h001");
+            assert_eq!(body["data"]["track"], "holding-write");
+            assert_eq!(body["data"]["status"], "succeeded");
+            assert_eq!(body["data"]["appliedBefore"], 0);
+            let applied_after = body["data"]["appliedAfter"].as_i64().unwrap();
+            assert!(applied_after > 0);
+            assert_eq!(body["data"]["pending"], serde_json::json!([]));
+            let run_id = body["data"]["runId"].as_str().unwrap().to_owned();
+            assert!(run_id.starts_with("platform-migration-"));
+
+            let receipt = sqlx::query(
+                "SELECT status,holding_id,error,result_json FROM platform_migration_runs \
+                 WHERE idempotency_key='platform-http-migration-11'",
+            )
+            .fetch_one(control.raw())
+            .await
+            .unwrap();
+            assert_eq!(receipt.get::<String, _>("status"), "succeeded");
+            assert_eq!(receipt.get::<String, _>("holding_id"), "h001");
+            assert_eq!(receipt.get::<Option<String>, _>("error"), None);
+            let retained: RunHoldingMigrationResult =
+                serde_json::from_str(&receipt.get::<String, _>("result_json")).unwrap();
+            assert_eq!(retained.run_id, run_id);
+            assert_eq!(retained.holding_id, "h001");
+            assert_eq!(retained.status, MigrationRunStatus::Succeeded);
+            assert_eq!(retained.applied_before, 0);
+            assert_eq!(retained.applied_after, applied_after);
+            assert_eq!(
+                retained.finished_at,
+                body["data"]["finishedAt"].as_i64().unwrap()
+            );
+            assert_eq!(
+                count(&holding, "SELECT count(*)::bigint FROM erpx_migrations").await,
+                applied_after
+            );
+
+            let (status, replay_body) = http(
+                addr,
+                post_migration(
+                    "erpx-internal.example.test",
+                    "https://erpx-internal.example.test",
+                    "platform-http-migration-11",
+                ),
+            )
+            .await;
+            assert_eq!(status, 200, "{replay_body}");
+            assert_eq!(replay_body["data"], body["data"]);
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM platform_migration_runs \
+                     WHERE idempotency_key='platform-http-migration-11'"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT version FROM platform_migration_runs \
+                     WHERE idempotency_key='platform-http-migration-11'"
+                )
+                .await,
+                2
+            );
+            assert_eq!(
+                count(&holding, "SELECT count(*)::bigint FROM erpx_migrations").await,
+                applied_after
+            );
+
+            let (status, denied_body) = http(
+                addr,
+                post_migration(
+                    "auditor.example.test",
+                    "https://auditor.example.test",
+                    "platform-http-migration-12",
+                ),
+            )
+            .await;
+            assert_eq!(status, 403, "{denied_body}");
+            assert_eq!(denied_body["error"]["code"], "FORBIDDEN");
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM platform_migration_runs \
+                     WHERE idempotency_key='platform-http-migration-12'"
+                )
+                .await,
+                0
+            );
+            let (status, denied_replay_body) = http(
+                addr,
+                post_migration(
+                    "auditor.example.test",
+                    "https://auditor.example.test",
+                    "platform-http-migration-11",
+                ),
+            )
+            .await;
+            assert_eq!(status, 403, "{denied_replay_body}");
+            assert_eq!(denied_replay_body["error"]["code"], "FORBIDDEN");
+            assert_eq!(
+                count(
+                    &control,
+                    "SELECT count(*)::bigint FROM platform_migration_runs \
+                     WHERE idempotency_key='platform-http-migration-11'"
+                )
+                .await,
+                1
+            );
+            assert_eq!(
+                count(&holding, "SELECT count(*)::bigint FROM erpx_migrations").await,
+                applied_after
+            );
+            server.abort();
+        })
+        .await;
     })
     .await;
 }

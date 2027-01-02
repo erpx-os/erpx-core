@@ -73,7 +73,7 @@ fn valid_host(host: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -179,8 +179,9 @@ async fn read(
 ) -> Response {
     let result = async move {
         let target = find_target(&state.targets, request.headers(), &slug)?;
-        let bytes = request.uri().query().unwrap_or("").as_bytes();
-        if bytes.len() > QUERY_LIMIT
+        let raw = request.uri().query().unwrap_or("");
+        let bytes = raw.as_bytes();
+        if raw.chars().count() > QUERY_LIMIT
             || bytes.iter().enumerate().any(|(index, byte)| {
                 *byte == b'%'
                     && !bytes

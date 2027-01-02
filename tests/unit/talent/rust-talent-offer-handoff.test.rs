@@ -4,9 +4,9 @@ use erpx_platform_shared_server::public::{
 };
 use erpx_talent_server::public::offer::{
     HireHandoffSource, OfferAction, OfferApplicationFact, OfferChange, OfferFuture,
-    OfferMoneyRequest, OfferMoneySnapshot, OfferReceipt, OfferRequest, OfferRow, TalentActor,
-    TalentHireHandoffReadRepository, TalentOfferCommandRepository, change_offer, create_offer,
-    hire_handoff_queue, hire_handoff_source, parse_amount_minor,
+    OfferMoneyEvidence, OfferMoneyRequest, OfferMoneySnapshot, OfferReceipt, OfferRequest,
+    OfferRow, TalentActor, TalentHireHandoffReadRepository, TalentOfferCommandRepository,
+    change_offer, create_offer, hire_handoff_queue, hire_handoff_source, parse_amount_minor,
 };
 use erpx_talent_server::public::requisition::ReceiptSnapshot;
 use serde_json::Value;
@@ -312,12 +312,14 @@ fn money_parsing_matches_the_decimal_offer_schema() {
 #[test]
 fn money_snapshot_from_evidence_matches_the_offer_amount() {
     let snapshot = OfferMoneySnapshot::from_evidence(
-        2,
-        "4500050",
-        "125000",
-        Some("fx-1".into()),
-        false,
-        NOW - 1,
+        OfferMoneyEvidence {
+            currency_scale: 2,
+            amount_units: "4500050",
+            usd_units: "125000",
+            rate_id: Some("fx-1".into()),
+            used_latest_fallback: false,
+            captured_at: NOW - 1,
+        },
         4_500_050,
         NOW,
     )
@@ -328,10 +330,19 @@ fn money_snapshot_from_evidence_matches_the_offer_amount() {
     assert_eq!(snapshot.rate_id.as_deref(), Some("fx-1"));
     assert!(!snapshot.used_latest_fallback);
     assert_eq!(snapshot.captured_at, NOW - 1);
-    // USD-native evidence carries no rate row.
-    let usd =
-        OfferMoneySnapshot::from_evidence(2, "4500050", "4500050", None, true, NOW, 4_500_050, NOW)
-            .unwrap();
+    let usd = OfferMoneySnapshot::from_evidence(
+        OfferMoneyEvidence {
+            currency_scale: 2,
+            amount_units: "4500050",
+            usd_units: "4500050",
+            rate_id: None,
+            used_latest_fallback: true,
+            captured_at: NOW,
+        },
+        4_500_050,
+        NOW,
+    )
+    .unwrap();
     assert_eq!(usd.rate_id, None);
     for (name, evidence) in [
         ("mismatch", ("4500051", "125000", 2, NOW - 1)),
@@ -350,12 +361,14 @@ fn money_snapshot_from_evidence_matches_the_offer_amount() {
     ] {
         let (amount, usd, scale, captured) = evidence;
         let error = OfferMoneySnapshot::from_evidence(
-            scale,
-            amount,
-            usd,
-            Some("fx-1".into()),
-            false,
-            captured,
+            OfferMoneyEvidence {
+                currency_scale: scale,
+                amount_units: amount,
+                usd_units: usd,
+                rate_id: Some("fx-1".into()),
+                used_latest_fallback: false,
+                captured_at: captured,
+            },
             4_500_050,
             NOW,
         )
@@ -363,12 +376,14 @@ fn money_snapshot_from_evidence_matches_the_offer_amount() {
         assert_eq!(error.code, "TALENT_OFFER_READBACK_INVALID", "{name}");
     }
     let error = OfferMoneySnapshot::from_evidence(
-        2,
-        "4500050",
-        "125000",
-        Some(String::new()),
-        false,
-        NOW - 1,
+        OfferMoneyEvidence {
+            currency_scale: 2,
+            amount_units: "4500050",
+            usd_units: "125000",
+            rate_id: Some(String::new()),
+            used_latest_fallback: false,
+            captured_at: NOW - 1,
+        },
         4_500_050,
         NOW,
     )

@@ -137,7 +137,7 @@ pub struct ApprovalEvidenceQuery {
 impl ApprovalEvidenceQuery {
     pub fn new(kind: &str, record_id: &str) -> Result<Self, BusinessError> {
         let kind = ApprovalKind::parse(kind)?;
-        if record_id.is_empty() || record_id.len() > 200 || !valid_identifier(record_id) {
+        if record_id.is_empty() || record_id.chars().count() > 200 || !valid_identifier(record_id) {
             return Err(request_invalid());
         }
         RecordId::new(record_id.to_owned()).map_err(|_| request_invalid())?;
@@ -265,7 +265,7 @@ pub struct ApprovalEvidence {
 
 fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .chars()
             .all(|character| !character.is_control() && !character.is_whitespace())
@@ -274,19 +274,19 @@ fn valid_optional_identifier(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(valid_identifier)
 }
 fn valid_reason(value: &str) -> bool {
-    value.len() <= MAX_REASON && !value.contains('\0')
+    value.chars().count() <= MAX_REASON && !value.contains('\0')
 }
 fn valid_optional_reason(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(valid_reason)
 }
 fn valid_json(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(|value| {
-        value.len() <= MAX_TEXT && serde_json::from_str::<serde_json::Value>(value).is_ok()
+        value.chars().count() <= MAX_TEXT && serde_json::from_str::<serde_json::Value>(value).is_ok()
     })
 }
 fn valid_pool(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(|value| {
-        value.len() <= MAX_TEXT && serde_json::from_str::<Vec<String>>(value).is_ok()
+        value.chars().count() <= MAX_TEXT && serde_json::from_str::<Vec<String>>(value).is_ok()
     })
 }
 fn valid_timestamp(value: i64) -> bool {
@@ -299,7 +299,7 @@ fn valid_counter(value: i64) -> bool {
     (0..=9_007_199_254_740_991).contains(&value)
 }
 fn valid_hash(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    value.chars().count() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 fn valid_kind(value: &str) -> bool {
     matches!(
@@ -349,6 +349,25 @@ fn increasing(values: impl Iterator<Item = i64>) -> bool {
     true
 }
 
+fn covers_scope(
+    actor: &ApprovalOversightActor,
+    branch_id: &Option<String>,
+    department_id: &Option<String>,
+) -> bool {
+    match actor.scope_kind.as_str() {
+        "holding" => actor.branch_id.is_none() && actor.department_id.is_none(),
+        "branch" => match (&actor.branch_id, branch_id) {
+            (Some(actor_branch), Some(row_branch)) => actor_branch.as_str() == row_branch,
+            _ => false,
+        },
+        "department" => match (&actor.department_id, department_id) {
+            (Some(actor_dept), Some(row_dept)) => actor_dept.as_str() == row_dept,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub fn validate_queue(
     rows: Vec<ApprovalQueueRow>,
     actor: &ApprovalOversightActor,
@@ -360,6 +379,7 @@ pub fn validate_queue(
     let mut records = BTreeSet::new();
     for row in &rows {
         if row.company_id != actor.company_id.as_str()
+            || !covers_scope(actor, &row.branch_id, &row.department_id)
             || !valid_identifier(&row.id)
             || !valid_kind(&row.record_type)
             || !valid_identifier(&row.record_id)
@@ -394,6 +414,7 @@ fn validate_instance(
     query: &ApprovalEvidenceQuery,
 ) -> Result<(), BusinessError> {
     if instance.company_id != actor.company_id.as_str()
+        || !covers_scope(actor, &instance.branch_id, &instance.department_id)
         || instance.record_type != query.kind.as_str()
         || instance.record_id != query.record_id
         || !valid_identifier(&instance.id)
@@ -440,11 +461,11 @@ fn validate_steps(
             || !step
                 .required_role
                 .as_deref()
-                .is_none_or(|value| value.len() <= 200 && !value.contains('\0'))
+                .is_none_or(|value| value.chars().count() <= 200 && !value.contains('\0'))
             || !step
                 .stage
                 .as_deref()
-                .is_none_or(|value| value.len() <= 200 && !value.contains('\0'))
+                .is_none_or(|value| value.chars().count() <= 200 && !value.contains('\0'))
             || !ids.insert(step.id.clone())
             || !ordinals.insert(step.ordinal)
         {
@@ -621,4 +642,226 @@ pub fn validate_actor(actor: &ApprovalOversightActor) -> Result<(), BusinessErro
         return Err(request_invalid());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_identifier(&"é".repeat(200)));
+        assert!(!valid_identifier(&"é".repeat(201)));
+        assert!(valid_reason(&"é".repeat(MAX_REASON)));
+        assert!(!valid_reason(&"é".repeat(MAX_REASON + 1)));
+        assert!(valid_hash(&"f".repeat(64)));
+        assert!(!valid_hash(&"é".repeat(64)));
+    }
+
+    fn oversight_actor() -> ApprovalOversightActor {
+        ApprovalOversightActor {
+            user_id: UserId::new("oversight-admin").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company-a").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-oversight").unwrap(),
+            scope_kind: "holding".into(),
+            permissions: vec!["organization.manage".into()],
+        }
+    }
+
+    fn actor_bearing_evidence(company_id: &str) -> ApprovalEvidence {
+        ApprovalEvidence {
+            instance: ApprovalEvidenceInstance {
+                id: "approval-1".into(),
+                company_id: company_id.into(),
+                branch_id: None,
+                department_id: None,
+                record_type: "expense".into(),
+                record_id: "expense-1".into(),
+                phase: "request".into(),
+                cycle: 1,
+                requester_user_id: "requester-a".into(),
+                assignee_user_id: Some("assignee-a".into()),
+                state: "pending".into(),
+                current_step: 0,
+                blocked_reason: None,
+                version: 2,
+                created_at: 100,
+                updated_at: 200,
+            },
+            steps: vec![ApprovalEvidenceStep {
+                id: "step-0".into(),
+                instance_id: "approval-1".into(),
+                ordinal: 0,
+                approver_user_id: "approver-a".into(),
+                authority: "named".into(),
+                state: "pending".into(),
+                approver_pool_json: Some("[\"approver-a\",\"approver-b\"]".into()),
+                required_role: None,
+                stage: None,
+                route_snapshot_json: None,
+            }],
+            history: vec![ApprovalEvidenceDecision {
+                id: "decision-1".into(),
+                instance_id: "approval-1".into(),
+                step_id: None,
+                action: "initialize".into(),
+                actor_user_id: "actor-a".into(),
+                previous_approver_user_id: Some("previous-a".into()),
+                approver_user_id: Some("approver-a".into()),
+                reason: "Initialize route".into(),
+                reviewed_version: 1,
+                command_id: "approval:initialize:1".into(),
+                created_at: 110,
+            }],
+            receipts: vec![ApprovalCommandReceipt {
+                command_id: "approval:initialize:1".into(),
+                operation: "approval.initialize".into(),
+                actor_id: "actor-a".into(),
+                record_id: "expense-1".into(),
+                request_hash: "a".repeat(64),
+                result_json: Some("{\"state\":\"pending\"}".into()),
+                created_at: 110,
+            }],
+            audit: vec![ApprovalAuditEvent {
+                id: "audit-1".into(),
+                command_id: "approval:initialize:1".into(),
+                actor_id: "actor-a".into(),
+                assignment_id: "assignment-a".into(),
+                action: "approval.initialize".into(),
+                record_type: "expense_approval".into(),
+                record_id: "expense-1".into(),
+                record_version: 1,
+                purpose: "approval.initialize".into(),
+                created_at: 110,
+            }],
+            outbox: vec![ApprovalOutboxEvent {
+                id: "outbox-1".into(),
+                command_id: "approval:initialize:1".into(),
+                event_type: "approval.initialize".into(),
+                aggregate_type: "expense_approval".into(),
+                aggregate_id: "expense-1".into(),
+                aggregate_version: 1,
+                created_at: 110,
+            }],
+        }
+    }
+
+    #[test]
+    fn cross_company_evidence_with_actor_details_is_rejected() {
+        let oversight = oversight_actor();
+        let query = ApprovalEvidenceQuery::new("expense", "expense-1").unwrap();
+        let own = validate_evidence(actor_bearing_evidence("company-a"), &oversight, &query)
+            .unwrap();
+        assert_eq!(own.instance.requester_user_id, "requester-a");
+        assert_eq!(own.history[0].actor_user_id, "actor-a");
+        let error = validate_evidence(actor_bearing_evidence("company-b"), &oversight, &query)
+            .unwrap_err();
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SOURCE_INVALID");
+    }
+
+    #[test]
+    fn cross_company_queue_row_is_rejected() {
+        let oversight = oversight_actor();
+        let own = validate_queue(
+            vec![ApprovalQueueRow {
+                id: "approval-1".into(),
+                company_id: "company-a".into(),
+                branch_id: None,
+                department_id: None,
+                record_type: "expense".into(),
+                record_id: "expense-1".into(),
+                state: "pending".into(),
+                blocked_reason: None,
+                version: 1,
+                created_at: 100,
+            }],
+            &oversight,
+        )
+        .unwrap();
+        assert_eq!(own.approvals.len(), 1);
+        let error = validate_queue(
+            vec![ApprovalQueueRow {
+                id: "approval-1".into(),
+                company_id: "company-b".into(),
+                branch_id: None,
+                department_id: None,
+                record_type: "expense".into(),
+                record_id: "expense-1".into(),
+                state: "pending".into(),
+                blocked_reason: None,
+                version: 1,
+                created_at: 100,
+            }],
+            &oversight,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SOURCE_INVALID");
+    }
+
+    fn scoped_row(branch_id: Option<&str>, department_id: Option<&str>) -> ApprovalQueueRow {
+        ApprovalQueueRow {
+            id: "approval-1".into(),
+            company_id: "company-a".into(),
+            branch_id: branch_id.map(str::to_owned),
+            department_id: department_id.map(str::to_owned),
+            record_type: "expense".into(),
+            record_id: "expense-1".into(),
+            state: "pending".into(),
+            blocked_reason: None,
+            version: 1,
+            created_at: 100,
+        }
+    }
+
+    #[test]
+    fn out_of_scope_queue_and_evidence_are_rejected() {
+        let mut branch_actor = oversight_actor();
+        branch_actor.scope_kind = "branch".into();
+        branch_actor.branch_id = Some(RecordId::new("branch-1").unwrap());
+        assert!(validate_queue(vec![scoped_row(Some("branch-1"), None)], &branch_actor).is_ok());
+        assert_eq!(
+            validate_queue(vec![scoped_row(Some("branch-2"), None)], &branch_actor)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+        assert_eq!(
+            validate_queue(vec![scoped_row(None, None)], &branch_actor)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+
+        let mut dept_actor = oversight_actor();
+        dept_actor.scope_kind = "department".into();
+        dept_actor.department_id = Some(RecordId::new("dept-1").unwrap());
+        assert!(
+            validate_queue(vec![scoped_row(Some("branch-9"), Some("dept-1"))], &dept_actor)
+                .is_ok()
+        );
+        assert_eq!(
+            validate_queue(vec![scoped_row(Some("branch-9"), Some("dept-2"))], &dept_actor)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+
+        assert!(validate_queue(vec![scoped_row(Some("branch-2"), Some("dept-2"))], &oversight_actor()).is_ok());
+
+        let query = ApprovalEvidenceQuery::new("expense", "expense-1").unwrap();
+        let mut foreign_branch = actor_bearing_evidence("company-a");
+        foreign_branch.instance.branch_id = Some("branch-2".into());
+        assert_eq!(
+            validate_evidence(foreign_branch, &branch_actor, &query)
+                .unwrap_err()
+                .code,
+            "APPROVAL_EVIDENCE_SOURCE_INVALID"
+        );
+        let mut own_branch = actor_bearing_evidence("company-a");
+        own_branch.instance.branch_id = Some("branch-1".into());
+        assert!(validate_evidence(own_branch, &branch_actor, &query).is_ok());
+    }
 }

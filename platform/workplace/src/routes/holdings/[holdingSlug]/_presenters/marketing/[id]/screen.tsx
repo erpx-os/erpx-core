@@ -1,6 +1,6 @@
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import {
@@ -8,7 +8,6 @@ import {
   nativeMarketingLeadFailure,
 } from "@erpx/marketing-ui/public/native-marketing-lead";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { headers } from "next/headers";
 import { MarketingConsole } from "@erpx/records-ui/components/loaders/modules--marketing-console";
 import { PageContent, Card } from "@erpx/platform-ui/components/foundation";
 export const dynamic = "force-dynamic";
@@ -20,12 +19,35 @@ export default async function Page({
   const { holdingSlug, id } = await params,
     a = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(a)),
-    data = await nativeMarketingLeadDetail(await headers(), a, id).catch((e) => {
+    data = await nativeMarketingLeadDetail((await currentSession()).requestHeaders, a, id).catch((e) => {
       const failure = nativeMarketingLeadFailure(e);
       if (failure) throw new ApiError(failure.status, failure.code, failure.message);
       return pageError(e, holdingSlug);
     }),
-    x = data.candidate;
+    x = data.candidate,
+    cid = String(x.id ?? "");
+  let seg = cid;
+  try {
+    for (let n = 0; n < 3; n++) {
+      const d = decodeURIComponent(seg);
+      if (d === seg) break;
+      seg = d;
+    }
+  } catch {
+    seg = "";
+  }
+  const ok =
+    [...cid].length > 0 &&
+    [...cid].length <= 200 &&
+    seg.length > 0 &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(cid) &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(seg) &&
+    cid !== "." &&
+    cid !== ".." &&
+    seg !== "." &&
+    seg !== ".." &&
+    !seg.includes("/") &&
+    !seg.includes("\\");
   return (
     <PageContent as="div" className="ui-page-content">
       <Link href={canonicalUiHref(`${base}/marketing`)}>Marketing</Link>
@@ -43,6 +65,7 @@ export default async function Page({
           </p>
         ))}
       </Card>
+      {ok && (<a href={`/dom${canonicalUiHref(`${base}/customers-sales/marketing/${encodeURIComponent(cid)}/overview?product=sales`)}`}>Record engagement</a>)}
       {x.crm_lead_id && (
         <Link href={canonicalUiHref(`${base}/crm/${x.crm_lead_id}`)}>Open CRM lead</Link>
       )}

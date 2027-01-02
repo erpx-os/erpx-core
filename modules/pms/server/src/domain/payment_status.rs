@@ -82,7 +82,6 @@ pub fn read_invalid() -> BusinessError {
 pub fn validate(facts: &PmsPaymentStatusFacts) -> Result<(), BusinessError> {
     let bounded = |value: &str, max: usize| {
         !value.is_empty()
-            && value.len() <= max
             && value.chars().count() <= max
             && !value.chars().any(char::is_control)
     };

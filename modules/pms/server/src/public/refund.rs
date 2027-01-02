@@ -11,7 +11,7 @@
 pub use crate::adapters::refund_postgres::PgPmsRefundRepository;
 pub use crate::application::refund::{
     PmsRefundEffectsOut, PmsRefundEffectsPoster, PmsRefundMail, PmsRefundOutcome,
-    PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository,
+    PmsRefundProperty, PmsRefundProvider, PmsRefundPurchaseGuard, PmsRefundRepository, RetryRefund,
     UnavailablePmsRefundEffectsPoster, UnavailablePmsRefundMail, UnavailablePmsRefundProvider,
     UnavailablePmsRefundPurchaseGuard, account_refund_facts, approve_refund, recover_receipt,
     refunds_for_finance, request_refund, retry_refund, settle_refund,

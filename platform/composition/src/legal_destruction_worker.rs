@@ -9,7 +9,7 @@ use crate::legal_owner_policy::{ActualExternalPolicy, LegalOwnerConfiguration, s
 use erpx_commercial_server::public::purchases::current_package_catalogue;
 use erpx_files_server::public::canonical_original::{LocalOriginalStore, MinioDestructionStore};
 use erpx_files_server::public::attachment_destruction::{
-    PgAttachmentDestruction, PgAttachmentDestructionPort,
+    PgAttachmentDestruction, PgAttachmentDestructionPort, RecordRetirement,
 };
 use erpx_legal_server::public::legal_read_plan::{
     LEGAL_RD_RUNTIME_PRESERVATION, plan_legal_read,
@@ -18,22 +18,23 @@ use erpx_legal_server::public::{
     CurrentDestructionSource, DestructionLedgerEntry, LEGAL_RD_DESTRUCTION_MANIFEST,
     LEGAL_RD_RUNTIME_MUTATION, LegalDestructionExecution, LegalDestructionManifest,
     LegalRetentionUnit, LockedDestructionSource, PgIndependentReview, PgLegalDestructionBridge,
-    PgLegalDestructionManifestBridge, PgLegalDestructionValidate, RuntimePreservationDestruction,
+    PgLegalDestructionManifestBridge, PgLegalDestructionValidate, RetirementRecord,
+    RuntimePreservationDestruction,
     assert_destruction, dispatch_legal_runtime_mutation, execute_with_sources,
     legal_destruction_candidate, read_legal_destruction_manifest, read_legal_queued_authority,
     record_policy::*, require_independent_review,
 };
 use erpx_platform_administration_server::public::legal_release::current_legal_release_catalogue;
-use erpx_platform_runtime_server::public::postgres::{
-    DatabaseConfig, DatabasePool, PgTransactionError, PoolLimits, connect_pool,
+use crate::legal_runtime_worker::{
+    RuntimeLegalWorkerConfiguration, verify_bindings, verify_holding_schema, verify_inventory,
 };
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, MigrationTrack, PgTransactionError, PoolLimits,
+};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_pms_server::public::scheduled_legal::ScheduledReleaseMode;
-use serde::Deserialize;
 use sqlx::{Connection, PgConnection, Row};
 use std::{
-    fs,
-    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -50,6 +51,20 @@ fn unavailable() -> Error {
     .into()
 }
 
+fn scoped(configured: &str, company: &str) -> Result<(), Error> {
+    if configured != company {
+        return Err(scope_error().into());
+    }
+    Ok(())
+}
+
+fn drained(count: usize) -> Result<(), &'static str> {
+    if count == 0 {
+        return Err("LEGAL_OWNER_SCOPE_CHANGED");
+    }
+    Ok(())
+}
+
 pub struct ConcreteLegalDestructionBridge {
     configuration: LegalOwnerConfiguration,
     now: i64,
@@ -64,6 +79,7 @@ impl PgLegalDestructionBridge for ConcreteLegalDestructionBridge {
         company: &str,
         _destruction: &str,
     ) -> Result<(), Error> {
+        scoped(self.configuration.company_id.as_str(), company)?;
         self.configuration.lock_sources(c).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))")
             .execute(&mut *c)
@@ -289,15 +305,15 @@ impl PgLegalDestructionBridge for ConcreteLegalDestructionBridge {
     async fn record_retirement(
         &mut self,
         c: &mut PgConnection,
-        company: &str,
-        source: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        req: RetirementRecord<'_>,
     ) -> Result<(), Error> {
         self.files
-            .record_retirement(c, company, source, action, event_id, details, now)
+            .record_retirement(c, req.company, req.source, RecordRetirement {
+                action: req.action,
+                event_id: req.event_id,
+                details: req.details,
+                now: req.now,
+            })
             .await
     }
 }
@@ -309,9 +325,7 @@ impl PgLegalDestructionManifestBridge for ConcreteLegalDestructionBridge {
         company: &str,
         _item: &str,
     ) -> Result<(), Error> {
-        if company != self.configuration.company_id.as_str() {
-            return Err(scope_error().into());
-        }
+        scoped(self.configuration.company_id.as_str(), company)?;
         self.configuration.lock_sources(c).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))")
             .execute(&mut *c)
@@ -611,22 +625,6 @@ async fn run_once_with_files_root(
     execute_with_sources(pool, bridge, company, &destruction, now, &mut identifiers).await
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DestructionRuntimeDocument {
-    environment: String,
-    holdings: Vec<DestructionRuntimeHolding>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DestructionRuntimeHolding {
-    holding_id: String,
-    company_id: String,
-    database_url: String,
-    files_root: PathBuf,
-}
-
 fn error_code(error: Error) -> &'static str {
     match error {
         PgTransactionError::Business(error) => error.code,
@@ -635,67 +633,65 @@ fn error_code(error: Error) -> &'static str {
 }
 
 /// One bounded destruction drain over every configured Holding (or one exact
-/// Holding), mirroring `legal_runtime_worker::run_once_file`. The runtime
-/// configuration has no public entry accessor, so the validated file is
-/// re-read here only to extract each Holding's database/company scope and
-/// validated `filesRoot` for the local destruction fallback.
+/// Holding), mirroring `legal_runtime_worker::run_once_file`, over the
+/// single validated runtime configuration load.
 pub async fn run_once_file(
     path: &Path,
     only: Option<&str>,
 ) -> Result<serde_json::Value, &'static str> {
-    crate::legal_runtime_worker::RuntimeLegalWorkerConfiguration::load(path)?;
-    if !path.is_absolute() {
-        return Err("PRIVATE_ABSOLUTE_WORKER_CONFIGURATION_REQUIRED");
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
-    }
-    let file = options
-        .open(path)
-        .map_err(|_| "PRIVATE_WORKER_CONFIGURATION_REQUIRED")?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| "PRIVATE_WORKER_CONFIGURATION_REQUIRED")?;
-    if !metadata.is_file() || metadata.len() > 32 * 1024 {
-        return Err("PRIVATE_WORKER_CONFIGURATION_REQUIRED");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err("PRIVATE_WORKER_CONFIGURATION_REQUIRED");
-        }
-    }
-    let mut json = String::new();
-    file.take(32 * 1024 + 1)
-        .read_to_string(&mut json)
-        .map_err(|_| "LEGAL_RUNTIME_CONFIGURATION_INVALID")?;
-    let document: DestructionRuntimeDocument =
-        serde_json::from_str(&json).map_err(|_| "LEGAL_RUNTIME_CONFIGURATION_INVALID")?;
+    let config = RuntimeLegalWorkerConfiguration::load(path)?;
     let limits = PoolLimits {
         max_connections: 2,
         acquire_timeout: Duration::from_secs(5),
     };
+    let control = config
+        .control_database()
+        .connect(limits)
+        .await
+        .map_err(|_| "LEGAL_RUNTIME_DATABASE_UNAVAILABLE")?;
+    if let Err(code) = verify_inventory(
+        config.control_database(),
+        &control,
+        MigrationTrack::Control,
+    )
+    .await
+    {
+        control.close().await;
+        return Err(code);
+    }
+    if let Err(code) = verify_bindings(&control, &config, only).await {
+        control.close().await;
+        return Err(code);
+    }
     let mut results = Vec::new();
-    for holding in &document.holdings {
-        if only.is_some_and(|id| id != holding.holding_id) {
+    let mut failure: Option<&'static str> = None;
+    for holding in config.holding_snapshots() {
+        if only.is_some_and(|id| id != holding.holding_id.as_str()) {
             continue;
         }
-        let database = DatabaseConfig::from_url(&holding.database_url)
-            .map_err(|_| "LEGAL_RUNTIME_DATABASE_INVALID")?;
-        let pool = connect_pool(&database, limits)
-            .await
-            .map_err(|_| "LEGAL_RUNTIME_DATABASE_UNAVAILABLE")?;
+        let pool = match holding.database.connect(limits).await {
+            Ok(pool) => pool,
+            Err(_) => {
+                failure = Some("LEGAL_RUNTIME_DATABASE_UNAVAILABLE");
+                break;
+            }
+        };
+        if let Err(code) = verify_holding_schema(&pool).await {
+            pool.close().await;
+            failure = Some(code);
+            break;
+        }
+        if let Err(code) =
+            verify_inventory(&holding.database, &pool, MigrationTrack::HoldingWrite).await
+        {
+            pool.close().await;
+            failure = Some(code);
+            break;
+        }
         let configuration = LegalOwnerConfiguration {
-            holding_id: HoldingId::new(&holding.holding_id)
-                .map_err(|_| "LEGAL_RUNTIME_HOLDING_INVALID")?,
-            company_id: CompanyId::new(&holding.company_id)
-                .map_err(|_| "LEGAL_RUNTIME_HOLDING_INVALID")?,
-            release_mode: if document.environment == "production" {
+            holding_id: holding.holding_id.clone(),
+            company_id: holding.company_id.clone(),
+            release_mode: if config.environment() == "production" {
                 ScheduledReleaseMode::Production
             } else {
                 ScheduledReleaseMode::Development
@@ -720,7 +716,7 @@ pub async fn run_once_file(
         let outcome = run_once_with_files_root(
             &pool,
             configuration,
-            &holding.company_id,
+            holding.company_id.as_str(),
             now,
             Some(holding.files_root.clone()),
         )
@@ -728,13 +724,21 @@ pub async fn run_once_file(
         pool.close().await;
         match outcome {
             Ok(execution) => results.push(serde_json::json!({
-                "holdingId": holding.holding_id,
-                "companyId": holding.company_id,
+                "holdingId": holding.holding_id.as_str(),
+                "companyId": holding.company_id.as_str(),
                 "outcome": format!("{execution:?}"),
             })),
-            Err(error) => return Err(error_code(error)),
+            Err(error) => {
+                failure = Some(error_code(error));
+                break;
+            }
         }
     }
+    control.close().await;
+    if let Some(code) = failure {
+        return Err(code);
+    }
+    drained(results.len())?;
     Ok(serde_json::json!({
         "acceptance": false,
         "mode": "runtime-destruction",
@@ -762,39 +766,7 @@ pub async fn dispatch_once_file(
     destruction: &str,
     keys: &[String],
 ) -> Result<serde_json::Value, &'static str> {
-    crate::legal_runtime_worker::RuntimeLegalWorkerConfiguration::load(path)?;
-    if !path.is_absolute() {
-        return Err("PRIVATE_ABSOLUTE_WORKER_CONFIGURATION_REQUIRED");
-    }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
-    }
-    let file = options
-        .open(path)
-        .map_err(|_| "PRIVATE_WORKER_CONFIGURATION_REQUIRED")?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| "PRIVATE_WORKER_CONFIGURATION_REQUIRED")?;
-    if !metadata.is_file() || metadata.len() > 32 * 1024 {
-        return Err("PRIVATE_WORKER_CONFIGURATION_REQUIRED");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err("PRIVATE_WORKER_CONFIGURATION_REQUIRED");
-        }
-    }
-    let mut json = String::new();
-    file.take(32 * 1024 + 1)
-        .read_to_string(&mut json)
-        .map_err(|_| "LEGAL_RUNTIME_CONFIGURATION_INVALID")?;
-    let document: DestructionRuntimeDocument =
-        serde_json::from_str(&json).map_err(|_| "LEGAL_RUNTIME_CONFIGURATION_INVALID")?;
+    let config = RuntimeLegalWorkerConfiguration::load(path)?;
     let limits = PoolLimits {
         max_connections: 2,
         acquire_timeout: Duration::from_secs(5),
@@ -804,25 +776,62 @@ pub async fn dispatch_once_file(
     if kind == LEGAL_RD_RUNTIME_MUTATION && only.is_none() {
         return Err("LEGAL_RUNTIME_MUTATION_HOLDING_REQUIRED");
     }
+    let control = if kind == LEGAL_RD_DESTRUCTION_MANIFEST {
+        None
+    } else {
+        let control = config
+            .control_database()
+            .connect(limits)
+            .await
+            .map_err(|_| "LEGAL_RUNTIME_DATABASE_UNAVAILABLE")?;
+        if let Err(code) = verify_inventory(
+            config.control_database(),
+            &control,
+            MigrationTrack::Control,
+        )
+        .await
+        {
+            control.close().await;
+            return Err(code);
+        }
+        if let Err(code) = verify_bindings(&control, &config, only).await {
+            control.close().await;
+            return Err(code);
+        }
+        Some(control)
+    };
     let mut results = Vec::new();
-    for holding in &document.holdings {
-        if only.is_some_and(|id| id != holding.holding_id) {
+    let mut failure: Option<&'static str> = None;
+    for holding in config.holding_snapshots() {
+        if only.is_some_and(|id| id != holding.holding_id.as_str()) {
             continue;
         }
         if kind != LEGAL_RD_RUNTIME_MUTATION && holding.company_id.as_str() != company {
             continue;
         }
-        let database = DatabaseConfig::from_url(&holding.database_url)
-            .map_err(|_| "LEGAL_RUNTIME_DATABASE_INVALID")?;
-        let pool = connect_pool(&database, limits)
-            .await
-            .map_err(|_| "LEGAL_RUNTIME_DATABASE_UNAVAILABLE")?;
+        let pool = match holding.database.connect(limits).await {
+            Ok(pool) => pool,
+            Err(_) => {
+                failure = Some("LEGAL_RUNTIME_DATABASE_UNAVAILABLE");
+                break;
+            }
+        };
+        if let Err(code) = verify_holding_schema(&pool).await {
+            pool.close().await;
+            failure = Some(code);
+            break;
+        }
+        if let Err(code) =
+            verify_inventory(&holding.database, &pool, MigrationTrack::HoldingWrite).await
+        {
+            pool.close().await;
+            failure = Some(code);
+            break;
+        }
         let configuration = LegalOwnerConfiguration {
-            holding_id: HoldingId::new(&holding.holding_id)
-                .map_err(|_| "LEGAL_RUNTIME_HOLDING_INVALID")?,
-            company_id: CompanyId::new(&holding.company_id)
-                .map_err(|_| "LEGAL_RUNTIME_HOLDING_INVALID")?,
-            release_mode: if document.environment == "production" {
+            holding_id: holding.holding_id.clone(),
+            company_id: holding.company_id.clone(),
+            release_mode: if config.environment() == "production" {
                 ScheduledReleaseMode::Production
             } else {
                 ScheduledReleaseMode::Development
@@ -873,20 +882,44 @@ pub async fn dispatch_once_file(
         pool.close().await;
         match outcome {
             Ok(result) => results.push(serde_json::json!({
-                "holdingId": holding.holding_id,
-                "companyId": holding.company_id,
+                "holdingId": holding.holding_id.as_str(),
+                "companyId": holding.company_id.as_str(),
                 "kind": kind,
                 "result": result,
             })),
-            Err(error) => return Err(error_code(error)),
+            Err(error) => {
+                failure = Some(error_code(error));
+                break;
+            }
         }
     }
-    if results.is_empty() {
-        return Err("LEGAL_OWNER_SCOPE_CHANGED");
+    if let Some(control) = control {
+        control.close().await;
     }
+    if let Some(code) = failure {
+        return Err(code);
+    }
+    drained(results.len())?;
     Ok(serde_json::json!({
         "acceptance": false,
         "mode": "runtime-destruction-dispatch",
         "holdings": results,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_rejects_other_company() {
+        assert!(scoped("co1", "co1").is_ok());
+        assert!(scoped("co1", "co2").is_err());
+    }
+
+    #[test]
+    fn drained_rejects_empty_selection() {
+        assert_eq!(drained(0), Err("LEGAL_OWNER_SCOPE_CHANGED"));
+        assert!(drained(1).is_ok());
+    }
 }

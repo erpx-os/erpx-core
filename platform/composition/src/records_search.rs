@@ -597,7 +597,7 @@ impl RecordSearchBackend for RecordsSearchBackend {
                             if package_mode("ERPX_ASSETS_PACKAGE_ENFORCEMENT")?
                                 == PackageEnforcementMode::Enforced
                             {
-                                use erpx_assets_server::public::native_read as assets_read;
+                                use erpx_assets_server::public::read as assets_read;
                                 let has_records_read = current
                                     .permissions()
                                     .iter()

@@ -71,7 +71,7 @@ impl<'c> PgReleaseReviewerReader<'c> {
             return Err(PersistenceError::new("IAM_OWNER_TRANSACTION_REQUIRED").into());
         }
         if request.permission.is_empty()
-            || request.permission.len() > 128
+            || request.permission.chars().count() > 128
             || request.permission.chars().any(char::is_control)
         {
             return Err(BusinessError::invalid(

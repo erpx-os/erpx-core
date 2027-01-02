@@ -5,6 +5,6 @@
 //! retained Next `GET /ecommerce` query dispatch (checkout detail by `id`,
 //! bare workspace) is owned natively at its exact path.
 pub use crate::adapters::ecommerce_route_http::{
-    EcommerceRouteHttpBackend, EcommerceRouteHttpFuture, EcommerceRouteHttpTarget,
+    EcommerceDetail, EcommerceRouteHttpBackend, EcommerceRouteHttpFuture, EcommerceRouteHttpTarget,
     EcommerceRouteQuery, ecommerce_route_http_router, ecommerce_route_query,
 };

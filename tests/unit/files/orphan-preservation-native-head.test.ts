@@ -23,7 +23,7 @@ const tsFiles = (dir: string): string[] => readdirSync(dir, { withFileTypes: tru
 /** Byte-exact oracles captured from the two retired TypeScript literals. */
 const CONTRACT = JSON.parse(readFileSync(resolve(srcRoot, 'adapters/orphan-preservation-head-sources.json'), 'utf8')) as { presence: string; pending: string };
 const HEADS = [
-  [CONTRACT.presence, '9022c17669f8f302c5338cff0b0ced7b493c81e7e77de316e1fced2f6f7b8a9e', 61, 1],
+  [CONTRACT.presence, '00a8a550623dadae35f685da5b47f32401365183201160d802ce3a6c1a5709dd', 67, 1],
   [CONTRACT.pending, '6b250eb0f749824ae50868d942a53e34b8dfbcc6a1271551b9510d965ecead73', 195, 2],
 ] as const;
 

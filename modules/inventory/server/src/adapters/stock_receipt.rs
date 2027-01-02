@@ -5,8 +5,8 @@
 use crate::domain::stock_receipt::{
     MAX_LINES, MAX_LOTS_PER_LINE, MAX_SAFE, ReceiptDisposition, StockReceiptAppliedAllocation,
     StockReceiptAppliedLine, StockReceiptAppliedReceipt, StockReceiptLine, StockReceiptLot,
-    StockReceiptPlan, StockReceiptQualityRequest, StockReceiptSource, StockReceiptStock,
-    quality_request, validate_stock_receipt_plan,
+    QualityRequestInput, StockReceiptPlan, StockReceiptQualityRequest, StockReceiptSource,
+    StockReceiptStock, quality_request, validate_stock_receipt_plan,
 };
 use erpx_platform_runtime_server::public::postgres::{
     PersistenceError, PgTransactionError, PgWorkFuture,
@@ -172,7 +172,7 @@ pub async fn read_stock_receipt_source(
     order_id: &str,
 ) -> Result<StockReceiptSource, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 || order_id.is_empty() || order_id.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 || order_id.is_empty() || order_id.chars().count() > 200 {
         return Err(missing());
     }
     let row: Option<OrderSqlRow> = sqlx::query_as(ORDER)
@@ -617,7 +617,7 @@ pub async fn apply_stock_receipt<Q: StockReceiptQualityPort>(
         )
         .into());
     }
-    let order: Option<(i64, String, String, String, String)> = sqlx::query_as(
+    let order: Option<(i64, String, Option<String>, Option<String>, String)> = sqlx::query_as(
         "SELECT version,state,warehouse_id,branch_id,order_date FROM commerce_orders \
          WHERE id=$1 AND company_id=$2",
     )
@@ -634,7 +634,9 @@ pub async fn apply_stock_receipt<Q: StockReceiptQualityPort>(
         )
         .into());
     };
-    if order_warehouse != plan.warehouse_id || order_branch != plan.branch_id {
+    if order_warehouse.as_deref() != Some(plan.warehouse_id.as_str())
+        || order_branch.as_deref() != Some(plan.branch_id.as_str())
+    {
         return Err(conflict(
             "STOCK_RECEIPT_SCOPE_CHANGED",
             "The receipt warehouse or branch changed. Reload its current sources.",
@@ -822,13 +824,15 @@ pub async fn apply_stock_receipt<Q: StockReceiptQualityPort>(
                     plan,
                     line,
                     allocation,
-                    allocation_id.clone(),
-                    fulfillment_id,
-                    command_key,
-                    index,
-                    actor,
-                    now,
-                    lot_id.clone(),
+                    QualityRequestInput {
+                        allocation_id: allocation_id.clone(),
+                        fulfillment_id,
+                        command_key,
+                        line_index: index,
+                        actor_id: actor,
+                        now,
+                        lot_id: lot_id.clone(),
+                    },
                 )
                 .expect("quarantine allocation has a quality request");
                 Some(quality.create_quality_hold(&mut *c, request).await?)

@@ -246,11 +246,11 @@ function validateActor(actor: NativeOverrideActor): boolean {
 export async function nativeEmployeeRequestOverride(
   companyId: string,
   id: string,
-  actor?: NativeOverrideActor,
+  actor: NativeOverrideActor,
 ): Promise<NativeEmployeeRequestOverride> {
   if (!identifier(companyId) || !identifier(id))
     return unavailable('RECORDS_OVERRIDE_READ_IDENTIFIER_INVALID');
-  if (actor !== undefined && !validateActor(actor))
+  if (!validateActor(actor))
     return unavailable('RECORDS_OVERRIDE_READ_ACTOR_INVALID');
   const config = configuration();
   const target = selectHolding(config, companyId);
@@ -270,7 +270,7 @@ export async function nativeEmployeeRequestOverride(
         'cache-control': 'no-cache',
         'x-erpx-context-company': companyId,
       },
-      body: JSON.stringify(actor === undefined ? { companyId } : { companyId, actor }),
+      body: JSON.stringify({ companyId, actor }),
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs),

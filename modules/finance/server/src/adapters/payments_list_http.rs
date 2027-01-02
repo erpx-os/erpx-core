@@ -8,10 +8,13 @@
 //! `lock_downstream_read_sources` and `read_payments_list` in
 //! `downstream_reads`) remain composition responsibilities supplied
 //! through the backend trait; the router never mints a session, actor,
-//! Company scope or permission.
+//! Company scope or permission. The composition backend returns the
+//! route's `data` rows together with the authorized read context built
+//! from that same work context as `context`; the router validates that
+//! context fail-closed and never grants a permission itself.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -27,16 +30,22 @@ pub struct FinancePaymentsListHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinancePaymentsListHttpResponse {
+    pub data: Vec<Value>,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The backend
 /// resolves the full selected WorkContext (including `finance.read`, the
 /// `finance.banking` purchase gate and the Company scope), locks the
 /// downstream read sources, and runs `read_payments_list` on that unit.
-/// Rows are the route's bare `data` array, newest first.
+/// Rows are the route's `data` array, newest first; context is the route's
+/// `context` envelope, built by composition from that same work context.
 pub trait FinancePaymentsListHttpBackend: Send + Sync {
     fn payments_list<'a>(
         &'a self,
         request: FinancePaymentsListHttpRequest<'a>,
-    ) -> FinancePaymentsListHttpFuture<'a, Vec<Value>>;
+    ) -> FinancePaymentsListHttpFuture<'a, FinancePaymentsListHttpResponse>;
 }
 
 pub struct FinancePaymentsListHttpTarget {
@@ -130,6 +139,53 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_PAYMENTS_LIST_CONTEXT_INVALID",
+        "The payments list context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinancePaymentsListHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -157,7 +213,7 @@ impl FinancePaymentsListHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -211,7 +267,10 @@ impl FinancePaymentsListHttpState {
             .payments_list_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(response) => match envelope(response) {
+                Ok(body) => bounded(body),
+                Err(error) => error_response(error),
+            },
             Err(error) => error_response(error),
         }
     }
@@ -221,7 +280,7 @@ impl FinancePaymentsListHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<Vec<Value>, BusinessError> {
+    ) -> Result<FinancePaymentsListHttpResponse, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         parse_query(query_raw)?;
         target
@@ -273,6 +332,7 @@ pub fn finance_payments_list_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     #[test]
     fn parse_query_accepts_only_the_empty_query() {
@@ -291,8 +351,13 @@ mod tests {
             fn payments_list<'a>(
                 &'a self,
                 _request: FinancePaymentsListHttpRequest<'a>,
-            ) -> FinancePaymentsListHttpFuture<'a, Vec<Value>> {
-                Box::pin(async { Ok(Vec::new()) })
+            ) -> FinancePaymentsListHttpFuture<'a, FinancePaymentsListHttpResponse> {
+                Box::pin(async {
+                    Ok(FinancePaymentsListHttpResponse {
+                        data: Vec::new(),
+                        context: good_context(),
+                    })
+                })
             }
         }
         let target = || FinancePaymentsListHttpTarget {
@@ -319,8 +384,18 @@ mod tests {
         assert_eq!(error.code, "FINANCE_PAYMENTS_HTTP_CONFIGURATION_INVALID");
     }
 
+    fn good_context() -> Value {
+        serde_json::json!({
+            "companyId": "company",
+            "permissions": ["finance.read", "finance.write", "finance.approve", "finance.pay"],
+            "role": "custom_finance_review",
+            "userId": "user-1"
+        })
+    }
+
     struct FakeBackend {
         rows: Vec<Value>,
+        context: Value,
         error: Option<(FailureKind, &'static str, &'static str)>,
     }
 
@@ -328,12 +403,18 @@ mod tests {
         fn payments_list<'a>(
             &'a self,
             _request: FinancePaymentsListHttpRequest<'a>,
-        ) -> FinancePaymentsListHttpFuture<'a, Vec<Value>> {
+        ) -> FinancePaymentsListHttpFuture<'a, FinancePaymentsListHttpResponse> {
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async move { Ok(self.rows.clone()) }),
+                None => {
+                    let rows = self.rows.clone();
+                    let context = self.context.clone();
+                    Box::pin(async move {
+                        Ok(FinancePaymentsListHttpResponse { data: rows, context })
+                    })
+                }
             }
         }
     }
@@ -377,6 +458,7 @@ mod tests {
                 "amount_minor": 1500,
                 "status": "released"
             })],
+            context: good_context(),
             error: None,
         });
         let (status, headers, body) = body_text(
@@ -388,7 +470,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"data":[{"amount_minor":1500,"id":"pay-1","status":"released"}]}"#
+            r#"{"context":{"companyId":"company","permissions":["finance.read","finance.write","finance.approve","finance.pay"],"role":"custom_finance_review","userId":"user-1"},"data":[{"amount_minor":1500,"id":"pay-1","status":"released"}]}"#
         );
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -399,6 +481,7 @@ mod tests {
     async fn success_without_origin_and_empty_rows_pin_exact_body() {
         let state = fake_state(FakeBackend {
             rows: Vec::new(),
+            context: good_context(),
             error: None,
         });
         let (status, _headers, body) = body_text(
@@ -408,13 +491,17 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, r#"{"data":[]}"#);
+        assert_eq!(
+            body,
+            r#"{"context":{"companyId":"company","permissions":["finance.read","finance.write","finance.approve","finance.pay"],"role":"custom_finance_review","userId":"user-1"},"data":[]}"#
+        );
     }
 
     #[tokio::test]
     async fn transport_errors_pin_exact_status_and_body() {
         let state = fake_state(FakeBackend {
             rows: Vec::new(),
+            context: good_context(),
             error: None,
         });
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
@@ -544,7 +631,58 @@ mod tests {
         for (error, want_status, want_body) in cases {
             let state = fake_state(FakeBackend {
                 rows: Vec::new(),
+                context: good_context(),
                 error: Some(error),
+            });
+            let (status, _headers, body) = body_text(
+                state
+                    .payments_list(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, want_status, "{body}");
+            assert_eq!(body, want_body);
+        }
+    }
+
+    #[tokio::test]
+    async fn context_without_finance_read_or_shape_is_rejected() {
+        let cases: Vec<(Value, StatusCode, &str)> = vec![
+            (
+                serde_json::json!({
+                    "companyId": "company",
+                    "permissions": ["finance.write"],
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "company",
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":{"code":"FINANCE_PAYMENTS_LIST_CONTEXT_INVALID","message":"The payments list context is unavailable."}}"#,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "",
+                    "permissions": ["finance.read"],
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":{"code":"FINANCE_PAYMENTS_LIST_CONTEXT_INVALID","message":"The payments list context is unavailable."}}"#,
+            ),
+        ];
+        for (context, want_status, want_body) in cases {
+            let state = fake_state(FakeBackend {
+                rows: Vec::new(),
+                context,
+                error: None,
             });
             let (status, _headers, body) = body_text(
                 state

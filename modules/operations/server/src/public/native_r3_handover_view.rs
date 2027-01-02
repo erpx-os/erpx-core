@@ -3,7 +3,8 @@
 //! the lead retires the Next route.
 
 pub use crate::adapters::native_r3_handover_view::{
-    configured, router, router_for_holdings, PgHandoverVersionsSource, ViewTarget,
+    PgHandoverVersionsSource, ViewConfiguredTarget, ViewTarget, configured, router,
+    router_for_holdings,
 };
 pub use crate::application::native_r3_handover_view::{
     HandoverActor, HandoverVersionsRead, HandoverViewFacts, HandoverViewHandler, ViewFuture,

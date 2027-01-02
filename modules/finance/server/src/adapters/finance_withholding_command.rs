@@ -423,13 +423,17 @@ async fn exec_kind(c: &mut PgConnection, kind: &str, values: Vec<Value>) -> Resu
     Ok(result.rows_affected())
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 /// Execute a registered guard condition verbatim on the locked unit.
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -480,6 +484,15 @@ fn num(row: &Value, column: &str) -> Result<i64, Error> {
     }
 }
 
+fn fx_rate_unity(row: &Value) -> bool {
+    match row.get("fx_rate_micros") {
+        None => true,
+        Some(Value::Number(number)) => !number.is_f64() && number.as_i64() == Some(1_000_000),
+        Some(Value::String(text)) => text == "1000000",
+        Some(_) => false,
+    }
+}
+
 fn value_json(row: &Value, column: &str) -> String {
     row.get(column)
         .map_or_else(|| "null".to_owned(), |value| value.to_string())
@@ -515,25 +528,48 @@ where
         .ok_or_else(unavailable)
 }
 
+struct ReceiptCommit<'a, T> {
+    actor: &'a WithholdingCommandActor,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
+fn receipt_values(operation: &str, record_id: &str, version: i64, user_id: &str, now: i64, key: &str) -> Vec<Value> {
+    vec![
+        json!(operation),
+        json!(record_id),
+        json!(version.to_string()),
+        json!(user_id),
+        json!(now.to_string()),
+        json!("command"),
+        json!("receipt"),
+        json!(key),
+    ]
+}
+
 /// Write the single workflow receipt for a multi-step commit through
 /// the ledger-only `finance_command_receipt` kind.
 async fn commit_receipt<T>(
     c: &mut PgConnection,
-    actor: &WithholdingCommandActor,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    result: &T,
+    req: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor, key, now, operation, record_id, version, request_hash, result,
+    } = req;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -544,17 +580,7 @@ where
     }
     let outcome = execute_command(
         "finance_command_receipt",
-        vec![
-            json!(operation),
-            json!(record_id),
-            json!(version.to_string()),
-            json!(actor.user_id),
-            json!(now.to_string()),
-            json!("command"),
-            json!("receipt"),
-            json!(key.as_str()),
-            json!(""),
-        ],
+        receipt_values(operation, record_id, version, &actor.user_id, now, key.as_str()),
         key.as_str(),
         now,
         &mut repository,
@@ -786,6 +812,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -930,7 +959,7 @@ fn decimal_to_minor(value: &str, scale: usize) -> Result<i64, Error> {
     {
         return Err(invalid("INVALID_MONEY", "Money must be a decimal string."));
     }
-    if fraction.len() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
+    if fraction.chars().count() > scale && fraction[scale..].bytes().any(|byte| byte != b'0') {
         return Err(invalid(
             "MONEY_SCALE",
             if scale == 6 {
@@ -989,7 +1018,7 @@ fn amount_text(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=2).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=2).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -1492,10 +1521,7 @@ async fn capture_withholding(
             Some(_) => safe_amount(&invoice, "credit_total_minor")?,
             None => 0,
         };
-        let fx_ok = invoice
-            .get("fx_rate_micros")
-            .map(|value| value.to_string() == "1000000")
-            .unwrap_or(true);
+        let fx_ok = fx_rate_unity(&invoice);
         let invoice_ok = opt_text(&invoice, "kind").as_deref() == Some("payable")
             && opt_text(&invoice, "party_id").as_deref() == Some(party_id.as_str())
             && opt_text(&invoice, "currency").as_deref() == Some("THB")
@@ -1827,17 +1853,24 @@ async fn payment_row(
     Ok(rows.into_iter().next())
 }
 
+pub struct PrepareWithholding<'a, 'p> {
+    pub actor: &'a WithholdingCommandActor,
+    pub facts: &'a WithholdingCommandFacts,
+    pub command: &'a CommandKey,
+    pub payment_id: &'a str,
+    pub input: &'a WithholdingPrepareInput,
+    pub now: i64,
+    pub ports: &'a WithholdingPorts<'p>,
+}
+
 /// Prepare one withholding assessment draft for a supplier payment.
 pub async fn prepare_withholding_assessment(
     c: &mut PgConnection,
-    actor: &WithholdingCommandActor,
-    facts: &WithholdingCommandFacts,
-    command: &CommandKey,
-    payment_id: &str,
-    input: &WithholdingPrepareInput,
-    now: i64,
-    ports: &WithholdingPorts<'_>,
+    req: PrepareWithholding<'_, '_>,
 ) -> Result<WithholdingPrepareResult, Error> {
+    let PrepareWithholding {
+        actor, facts, command, payment_id, input, now, ports,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2024,17 +2057,24 @@ fn source_input_from_stored(
     }
 }
 
+pub struct DecideWithholding<'a, 'p> {
+    pub actor: &'a WithholdingCommandActor,
+    pub facts: &'a WithholdingCommandFacts,
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub input: &'a WithholdingDecisionInput,
+    pub now: i64,
+    pub ports: &'a WithholdingPorts<'p>,
+}
+
 /// Decide (approve/reject/cancel) one withholding assessment.
 pub async fn decide_withholding_assessment(
     c: &mut PgConnection,
-    actor: &WithholdingCommandActor,
-    facts: &WithholdingCommandFacts,
-    command: &CommandKey,
-    id: &str,
-    input: &WithholdingDecisionInput,
-    now: i64,
-    ports: &WithholdingPorts<'_>,
+    req: DecideWithholding<'_, '_>,
 ) -> Result<WithholdingDecisionResult, Error> {
+    let DecideWithholding {
+        actor, facts, command, id, input, now, ports,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -3129,14 +3169,16 @@ pub async fn remit_withholding_package(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -3377,14 +3419,16 @@ pub async fn reverse_withholding_remittance(
     };
     commit_receipt(
         c,
-        actor,
-        command,
-        now,
-        operation,
-        id,
-        prepared.expected_version + 1,
-        &request_hash,
-        &result,
+        ReceiptCommit {
+            actor,
+            key: command,
+            now,
+            operation,
+            record_id: id,
+            version: prepared.expected_version + 1,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -3500,5 +3544,104 @@ mod tests {
         assert!(csv.starts_with("adapter,form,month,certificate,"));
         assert!(csv.contains("\"WHT-2026-000001\""));
         assert!(csv.contains("\"1000.00\",\"30.00\""));
+    }
+
+    #[test]
+    fn receipt_values_match_admitted_statement_arity() {
+        let values = receipt_values(
+            "finance.withholding.prepare",
+            "assessment-1",
+            1,
+            "fixture-a",
+            123,
+            "withholding-key-0001",
+        );
+        let sql = crate::adapters::finance_owner_write::statement_sql(
+            "finance_command_receipt",
+            values.len(),
+        )
+        .unwrap();
+        assert_eq!(sql.matches('?').count(), values.len());
+        assert_eq!(values.len(), 8);
+    }
+
+    #[test]
+    fn fx_rate_unity_matches_db_bigint_projection() {
+        let projected: Value = serde_json::from_str(r#"{"fx_rate_micros":1000000}"#).unwrap();
+        assert!(fx_rate_unity(&projected));
+        assert!(fx_rate_unity(&json!({"fx_rate_micros": 1000000})));
+        assert!(fx_rate_unity(&json!({"fx_rate_micros": "1000000"})));
+        assert!(fx_rate_unity(&json!({})));
+    }
+
+    #[test]
+    fn fx_rate_unity_rejects_near_misses() {
+        for value in [
+            json!({"fx_rate_micros": 999999}),
+            json!({"fx_rate_micros": 1000001}),
+            json!({"fx_rate_micros": -1000000}),
+            json!({"fx_rate_micros": 1000000.0}),
+            json!({"fx_rate_micros": "1000000.0"}),
+            json!({"fx_rate_micros": "01000000"}),
+            json!({"fx_rate_micros": "+1000000"}),
+            json!({"fx_rate_micros": " 1000000"}),
+            json!({"fx_rate_micros": true}),
+            json!({"fx_rate_micros": null}),
+        ] {
+            assert!(!fx_rate_unity(&value), "accepted {value}");
+        }
+        let huge: Value = serde_json::from_str(r#"{"fx_rate_micros":18446744073709551615}"#).unwrap();
+        assert!(!fx_rate_unity(&huge));
+        let scientific: Value = serde_json::from_str(r#"{"fx_rate_micros":1e6}"#).unwrap();
+        assert!(!fx_rate_unity(&scientific));
+    }
+
+    #[test]
+    fn withholding_requests_construct_from_public_fields() {
+        let actor = WithholdingCommandActor {
+            user_id: "fixture-a".to_owned(),
+            assignment_id: "finance-fixture-a".to_owned(),
+            role: "custom_finance_review".to_owned(),
+            authority: None,
+            iam: None,
+            company_id: "company".to_owned(),
+            holding_id: "h001".to_owned(),
+            branch_id: None,
+            department_id: None,
+        };
+        let facts = WithholdingCommandFacts::default();
+        let command = CommandKey::new("wht-prepare-unit-0001").unwrap();
+        let input = WithholdingPrepareInput::default();
+        let ports = WithholdingPorts::none();
+        let prepare = PrepareWithholding {
+            actor: &actor,
+            facts: &facts,
+            command: &command,
+            payment_id: "payment-1",
+            input: &input,
+            now: 7,
+            ports: &ports,
+        };
+        assert_eq!(prepare.payment_id, "payment-1");
+        assert_eq!(prepare.now, 7);
+        let decision = WithholdingDecisionInput::default();
+        let decide = DecideWithholding {
+            actor: &actor,
+            facts: &facts,
+            command: &command,
+            id: "assessment-1",
+            input: &decision,
+            now: 8,
+            ports: &ports,
+        };
+        assert_eq!(decide.id, "assessment-1");
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_withholding_assessments WHERE id=? AND company_id=? AND status='draft' AND version=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_withholding_assessments WHERE id=$1 AND company_id=$2 AND status='draft' AND version=$3))"
+        );
     }
 }

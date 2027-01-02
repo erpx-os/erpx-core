@@ -13,7 +13,8 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_people_payroll_server::public::workforce::{
-    PgWorkforceCommand, WorkforceCommandActor, save_person, set_person_status,
+    PgWorkforceCommand, SavePersonRequest, SetPersonStatusRequest, WorkforceCommandActor,
+    save_person, set_person_status,
 };
 use erpx_people_payroll_server::public::workforce_http::{
     WorkforceHttpBackend, WorkforceHttpFuture, WorkforceHttpKind, WorkforceHttpRequest,
@@ -22,7 +23,7 @@ use erpx_people_payroll_server::public::workforce_http::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, FailureKind, HoldingId, TimestampMillis,
+    BusinessError, Clock, CommandKey, FailureKind, HoldingId,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -214,44 +215,44 @@ impl<C: Clock + Send + Sync + 'static> WorkforceService<C> {
                         let mut account_link = IdentityAccountLinkPort::new(control);
                         let data = match kind {
                             WorkforceHttpKind::Create => serde_json::to_value(
-                                save_person(
-                                    &actor,
-                                    None,
-                                    &body,
-                                    &key,
-                                    &mut repository,
-                                    &mut placement,
-                                    &mut account_link,
-                                    TimestampMillis::new(now.get()),
-                                )
+                                save_person(SavePersonRequest {
+                                    actor: &actor,
+                                    person_id: None,
+                                    raw: &body,
+                                    key: &key,
+                                    repository: &mut repository,
+                                    placement: &mut placement,
+                                    account_link: &mut account_link,
+                                    now,
+                                })
                                 .await?,
                             )
                             .map_err(|_| PgTransactionError::Business(unavailable()))?,
                             WorkforceHttpKind::Update { person_id } => serde_json::to_value(
-                                save_person(
-                                    &actor,
-                                    Some(&person_id),
-                                    &body,
-                                    &key,
-                                    &mut repository,
-                                    &mut placement,
-                                    &mut account_link,
-                                    TimestampMillis::new(now.get()),
-                                )
+                                save_person(SavePersonRequest {
+                                    actor: &actor,
+                                    person_id: Some(&person_id),
+                                    raw: &body,
+                                    key: &key,
+                                    repository: &mut repository,
+                                    placement: &mut placement,
+                                    account_link: &mut account_link,
+                                    now,
+                                })
                                 .await?,
                             )
                             .map_err(|_| PgTransactionError::Business(unavailable()))?,
                             WorkforceHttpKind::Status { person_id } => serde_json::to_value(
-                                set_person_status(
-                                    &actor,
-                                    &person_id,
-                                    &body,
-                                    &key,
-                                    &mut repository,
-                                    &mut placement,
-                                    &mut account_link,
-                                    TimestampMillis::new(now.get()),
-                                )
+                                set_person_status(SetPersonStatusRequest {
+                                    actor: &actor,
+                                    person_id: &person_id,
+                                    raw: &body,
+                                    key: &key,
+                                    repository: &mut repository,
+                                    placement: &mut placement,
+                                    account_link: &mut account_link,
+                                    now,
+                                })
                                 .await?,
                             )
                             .map_err(|_| PgTransactionError::Business(unavailable()))?,

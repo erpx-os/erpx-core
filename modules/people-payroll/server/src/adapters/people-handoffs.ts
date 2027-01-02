@@ -6,7 +6,7 @@ import { workContextGuards, financialConstraintError } from '@erpx/workflow-serv
 import { flushFinanceDeferredEffects } from "@erpx/finance-server/public/finance-transactions";
 import { executeNativeAll, executeNativeFirst, executeNativeRun, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
 import {checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, readPurchasedAccesses, runPurchaseBoundary, purchaseCommandFailure} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {talentPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {talentPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
 import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
 import { talentHirePeopleSourceReadLocks } from '@erpx/people-payroll-server/public/hire-purchase-sources';

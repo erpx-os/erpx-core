@@ -26,7 +26,7 @@ const ok = (data: unknown) => new Response(JSON.stringify({ data }), {
   status: 200,
   headers: { 'content-type': 'application/json' },
 });
-const actor = { holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-1' };
+const actor = { holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null };
 const holding = (id: string, slug: string, domain: string) => ({
   origin: `https://${domain}`,
   host: domain,
@@ -162,6 +162,53 @@ describe('native Marketing lane-40 read client', () => {
       .rejects.toMatchObject({ code: 'MARKETING_LANE40_READ_REQUEST_INVALID', status: 503 });
   });
 
+  it('registers several companies under one Holding and selects by company', async () => {
+    const entry = (companyId: string) => ({
+      origin: 'https://acme.example.com',
+      host: 'acme.example.com',
+      holdingId: 'h001',
+      holdingSlug: 'acme',
+      companyId,
+    });
+    process.env[ENV] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44995',
+      timeoutMs: 1000,
+      holdings: [entry('company-1'), entry('company-2')],
+    });
+    let url = '';
+    let headers: Record<string, string> | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (u: URL, init: RequestInit) => {
+      url = String(u);
+      headers = init.headers as Record<string, string>;
+      return ok({
+        kind: LANE40_FORM_CONTENT_ROW,
+        companyId: 'company-2',
+        rows: [{ company_id: 'company-2', id: 'content-1', version: 2, preview_json: '{"p":"c"}' }],
+      });
+    }));
+    await expect(
+      readMarketingLane40ForCompany(LANE40_FORM_CONTENT_ROW, 'company-2', { assetId: 'content-1', version: 2 }),
+    ).resolves.toEqual([{ company_id: 'company-2', id: 'content-1', version: 2, preview_json: '{"p":"c"}' }]);
+    expect(url).toBe('http://127.0.0.1:44995/api/v1/holdings/acme/marketing/lane-40/read');
+    expect(headers?.['x-erpx-context-company']).toBe('company-2');
+    vi.stubGlobal('fetch', vi.fn(async () => ok({
+      kind: LANE40_FORM_CONTENT_ROW, companyId: 'company-2',
+      rows: [{ company_id: 'company-2', id: 'content-1', version: 2, preview_json: '{"p":"c"}' }],
+    })));
+    await expect(readMarketingLane40(LANE40_FORM_CONTENT_ROW, { ...actor, companyId: 'company-2' }, { assetId: 'content-1', version: 2 }))
+      .resolves.toHaveLength(1);
+    process.env[ENV] = JSON.stringify({
+      privateBaseUrl: 'http://127.0.0.1:44995',
+      timeoutMs: 1000,
+      holdings: [
+        entry('company-1'),
+        { origin: 'https://northstar.example.com', host: 'northstar.example.com', holdingId: 'h002', holdingSlug: 'northstar', companyId: 'company-1' },
+      ],
+    });
+    await expect(readMarketingLane40ForCompany(LANE40_FORM_CONTENT_ROW, 'company-1', { assetId: 'content-1', version: 2 }))
+      .rejects.toMatchObject({ code: 'MARKETING_LANE40_CONFIG_INVALID', status: 503 });
+  });
+
   it('pins every rendered SQL oracle and its owner-local table set', async () => {
     const rust = await readFile(new URL('../../../modules/marketing/server/src/adapters/native_lane_40/postgres.rs', import.meta.url), 'utf8');
     const statements = rust.split('#[cfg(test)]')[0]!;
@@ -257,7 +304,7 @@ describe('native Marketing lane-40 read client', () => {
       return ok({ kind: LANE40_CANDIDATE_LIST, companyId: 'company-2', rows: [] });
     }));
     await readMarketingLane40(LANE40_CANDIDATE_LIST, {
-      holdingId: 'h002', holdingSlug: 'northstar', companyId: 'company-2',
+      holdingId: 'h002', holdingSlug: 'northstar', companyId: 'company-2', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null,
     });
     expect(calls).toEqual(['http://127.0.0.1:44995/api/v1/holdings/northstar/marketing/lane-40/read']);
     // Matching only one dimension must not fall through to another Holding.
@@ -267,7 +314,7 @@ describe('native Marketing lane-40 read client', () => {
       { holdingId: 'h002', holdingSlug: 'acme' },
     ]) {
       await expect(readMarketingLane40(LANE40_CANDIDATE_LIST, {
-        ...partial, companyId: 'company-2',
+        ...partial, companyId: 'company-2', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null,
       })).rejects.toMatchObject({ code: 'WORK_CONTEXT_CHANGED', status: 409 });
     }
     expect(calls).toHaveLength(1);
@@ -286,7 +333,7 @@ describe('native Marketing lane-40 read client', () => {
       holding(`h${index + 1}`, `slug${index + 1}`, `host${index + 1}.example.com`));
     process.env[ENV] = config(many);
     await expect(readMarketingLane40(LANE40_CANDIDATE_LIST, {
-      holdingId: 'h64', holdingSlug: 'slug64', companyId: 'company-1',
+      holdingId: 'h64', holdingSlug: 'slug64', companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', branchId: null, departmentId: null,
     })).rejects.toMatchObject({ status: 503 }); // selected, but fetch is stubbed to throw
     for (const bad of [
       [],

@@ -5,7 +5,7 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {assetsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {assetsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {nativeAssetsPredicate} from "./native-assets-read";
 
 type AssetSourceKind="asset"|"maintenance_work"|"maintenance_plan";
@@ -16,7 +16,7 @@ const definitions={asset:{table:"operational_assets",module:"assets",capability:
  * fragment carries no capability. Any other combination fails closed. */
 const openPredicateKind=(alias:string)=>alias==="s"?"asset-source-predicate-s-open":alias==="asset_native_asset"?"asset-source-predicate-native-asset-open":alias==="asset_native_maintenance_work"?"asset-source-predicate-native-maintenance-work-open":alias==="asset_native_maintenance_plan"?"asset-source-predicate-native-maintenance-plan-open":alias==="asset_record_source"?"asset-source-predicate-record-open":null;
 const purchasedPredicateKind=(alias:string,kind:AssetSourceKind)=>alias==="s"&&kind==="maintenance_work"?"asset-source-predicate-s-maintenance-work":alias==="s"&&kind==="maintenance_plan"?"asset-source-predicate-s-maintenance-plan":alias==="asset_native_asset"&&kind==="asset"?"asset-source-predicate-native-asset":alias==="asset_native_maintenance_work"&&kind==="maintenance_work"?"asset-source-predicate-native-maintenance-work":alias==="asset_native_maintenance_plan"&&kind==="maintenance_plan"?"asset-source-predicate-native-maintenance-plan":null;
-const predicateScope=(actor:WorkContext)=>({companyId:actor.companyId,branchId:actor.branchId,departmentId:actor.departmentId,assignmentId:actor.assignmentId,userId:actor.userId,role:actor.role});
+const predicateScope=(_actor:WorkContext)=>({});
 const sourceDenied=(actor:WorkContext,kind:AssetSourceKind)=>!hasPermission(actor,"records.read")||!hasModuleAccess(actor.modules,definitions[kind].module);
 /** Fixed owner kinds select the actual source table. Project/Learning worker
  * references and generic records do not acquire an Assets purchase rule. The

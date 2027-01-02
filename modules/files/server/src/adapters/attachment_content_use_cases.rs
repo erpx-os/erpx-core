@@ -72,6 +72,22 @@ pub trait AttachmentContentPorts<C>: Send + Sync {
     ) -> PgWorkFuture<'a, (), BusinessError>;
 }
 
+pub struct ReadContent<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub link_id: &'a str,
+    pub variant: ContentVariant,
+    pub now: i64,
+}
+
+pub struct ReadCanonical<'a> {
+    pub company_id: &'a str,
+    pub user_id: &'a str,
+    pub attachment_id: &'a str,
+    pub variant: ContentVariant,
+    pub now: i64,
+}
+
 /// Read one link's exact content variant. Authority precedes every byte read;
 /// the store result is re-hashed and its length rechecked before access is
 /// recorded and the complete reply is returned.
@@ -79,16 +95,19 @@ pub async fn read_attachment_content<C, P, S>(
     c: &mut C,
     ports: &P,
     store: &S,
-    company_id: &str,
-    user_id: &str,
-    link_id: &str,
-    variant: ContentVariant,
-    now: i64,
+    call: ReadContent<'_>,
 ) -> Result<AttachmentContentRead, Error>
 where
     P: AttachmentContentPorts<C>,
     S: OriginalByteStore,
 {
+    let ReadContent {
+        company_id,
+        user_id,
+        link_id,
+        variant,
+        now,
+    } = call;
     validate_identifier(link_id, "ATTACHMENT_LINK_NOT_FOUND")?;
     let facts = ports.load(c, company_id, link_id).await?.ok_or_else(|| {
         BusinessError::new(
@@ -178,21 +197,35 @@ pub async fn read_canonical_attachment_content<C, P, S>(
     c: &mut C,
     ports: &P,
     store: &S,
-    company_id: &str,
-    user_id: &str,
-    attachment_id: &str,
-    variant: ContentVariant,
-    now: i64,
+    call: ReadCanonical<'_>,
 ) -> Result<AttachmentContentRead, Error>
 where
     P: AttachmentContentPorts<C>,
     S: OriginalByteStore,
 {
+    let ReadCanonical {
+        company_id,
+        user_id,
+        attachment_id,
+        variant,
+        now,
+    } = call;
     validate_identifier(attachment_id, "NOT_FOUND")?;
     let links = ports.canonical_links(c, company_id, attachment_id).await?;
     let mut denial = None;
     for link_id in links {
-        match read_attachment_content(c, ports, store, company_id, user_id, &link_id, variant, now)
+        match read_attachment_content(
+            c,
+            ports,
+            store,
+            ReadContent {
+                company_id,
+                user_id,
+                link_id: &link_id,
+                variant,
+                now,
+            },
+        )
             .await
         {
             // Treat the owner-local unavailable-source code as terminal: the
@@ -360,11 +393,13 @@ mod tests {
             &mut (),
             &ports,
             &store,
-            "co-1",
-            "reader",
-            "link-1",
-            ContentVariant::Original,
-            7,
+            ReadContent {
+                company_id: "co-1",
+                user_id: "reader",
+                link_id: "link-1",
+                variant: ContentVariant::Original,
+                now: 7,
+            },
         )
         .await
         .unwrap();
@@ -413,11 +448,13 @@ mod tests {
             &mut (),
             &ports,
             &store,
-            "co-1",
-            "reader",
-            "link-1",
-            ContentVariant::Original,
-            7,
+            ReadContent {
+                company_id: "co-1",
+                user_id: "reader",
+                link_id: "link-1",
+                variant: ContentVariant::Original,
+                now: 7,
+            },
         )
         .await
         .unwrap_err();
@@ -448,11 +485,13 @@ mod tests {
             &mut (),
             &ports,
             &store,
-            "co-1",
-            "reader",
-            "link-1",
-            ContentVariant::Original,
-            7,
+            ReadContent {
+                company_id: "co-1",
+                user_id: "reader",
+                link_id: "link-1",
+                variant: ContentVariant::Original,
+                now: 7,
+            },
         )
         .await
         .unwrap_err();
@@ -477,11 +516,13 @@ mod tests {
             &mut (),
             &ports,
             &FailingStore,
-            "co-1",
-            "reader",
-            "link-1",
-            ContentVariant::Original,
-            8,
+            ReadContent {
+                company_id: "co-1",
+                user_id: "reader",
+                link_id: "link-1",
+                variant: ContentVariant::Original,
+                now: 8,
+            },
         )
         .await
         .unwrap_err();
@@ -513,11 +554,13 @@ mod tests {
                 &mut (),
                 &ports,
                 &store,
-                "co-1",
-                "actor",
-                "link-1",
-                ContentVariant::Original,
-                7,
+                ReadContent {
+                    company_id: "co-1",
+                    user_id: "actor",
+                    link_id: "link-1",
+                    variant: ContentVariant::Original,
+                    now: 7,
+                },
             )
             .await
             .is_err()

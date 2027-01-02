@@ -15,7 +15,8 @@ use crate::adapters::work_navigation_http::{
 use crate::adapters::work_navigation_read::unavailable_work_owner_facts;
 use crate::adapters::work_snapshot_read::DomainWorkProbe;
 use crate::application::work_navigation::{
-    MarkHomeReadCommand, NavigationFacts, NavigationQuery, WorkNavigationPort,
+    MarkHomeReadCommand, NavigationFacts, NavigationInventory, NavigationQuery,
+    NavigationRequest, WorkNavigationPort,
     mark_home_read as execute_mark_home_read, navigation_workspace_base, read_navigation,
 };
 use erpx_collaboration_server::public::staff_facts::unread_home_count;
@@ -88,7 +89,7 @@ fn slug(header: &HeaderMap, name: &'static str) -> Result<Option<String>, Busine
     unique_request_header(header, name)?
         .map(|value| {
             if value.is_empty()
-                || value.len() > 128
+                || value.chars().count() > 128
                 || !value.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -208,6 +209,7 @@ struct PgWorkNavigation<'c> {
 }
 
 impl WorkNavigationPort for PgWorkNavigation<'_> {
+    type Context = AuthorizedWorkContext;
     type Error = Error;
 
     async fn unread_home<'a>(
@@ -232,9 +234,21 @@ impl WorkNavigationPort for PgWorkNavigation<'_> {
     async fn snapshot<'a>(
         &'a mut self,
         current: &'a AuthorizedWorkContext,
-        request: crate::adapters::work_navigation_read::NativeWorkNavigationRequest,
+        request: NavigationRequest,
         now: TimestampMillis,
     ) -> Result<crate::domain::work_navigation::WorkNavigationFact, Self::Error> {
+        let request = crate::adapters::work_navigation_read::NativeWorkNavigationRequest {
+            beta: request.beta,
+            inventory: InventoryPreparation {
+                can_prepare_counts: request.inventory.can_prepare_counts,
+                can_prepare_transfers: request.inventory.can_prepare_transfers,
+            },
+            expense_available: request.expense_available,
+            unavailable_owner_facts: request.unavailable_owner_facts,
+            home_unread: request.home_unread,
+            include_attention: request.include_attention,
+            routing_attention: request.routing_attention,
+        };
         crate::adapters::work_navigation_read::read_native_work_navigation_with_probes(
             &mut *self.connection,
             current,
@@ -373,7 +387,7 @@ impl WorkNavigationHttpBackend for WorkNavigationBackend {
                                 NavigationFacts {
                                     workspace_base: &base,
                                     beta: current.beta(),
-                                    inventory: InventoryPreparation {
+                                    inventory: NavigationInventory {
                                         can_prepare_counts: can_prepare_inventory,
                                         can_prepare_transfers: can_prepare_inventory,
                                     },

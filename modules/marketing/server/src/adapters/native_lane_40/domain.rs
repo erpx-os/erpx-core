@@ -60,6 +60,15 @@ pub struct Lane40ReadInput {
     pub limit: Option<i64>,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Lane40Actor {
+    pub company_id: String,
+    pub user_id: Option<String>,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub permissions: Vec<String>,
+}
+
 /// Owned, validated request passed from HTTP to application to postgres.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Lane40Request {
@@ -90,6 +99,7 @@ pub struct AttributionRow {
 /// Owner response. Every row carries the authorized `company_id`, including
 /// aggregate rows, so one invariant checks company isolation on all kinds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Lane40ReadResult {
     pub kind: &'static str,
     pub company_id: String,
@@ -108,6 +118,30 @@ pub fn unavailable() -> BusinessError {
         erpx_platform_shared_server::public::FailureKind::Unavailable,
         "MARKETING_LANE40_READ_UNAVAILABLE",
         "The native Marketing read service is unavailable.",
+    )
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Forbidden,
+        "MARKETING_ACTOR_SCOPE_FORBIDDEN",
+        "The requested scope is outside the current actor context.",
+    )
+}
+
+pub fn permission_required() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Forbidden,
+        "MARKETING_PERMISSION_REQUIRED",
+        "Your selected role does not grant this Marketing read.",
+    )
+}
+
+fn actor_required() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Forbidden,
+        "MARKETING_ACTOR_CONTEXT_REQUIRED",
+        "Use the validated current actor context.",
     )
 }
 
@@ -130,23 +164,56 @@ pub fn configuration_invalid() -> BusinessError {
 /// byte set so no bind can carry query syntax or a separator.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_ID
+        && value.chars().count() <= MAX_ID
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
 }
 
-/// Build an owned request from transport facts. Company is supplied by the
-/// header verifier, never by the body.
-pub fn request(input: &Lane40ReadInput, company_id: &str) -> Result<Lane40Request, BusinessError> {
+fn effective_node(
+    actor: &Option<String>,
+    body: &Option<String>,
+) -> Result<Option<String>, BusinessError> {
+    if actor.as_deref().is_some_and(|value| !valid_id(value)) {
+        return Err(invalid());
+    }
+    match (actor.as_deref(), body.as_deref()) {
+        (Some(actor_value), Some(body_value)) if actor_value != body_value => {
+            Err(forbidden())
+        }
+        (Some(actor_value), _) => Ok(Some(actor_value.to_owned())),
+        (None, Some(body_value)) => Ok(Some(body_value.to_owned())),
+        (None, None) => Ok(None),
+    }
+}
+
+pub fn request(
+    input: &Lane40ReadInput,
+    actor: &Lane40Actor,
+) -> Result<Lane40Request, BusinessError> {
     let kind = KINDS
         .iter()
         .find(|candidate| **candidate == input.kind)
         .copied()
         .ok_or_else(invalid)?;
-    if !valid_id(company_id) {
+    if !valid_id(&actor.company_id) {
         return Err(invalid());
     }
+    let company_id = actor.company_id.as_str();
+    let contact = matches!(
+        kind,
+        RD_CANDIDATE_LIST | RD_CANDIDATE_DETAIL | RD_CANDIDATE_HISTORY
+    );
+    if contact || kind == RD_CAMPAIGN_SUMMARY {
+        if actor.user_id.as_deref().is_none_or(|value| !valid_id(value)) {
+            return Err(actor_required());
+        }
+    }
+    if contact && !actor.permissions.iter().any(|value| value == "records.read") {
+        return Err(permission_required());
+    }
+    let branch_id = effective_node(&actor.branch_id, &input.branch_id)?;
+    let department_id = effective_node(&actor.department_id, &input.department_id)?;
     for value in [
         input.branch_id.as_deref(),
         input.department_id.as_deref(),
@@ -180,12 +247,12 @@ pub fn request(input: &Lane40ReadInput, company_id: &str) -> Result<Lane40Reques
     Ok(Lane40Request {
         kind,
         company_id: company_id.to_owned(),
-        branch_id: input.branch_id.clone(),
-        department_id: input.department_id.clone(),
+        branch_id,
+        department_id,
         record_id: input.record_id.clone(),
         asset_id: input.asset_id.clone(),
         version: input.version,
-        enforced: input.enforced,
+        enforced: true,
         limit: input.limit,
     })
 }
@@ -195,9 +262,9 @@ pub fn request(input: &Lane40ReadInput, company_id: &str) -> Result<Lane40Reques
 pub fn check_attribution(row: &AttributionRow) -> Result<(), BusinessError> {
     if row.company_id.is_empty()
         || row.campaign.is_empty()
-        || row.campaign.len() > 300
+        || row.campaign.chars().count() > 300
         || row.source.is_empty()
-        || row.source.len() > 300
+        || row.source.chars().count() > 300
         || row.captured < 1
         || row.pending < 0
         || row.handed_off < 0
@@ -250,7 +317,7 @@ pub fn check_receipt_row(row: &Value) -> Result<(), BusinessError> {
         || !row
             .get("request_hash")
             .and_then(Value::as_str)
-            .is_some_and(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            .is_some_and(|value| value.chars().count() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
         || !row
             .get("candidate_id")
             .and_then(Value::as_str)
@@ -293,6 +360,43 @@ mod tests {
         }
     }
 
+    fn actor() -> Lane40Actor {
+        Lane40Actor {
+            company_id: "company-1".into(),
+            user_id: Some("user-1".into()),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            permissions: vec!["records.read".into()],
+        }
+    }
+
+    #[test]
+    fn actor_scope_fills_omitted_branch_and_always_enforces() {
+        let built = request(&input(RD_CANDIDATE_LIST), &actor()).unwrap();
+        assert_eq!(built.branch_id.as_deref(), Some("branch-1"));
+        assert!(built.enforced);
+        let mut foreign = input(RD_CANDIDATE_LIST);
+        foreign.branch_id = Some("branch-2".into());
+        assert_eq!(
+            request(&foreign, &actor()).unwrap_err().code,
+            "MARKETING_ACTOR_SCOPE_FORBIDDEN"
+        );
+        let mut no_permission = actor();
+        no_permission.permissions = Vec::new();
+        assert_eq!(
+            request(&input(RD_CANDIDATE_LIST), &no_permission)
+                .unwrap_err()
+                .code,
+            "MARKETING_PERMISSION_REQUIRED"
+        );
+        let mut no_user = actor();
+        no_user.user_id = None;
+        assert_eq!(
+            request(&input(RD_CAMPAIGN_SUMMARY), &no_user).unwrap_err().code,
+            "MARKETING_ACTOR_CONTEXT_REQUIRED"
+        );
+    }
+
     #[test]
     fn closed_kinds_and_bounded_identifiers() {
         assert_eq!(KINDS.len(), 7);
@@ -300,27 +404,27 @@ mod tests {
         assert!(!valid_id(""));
         assert!(!valid_id(&"x".repeat(MAX_ID + 1)));
         assert!(!valid_id("id; DROP TABLE marketing_assets"));
-        assert!(request(&input(RD_CANDIDATE_LIST), "company-1").is_ok());
+        assert!(request(&input(RD_CANDIDATE_LIST), &actor()).is_ok());
         assert_eq!(
-            request(&input("bogus"), "company-1").unwrap_err().code,
+            request(&input("bogus"), &actor()).unwrap_err().code,
             "MARKETING_LANE40_READ_REQUEST_INVALID"
         );
-        assert!(request(&input(RD_CANDIDATE_LIST), "").is_err());
+        assert!(request(&input(RD_CANDIDATE_LIST), &Lane40Actor::default()).is_err());
     }
 
     #[test]
     fn detail_and_history_require_a_record_id() {
-        assert!(request(&input(RD_CANDIDATE_DETAIL), "company-1").is_err());
-        assert!(request(&input(RD_CANDIDATE_HISTORY), "company-1").is_err());
+        assert!(request(&input(RD_CANDIDATE_DETAIL), &actor()).is_err());
+        assert!(request(&input(RD_CANDIDATE_HISTORY), &actor()).is_err());
         let mut detail = input(RD_CANDIDATE_DETAIL);
         detail.record_id = Some("marketing-candidate-1".into());
         assert_eq!(
-            request(&detail, "company-1").unwrap().record_id.as_deref(),
+            request(&detail, &actor()).unwrap().record_id.as_deref(),
             Some("marketing-candidate-1")
         );
         let mut list = input(RD_CANDIDATE_LIST);
         list.limit = Some(MAX_LIMIT + 1);
-        assert!(request(&list, "company-1").is_err());
+        assert!(request(&list, &actor()).is_err());
     }
 
     #[test]
@@ -364,5 +468,41 @@ mod tests {
             check_attribution(&wrong).unwrap_err().code,
             "MARKETING_LANE40_READ_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn attribution_text_bounds_count_unicode_scalars() {
+        let mut wide = AttributionRow {
+            company_id: "company-1".into(),
+            campaign: "ก".repeat(300),
+            source: "😀".repeat(300),
+            captured: 1,
+            pending: 1,
+            handed_off: 0,
+            rejected: 0,
+        };
+        assert!(check_attribution(&wide).is_ok());
+        wide.campaign = "ก".repeat(301);
+        assert_eq!(
+            check_attribution(&wide).unwrap_err().code,
+            "MARKETING_LANE40_READ_UNAVAILABLE"
+        );
+        wide.campaign = "Unspecified".into();
+        wide.source = "😀".repeat(301);
+        assert!(check_attribution(&wide).is_err());
+    }
+
+    #[test]
+    fn envelope_serializes_company_id_camel_case_rows_stay_snake() {
+        let result = Lane40ReadResult {
+            kind: RD_CANDIDATE_LIST,
+            company_id: "company-1".into(),
+            rows: vec![serde_json::json!({"id": "row-1", "company_id": "company-1"})],
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["companyId"], "company-1");
+        assert!(value.get("company_id").is_none());
+        assert_eq!(value["kind"], RD_CANDIDATE_LIST);
+        assert_eq!(value["rows"][0]["company_id"], "company-1");
     }
 }

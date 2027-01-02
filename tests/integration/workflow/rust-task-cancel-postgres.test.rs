@@ -212,6 +212,51 @@ async fn task_cancel_closes_open_approvals_and_persists_decisions_notifications_
         .unwrap();
         assert!(replay.replayed);
         assert_eq!(replay.result, first.result);
+        let denied = execute(
+            &pool,
+            "assignee",
+            "task-1",
+            "No longer needed",
+            3,
+            "task:cancel:0001",
+        )
+        .await
+        .err()
+        .expect("only the original actor may replay the retained result");
+        assert_eq!(business(denied).code, "IDEMPOTENCY_CONFLICT");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
+        let decisions: i64 = sqlx::query_scalar("SELECT count(*) FROM approval_decisions")
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(decisions, 2);
+        let after_terminal = execute(
+            &pool,
+            "creator",
+            "task-1",
+            "Cancel again",
+            4,
+            "task:cancel:0002",
+        )
+        .await
+        .err()
+        .expect("a task cancelled by a terminal decision cannot be cancelled again");
+        assert_eq!(business(after_terminal).code, "TASK_NOT_CANCELLABLE");
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts),\
+             (SELECT count(*) FROM audit_events),(SELECT count(*) FROM outbox_events)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1));
         let decisions: i64 = sqlx::query_scalar("SELECT count(*) FROM approval_decisions")
             .fetch_one(pool.raw())
             .await

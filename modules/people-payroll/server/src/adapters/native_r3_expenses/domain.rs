@@ -253,8 +253,7 @@ pub fn may_review_value(user_id: &str, row: &serde_json::Value) -> bool {
             vstr(row, "prepared_by"),
             vstr(row, "claimant_user_id"),
         ]
-        .iter()
-        .any(|value| *value == Some(user_id))
+        .contains(&Some(user_id))
 }
 
 /// Exact retained `expensePermittedActions` order, duplicates included.

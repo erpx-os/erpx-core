@@ -27,10 +27,18 @@
 //!
 //! Interview material, attachments, package obligations, the talent workspace
 //! merge, offer documents and the People hire intake itself remain with their
-//! current owners. The Finance Money snapshot producer is not public yet, so
-//! offer creation fails closed with
-//! `TALENT_OFFER_MONEY_SNAPSHOT_UNAVAILABLE` until it is composed.
-mod adapters;
-mod application;
-mod domain;
+mod attachment_lease;
+mod candidate;
+mod talent_detail;
+mod talent_evidence;
+mod talent_owner_read;
+mod talent_read_sql;
+mod offer;
+mod plan_execute;
+mod requisition;
+mod talent_application;
+mod talent_http;
+mod talent_purchase;
+mod talent_work;
+mod talent_workspace;
 pub mod public;

@@ -17,9 +17,10 @@ use erpx_files_server::public::project_attachment::{
     project_attachment_sets,
 };
 use erpx_files_server::public::project_attachment_intake::{
-    ProjectAttachmentFileRequest, ProjectAttachmentIntakeAvailability, ProjectAttachmentSetRequest,
-    complete_project_attachment_upload, create_project_attachment_set,
-    project_attachment_upload_status, reserve_project_attachment_file,
+    CompleteProject, ProjectAttachmentFileRequest, ProjectAttachmentIntakeAvailability,
+    ProjectAttachmentSetRequest, ReserveProject, complete_project_attachment_upload,
+    create_project_attachment_set, project_attachment_upload_status,
+    reserve_project_attachment_file,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -43,8 +44,7 @@ use erpx_projects_server::public::project_actuals::{
     decide_cost_allocation, decide_work_log, list_cost_sources, save_work_log,
 };
 use erpx_projects_server::public::project_actuals_http::{
-    ProjectActualsHttpBackend, ProjectActualsHttpFuture, ProjectActualsHttpResponse,
-    ProjectActualsHttpTarget, ProjectCostAllocationDecisionHttpRequest,
+    ProjectActualsHttpBackend, ProjectActualsHttpFuture, ProjectActualsHttpResponse, ProjectCostAllocationDecisionHttpRequest,
     ProjectCostAllocationHttpRequest, ProjectWorkLogDecisionHttpRequest, ProjectWorkLogHttpRequest,
 };
 use erpx_projects_server::public::project_attachment::{
@@ -70,11 +70,9 @@ use erpx_projects_server::public::project_attachment_intake_http::{
 use erpx_projects_server::public::project_attachment_read_http::{
     ProjectAttachmentContentHttpResponse, ProjectAttachmentReadContentByLinkHttpRequest,
     ProjectAttachmentReadContentHttpRequest, ProjectAttachmentReadHttpBackend,
-    ProjectAttachmentReadHttpFuture, ProjectAttachmentReadHttpResponse,
-    ProjectAttachmentReadHttpTarget, ProjectAttachmentReadLinksBySetHttpRequest,
+    ProjectAttachmentReadHttpFuture, ProjectAttachmentReadHttpResponse, ProjectAttachmentReadLinksBySetHttpRequest,
     ProjectAttachmentReadLinksHttpRequest, ProjectAttachmentReadSetsHttpRequest,
     ProjectAttachmentReadStatusByLinkHttpRequest, ProjectAttachmentReadStatusHttpRequest,
-    project_attachment_read_router,
 };
 use erpx_projects_server::public::project_commands::{
     PgProjectMilestoneCommands, ProjectCommandActor, SaveMilestoneCommand,
@@ -103,7 +101,7 @@ use erpx_projects_server::public::project_structure::{
 };
 use erpx_projects_server::public::project_structure_http::{
     ProjectStructureHttpBackend, ProjectStructureHttpFuture, ProjectStructureHttpRequest,
-    ProjectStructureHttpResponse, ProjectStructureHttpTarget,
+    ProjectStructureHttpResponse,
 };
 use erpx_projects_server::public::project_wbs::PgProjectWbsRead;
 use erpx_projects_server::public::project_wbs::{ProjectReadActor, project_wbs};
@@ -164,8 +162,18 @@ fn finance_cost_sources_project_id(
     origin: Result<Option<&str>, BusinessError>,
     registered_origin: &str,
 ) -> Result<String, BusinessError> {
-    let project_id = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find_map(|(key, value)| (key == "projectId").then(|| value.into_owned()))
+    let invalid = || finance_cost_sources_unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
+    let mut project_id: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        if key != "projectId" {
+            continue;
+        }
+        if project_id.is_some() {
+            return Err(invalid());
+        }
+        project_id = Some(value.into_owned());
+    }
+    let project_id = project_id
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             BusinessError::invalid(
@@ -173,14 +181,20 @@ fn finance_cost_sources_project_id(
                 "Select a project for posted cost sources.",
             )
         })?;
-    let invalid = || finance_cost_sources_unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
     if !finance_cost_source_identifier(&project_id) {
         return Err(invalid());
     }
     if let Some(origin) = origin.map_err(|_| invalid())? {
         let supplied = url::Url::parse(origin).map_err(|_| invalid())?;
         let registered = url::Url::parse(registered_origin).map_err(|_| invalid())?;
-        if (supplied.host_str(), supplied.port()) != (registered.host_str(), registered.port()) {
+        if supplied.scheme() != registered.scheme()
+            || (supplied.host_str(), supplied.port()) != (registered.host_str(), registered.port())
+            || !supplied.username().is_empty()
+            || supplied.password().is_some()
+            || supplied.path() != "/"
+            || supplied.query().is_some()
+            || supplied.fragment().is_some()
+        {
             return Err(finance_cost_sources_unavailable("WORK_CONTEXT_CHANGED"));
         }
     }
@@ -248,16 +262,28 @@ async fn project_attachment_read_actor(
     })
 }
 
+pub(crate) struct ReadSharedProjectLinkContentInput<'a> {
+    pub(crate) company: &'a CompanyId,
+    pub(crate) link_id: &'a str,
+    pub(crate) variant: ProjectAttachmentContentVariant,
+    pub(crate) store: Option<&'a LocalOriginalStore>,
+    pub(crate) now: TimestampMillis,
+    pub(crate) rendered_context_missing: bool,
+}
+
 pub(crate) async fn read_shared_project_link_content(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
-    company: &CompanyId,
-    link_id: &str,
-    variant: ProjectAttachmentContentVariant,
-    store: Option<&LocalOriginalStore>,
-    now: TimestampMillis,
-    rendered_context_missing: bool,
+    input: ReadSharedProjectLinkContentInput<'_>,
 ) -> Result<Option<ProjectAttachmentContentHttpResponse>, Error> {
+    let ReadSharedProjectLinkContentInput {
+        company,
+        link_id,
+        variant,
+        store,
+        now,
+        rendered_context_missing,
+    } = input;
     if &current.selection().workspace().company_id != company {
         return Err(scope().into());
     }
@@ -432,6 +458,52 @@ fn require_actuals_history(
         FailureKind::Forbidden, "PACKAGE_REQUIRED",
         "This Project work requires its purchased capability or retained history.",
     ))
+}
+
+pub(crate) struct BindProjectAttachmentInput<'a> {
+    pub(crate) holding: &'a HoldingId,
+    pub(crate) company: &'a CompanyId,
+    pub(crate) catalogue: &'a CommercialCatalogue,
+    pub(crate) set_id: &'a str,
+    pub(crate) expected_version: i64,
+    pub(crate) key: &'a str,
+}
+
+pub struct SaveMilestoneRequest {
+    pub project_id: String,
+    pub milestone_id: Option<String>,
+    pub command: SaveMilestoneCommand,
+    pub key: String,
+}
+
+pub struct TransitionMilestoneRequest {
+    pub project_id: String,
+    pub milestone_id: String,
+    pub command: TransitionMilestoneCommand,
+    pub key: String,
+}
+
+pub struct ReserveProjectAttachmentFileRequest {
+    pub set_id: String,
+    pub body: ProjectAttachmentFileBody,
+    pub key: String,
+    pub holding_slug: String,
+    pub availability: ProjectAttachmentIntakeAvailability,
+}
+
+pub struct CompleteProjectAttachmentUploadRequest {
+    pub upload_id: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub writer: Arc<LocalFieldQuarantineWriter>,
+    pub availability: ProjectAttachmentIntakeAvailability,
+}
+
+pub struct DecideWorkLogRequest {
+    pub project_id: String,
+    pub log_id: String,
+    pub command: DecideWorkLogCommand,
+    pub key: String,
 }
 
 pub struct ProjectsService<C> {
@@ -763,14 +835,17 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        project_id: String,
-        milestone_id: Option<String>,
-        command: SaveMilestoneCommand,
-        key: String,
+        request: SaveMilestoneRequest,
     ) -> Result<ProjectCommandHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let SaveMilestoneRequest {
+            project_id,
+            milestone_id,
+            command,
+            key,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -779,7 +854,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.command_input(input),
                 Self::command_access(),
                 ProjectsSources,
                 move |connection, current| {
@@ -855,14 +930,17 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        project_id: String,
-        milestone_id: String,
-        command: TransitionMilestoneCommand,
-        key: String,
+        request: TransitionMilestoneRequest,
     ) -> Result<ProjectCommandHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let TransitionMilestoneRequest {
+            project_id,
+            milestone_id,
+            command,
+            key,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -871,7 +949,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.command_input(input),
                 Self::command_access(),
                 ProjectsSources,
                 move |connection, current| {
@@ -1313,13 +1391,15 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
                         Self::bind_project_attachment_in_unit(
                             connection,
                             current,
-                            &holding,
-                            &company,
-                            &catalogue,
                             clock.as_ref(),
-                            &set_id,
-                            expected_version,
-                            &key,
+                            BindProjectAttachmentInput {
+                                holding: &holding,
+                                company: &company,
+                                catalogue: &catalogue,
+                                set_id: &set_id,
+                                expected_version,
+                                key: &key,
+                            },
                         )
                         .await
                     })
@@ -1335,14 +1415,17 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
     pub(crate) async fn bind_project_attachment_in_unit(
         connection: &mut PgConnection,
         current: &AuthorizedWorkContext,
-        holding: &HoldingId,
-        company: &CompanyId,
-        catalogue: &CommercialCatalogue,
         clock: &C,
-        set_id: &str,
-        expected_version: i64,
-        key: &str,
+        input: BindProjectAttachmentInput<'_>,
     ) -> Result<ProjectAttachmentHttpResponse, Error> {
+        let BindProjectAttachmentInput {
+            holding,
+            company,
+            catalogue,
+            set_id,
+            expected_version,
+            key,
+        } = input;
         if current.holding_id() != holding || &current.selection().workspace().company_id != company
         {
             return Err(scope().into());
@@ -1560,15 +1643,18 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        set_id: String,
-        body: ProjectAttachmentFileBody,
-        key: String,
-        holding_slug: String,
-        availability: ProjectAttachmentIntakeAvailability,
+        request: ReserveProjectAttachmentFileRequest,
     ) -> Result<ProjectAttachmentIntakeHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let ReserveProjectAttachmentFileRequest {
+            set_id,
+            body,
+            key,
+            holding_slug,
+            availability,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -1616,13 +1702,15 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
                         let reservation = reserve_project_attachment_file(
                             connection,
                             &actor,
-                            holding.as_str(),
-                            &set_id,
                             &request,
-                            &key,
-                            availability,
-                            storage_limit,
-                            now.get(),
+                            ReserveProject {
+                                holding_id: holding.as_str(),
+                                set_id: &set_id,
+                                key: &key,
+                                availability,
+                                storage_limit,
+                                now: now.get(),
+                            },
                         )
                         .await
                         .map_err(business)?;
@@ -1650,15 +1738,18 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        upload_id: String,
-        content_type: String,
-        bytes: Vec<u8>,
-        writer: Arc<LocalFieldQuarantineWriter>,
-        availability: ProjectAttachmentIntakeAvailability,
+        request: CompleteProjectAttachmentUploadRequest,
     ) -> Result<ProjectAttachmentIntakeHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let CompleteProjectAttachmentUploadRequest {
+            upload_id,
+            content_type,
+            bytes,
+            writer,
+            availability,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -1695,11 +1786,13 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
                             connection,
                             writer.as_ref(),
                             &actor,
-                            &upload_id,
-                            &content_type,
-                            bytes,
-                            availability,
-                            now.get(),
+                            CompleteProject {
+                                upload_id: &upload_id,
+                                content_type: &content_type,
+                                bytes,
+                                availability,
+                                now: now.get(),
+                            },
                         )
                         .await
                         .map_err(business)?;
@@ -2018,14 +2111,17 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        project_id: String,
-        log_id: String,
-        command: DecideWorkLogCommand,
-        key: String,
+        request: DecideWorkLogRequest,
     ) -> Result<ProjectActualsHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let DecideWorkLogRequest {
+            project_id,
+            log_id,
+            command,
+            key,
+        } = request;
         let catalogue = self.catalogue.clone();
         self.actuals_operation(
             host,
@@ -2866,6 +2962,36 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeBackend<C> {
             },
         ))
     }
+
+    fn selected_context(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let (proof, mut selection) = self.context(headers)?;
+        if unique_request_header(headers, "x-erpx-context-company")?
+            != Some(selection.company_id.as_str())
+        {
+            return Err(scope());
+        }
+        selection.expected = Some(ExpectedWorkSelection {
+            revision: unique_request_header(headers, "x-erpx-context-revision")?
+                .ok_or_else(scope)?
+                .parse()
+                .map_err(|_| scope())?,
+            assignment_id: AssignmentId::new(
+                unique_request_header(headers, "x-erpx-context-assignment")?
+                    .ok_or_else(scope)?,
+            )?,
+            assignment_version: unique_request_header(
+                headers,
+                "x-erpx-context-assignment-version",
+            )?
+            .ok_or_else(scope)?
+            .parse()
+            .map_err(|_| scope())?,
+        });
+        Ok((proof, selection))
+    }
 }
 
 impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
@@ -2876,7 +3002,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
         request: ProjectAttachmentSetCreateHttpRequest<'a>,
     ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .create_project_attachment_set(
                     request.host,
@@ -2896,17 +3022,19 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
         request: ProjectAttachmentReserveHttpRequest<'a>,
     ) -> ProjectAttachmentIntakeHttpFuture<'a, ProjectAttachmentIntakeHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .reserve_project_attachment_file(
                     request.host,
                     proof,
                     move || Ok(selection),
-                    request.set_id.to_owned(),
-                    request.input.clone(),
-                    request.key.to_owned(),
-                    request.holding_slug.to_owned(),
-                    self.availability,
+                    ReserveProjectAttachmentFileRequest {
+                        set_id: request.set_id.to_owned(),
+                        body: request.input.clone(),
+                        key: request.key.to_owned(),
+                        holding_slug: request.holding_slug.to_owned(),
+                        availability: self.availability,
+                    },
                 )
                 .await
                 .map_err(business)
@@ -2925,17 +3053,19 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentIntakeHttpBackend
                     "The Project file source is temporarily unavailable.",
                 )
             })?;
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .complete_project_attachment_upload(
                     request.host,
                     proof,
                     move || Ok(selection),
-                    request.upload_id.to_owned(),
-                    request.content_type.to_owned(),
-                    request.bytes.to_vec(),
-                    writer,
-                    self.availability,
+                    CompleteProjectAttachmentUploadRequest {
+                        upload_id: request.upload_id.to_owned(),
+                        content_type: request.content_type.to_owned(),
+                        bytes: request.bytes.to_vec(),
+                        writer,
+                        availability: self.availability,
+                    },
                 )
                 .await
                 .map_err(business)
@@ -3007,7 +3137,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectStructureHttpBackend for ProjectsB
         request: ProjectStructureHttpRequest<'a>,
     ) -> ProjectStructureHttpFuture<'a, ProjectStructureHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .structure_command(
                     request.host,
@@ -3105,7 +3235,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectActualsHttpBackend for ProjectsBac
         request: ProjectWorkLogHttpRequest<'a>,
     ) -> ProjectActualsHttpFuture<'a, ProjectActualsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .save_work_log(
                     request.host,
@@ -3125,16 +3255,18 @@ impl<C: Clock + Send + Sync + 'static> ProjectActualsHttpBackend for ProjectsBac
         request: ProjectWorkLogDecisionHttpRequest<'a>,
     ) -> ProjectActualsHttpFuture<'a, ProjectActualsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .decide_work_log(
                     request.host,
                     proof,
                     move || Ok(selection),
-                    request.project_id.to_owned(),
-                    request.log_id.to_owned(),
-                    request.input.clone(),
-                    request.key.to_owned(),
+                    DecideWorkLogRequest {
+                        project_id: request.project_id.to_owned(),
+                        log_id: request.log_id.to_owned(),
+                        command: request.input.clone(),
+                        key: request.key.to_owned(),
+                    },
                 )
                 .await
                 .map_err(business)
@@ -3146,7 +3278,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectActualsHttpBackend for ProjectsBac
         request: ProjectCostAllocationHttpRequest<'a>,
     ) -> ProjectActualsHttpFuture<'a, ProjectActualsHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .create_cost(
                     request.host,
@@ -3187,16 +3319,18 @@ impl<C: Clock + Send + Sync + 'static> ProjectMilestoneCommandHttpBackend for Pr
         request: ProjectMilestoneSaveHttpRequest<'a>,
     ) -> ProjectCommandHttpFuture<'a, ProjectCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .save_milestone(
                     request.host,
                     proof,
                     move || Ok(selection),
-                    request.project_id.to_owned(),
-                    request.milestone_id.map(str::to_owned),
-                    request.input.clone(),
-                    request.key.to_owned(),
+                    SaveMilestoneRequest {
+                        project_id: request.project_id.to_owned(),
+                        milestone_id: request.milestone_id.map(str::to_owned),
+                        command: request.input.clone(),
+                        key: request.key.to_owned(),
+                    },
                 )
                 .await
                 .map_err(business)
@@ -3208,16 +3342,18 @@ impl<C: Clock + Send + Sync + 'static> ProjectMilestoneCommandHttpBackend for Pr
         request: ProjectMilestoneTransitionHttpRequest<'a>,
     ) -> ProjectCommandHttpFuture<'a, ProjectCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .transition_milestone(
                     request.host,
                     proof,
                     move || Ok(selection),
-                    request.project_id.to_owned(),
-                    request.milestone_id.to_owned(),
-                    request.input.clone(),
-                    request.key.to_owned(),
+                    TransitionMilestoneRequest {
+                        project_id: request.project_id.to_owned(),
+                        milestone_id: request.milestone_id.to_owned(),
+                        command: request.input.clone(),
+                        key: request.key.to_owned(),
+                    },
                 )
                 .await
                 .map_err(business)
@@ -3231,7 +3367,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectSaveHttpBackend for ProjectsBacken
         request: ProjectSaveHttpRequest<'a>,
     ) -> ProjectSaveHttpFuture<'a, ProjectSaveHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .save_project(
                     request.host,
@@ -3253,7 +3389,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectAttachmentBindHttpBackend for Proj
         request: ProjectAttachmentBindHttpRequest<'a>,
     ) -> ProjectAttachmentHttpFuture<'a, ProjectAttachmentHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .bind_project_attachment(
                     request.host,
@@ -3305,5 +3441,65 @@ impl<C: Clock + Send + Sync + 'static>
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finance_cost_sources_project_id;
+
+    fn code(q: Option<&str>, o: Option<&str>) -> Result<String, &'static str> {
+        finance_cost_sources_project_id(q, Ok(o), "https://acme.example.test")
+            .map_err(|e| e.code)
+    }
+
+    #[test]
+    fn fin_src_id_exact_origin() {
+        assert_eq!(
+            code(Some("projectId=p1"), Some("https://acme.example.test")),
+            Ok("p1".to_owned())
+        );
+        assert_eq!(
+            code(Some("projectId=p1"), Some("https://acme.example.test/")),
+            Ok("p1".to_owned())
+        );
+        assert_eq!(code(Some("projectId=p1"), None), Ok("p1".to_owned()));
+    }
+
+    #[test]
+    fn fin_src_id_rejects_foreign_origin() {
+        for o in [
+            "http://acme.example.test",
+            "https://acme.example.test:8443",
+            "https://other.example.test",
+            "https://user@acme.example.test",
+            "https://acme.example.test/path",
+            "https://acme.example.test/?x=1",
+            "https://acme.example.test/#x",
+        ] {
+            assert_eq!(
+                code(Some("projectId=p1"), Some(o)),
+                Err("WORK_CONTEXT_CHANGED"),
+                "{o}"
+            );
+        }
+        assert_eq!(
+            code(Some("projectId=p1"), Some("::bad")),
+            Err("PROJECT_ACTUALS_LANE27_REQUEST_INVALID")
+        );
+    }
+
+    #[test]
+    fn fin_src_id_rejects_ambiguous_or_missing() {
+        assert_eq!(
+            code(Some("projectId=p1&projectId=p2"), None),
+            Err("PROJECT_ACTUALS_LANE27_REQUEST_INVALID")
+        );
+        assert_eq!(code(None, None), Err("PROJECT_ID_REQUIRED"));
+        assert_eq!(code(Some("projectId="), None), Err("PROJECT_ID_REQUIRED"));
+        assert_eq!(
+            code(Some("projectId=p%2F1"), None),
+            Err("PROJECT_ACTUALS_LANE27_REQUEST_INVALID")
+        );
     }
 }

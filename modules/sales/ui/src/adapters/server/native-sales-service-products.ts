@@ -1,8 +1,7 @@
 import 'server-only';
 import {Agent, request as httpRequest} from 'node:http';
 import {Readable} from 'node:stream';
-import {headers} from 'next/headers';
-import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
+import {currentSession, type WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {SalesServiceProductsView} from '../../lib/service-product-command';
 
@@ -231,7 +230,7 @@ async function readBody(response: Response): Promise<Uint8Array> {
 export async function nativeSalesServiceProducts(actor: WorkContext, holdingSlug: string): Promise<SalesServiceProductsView> {
   const config = settings(process.env.ERPX_NATIVE_COMMERCE_ORDER_CONFIG);
   if (actor.holdingSlug !== holdingSlug) throw unavailable();
-  const incoming = await headers();
+  const incoming = (await currentSession()).requestHeaders;
   const host = incoming.get('host');
   const target = host
     ? config.holdings.find((holding) => holding.holdingSlug === holdingSlug && new URL(holding.origin).host === host && holding.holdingId === actor.holdingId)

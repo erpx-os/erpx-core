@@ -6,59 +6,21 @@
 //! branch. It is read-only and never approves, invoices, charges or grants an
 //! entitlement.
 use crate::domain::target_pricing::{
-    MAX_SAFE_INTEGER, TargetPrice, month_bounds, rate_target_ai, rate_target_base,
-    rate_target_seats, rate_target_storage, target_service_window, union_seat_intervals,
+    MAX_SAFE_INTEGER, TargetPrice, big, invalid_number, month_bounds, number, number_i64,
+    rate_target_ai, rate_target_base, rate_target_seats, rate_target_storage,
+    target_service_window, union_seat_intervals,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn source_invalid() -> BusinessError {
-    BusinessError::invalid(
+    BusinessError::new(
+        FailureKind::Unavailable,
         "BILLING_TARGET_SOURCE_INVALID",
         "The Billing target source is invalid.",
     )
-}
-
-fn invalid_number() -> BusinessError {
-    BusinessError::invalid(
-        "INVALID_TARGET_NUMBER",
-        "The Billing target number is not a safe integer.",
-    )
-}
-
-fn number(value: &str) -> Result<i64, BusinessError> {
-    let trimmed = value.trim();
-    let parsed = if trimmed.is_empty() {
-        0.0
-    } else {
-        trimmed.parse::<f64>().map_err(|_| invalid_number())?
-    };
-    if !parsed.is_finite()
-        || parsed.fract() != 0.0
-        || parsed < 0.0
-        || parsed > MAX_SAFE_INTEGER as f64
-    {
-        return Err(invalid_number());
-    }
-    Ok(parsed as i64)
-}
-
-fn number_i64(value: i64) -> Result<i64, BusinessError> {
-    if !(0..=MAX_SAFE_INTEGER as i64).contains(&value) {
-        return Err(invalid_number());
-    }
-    Ok(value)
-}
-
-/// `BigInt(value)` for decimal text. Empty text is zero in ECMAScript.
-fn big(value: &str) -> Result<i128, BusinessError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    trimmed.parse::<i128>().map_err(|_| invalid_number())
 }
 
 fn safe_sum(values: impl IntoIterator<Item = i128>) -> Result<i64, BusinessError> {
@@ -66,7 +28,7 @@ fn safe_sum(values: impl IntoIterator<Item = i128>) -> Result<i64, BusinessError
         .into_iter()
         .try_fold(0_i128, |sum, value| sum.checked_add(value))
         .ok_or_else(invalid_number)?;
-    if total > i128::from(MAX_SAFE_INTEGER) {
+    if total > MAX_SAFE_INTEGER {
         return Err(invalid_number());
     }
     Ok(total as i64)
@@ -95,7 +57,7 @@ pub struct PriceRow {
     pub base_monthly_satang: String,
     pub included_original_bytes: String,
     pub storage_satang_per_gb_month: String,
-    pub ai_markup_percent: i64,
+    pub ai_markup_percent: Option<i64>,
     pub seat_terms_status: String,
     pub included_seats: Option<i64>,
     pub seat_monthly_satang: Option<String>,
@@ -362,7 +324,7 @@ pub struct TargetPriceView {
     pub base_monthly_satang: i64,
     pub included_original_bytes: i64,
     pub storage_satang_per_gb_month: i64,
-    pub ai_markup_percent: i64,
+    pub ai_markup_percent: Option<i64>,
     pub seat_terms_status: String,
     pub included_seats: Option<i64>,
     pub seat_monthly_satang: Option<i64>,
@@ -445,7 +407,7 @@ fn price_from(row: &PriceRow) -> Result<TargetPrice, BusinessError> {
         base_monthly_satang: number(&row.base_monthly_satang)?,
         included_original_bytes: number(&row.included_original_bytes)?,
         storage_satang_per_gb_month: number(&row.storage_satang_per_gb_month)?,
-        ai_markup_percent: number_i64(row.ai_markup_percent)?,
+        ai_markup_percent: row.ai_markup_percent.map(number_i64).transpose()?,
         seat_terms_status: row.seat_terms_status.clone(),
         included_seats: row.included_seats.map(number_i64).transpose()?,
         seat_monthly_satang: row.seat_monthly_satang.as_deref().map(number).transpose()?,
@@ -657,6 +619,8 @@ pub fn measured_evidence(
             "simulation"
         } else if funding == "byok" {
             "byok"
+        } else if funding == "local" {
+            "local"
         } else if funding == "erpx" && valid_success && reconciled {
             "verified_cost"
         } else {
@@ -1027,7 +991,10 @@ pub fn calculate_target_period(
         view.approval.blockers = missing;
         return Ok(view);
     };
-    if price.seat_terms_status != "defined" {
+    if price.seat_terms_status != "defined"
+        || price.included_seats != Some(0)
+        || price.seat_monthly_satang.is_none()
+    {
         missing_once(&mut missing, "seat_terms_pending");
     }
     if !price.rating_enabled {
@@ -1309,26 +1276,39 @@ pub fn calculate_target_period(
         let excluded =
             status == Some("failed") || funding == "simulation" || status == Some("simulation");
         let byok = funding == "byok";
-        let mut amount_satang = if excluded || byok { Some(0) } else { None };
+        let local = funding == "local";
+        let mut amount_satang = if excluded || byok || local {
+            Some(0)
+        } else {
+            None
+        };
         let mut verified_cost = None;
         let mut evidence_id = None;
         let mut statement_id = None;
-        let mut reconciliation_status = if excluded || byok {
+        let mut reconciliation_status = if excluded || byok || local {
             "not_required"
         } else {
             "missing"
         };
-        if !excluded && !byok {
+        if !excluded && !byok && !local {
             if status != Some("succeeded") || funding != "erpx" {
                 missing_once(&mut missing, format!("ai_attribution_missing:{source_key}"));
             } else {
                 let cost = cost_map.get(source_key).copied();
                 let statement = cost.and_then(|cost| {
-                    statement_map.get(&statement_key(
-                        &cost.provider,
-                        &cost.statement_id,
-                        &cost.original_currency,
-                    ))
+                    statement_map
+                        .get(&statement_key(
+                            &cost.provider,
+                            &cost.statement_id,
+                            &cost.original_currency,
+                        ))
+                        .copied()
+                        .or_else(|| {
+                            statements.iter().find(|statement| {
+                                statement.provider == cost.provider
+                                    && statement.statement_id == cost.statement_id
+                            })
+                        })
                 });
                 let matching_meter = meter.cost_status.as_deref() == Some("reconciled")
                     && meter.cost_reconciled_at.is_some()
@@ -1349,11 +1329,28 @@ pub fn calculate_target_period(
                         missing_once(&mut missing, format!("statement_mismatch:{source_key}"));
                     } else {
                         let cost_satang = number(&cost.provider_cost_satang)?;
-                        verified_cost = Some(cost_satang);
-                        amount_satang = Some(rate_target_ai(price, cost_satang)?);
-                        evidence_id = Some(cost.evidence_id.clone());
-                        statement_id = Some(cost.statement_id.clone());
-                        reconciliation_status = "verified";
+                        match rate_target_ai(price, cost_satang) {
+                            Ok(amount) => {
+                                verified_cost = Some(cost_satang);
+                                amount_satang = Some(amount);
+                                evidence_id = Some(cost.evidence_id.clone());
+                                statement_id = Some(cost.statement_id.clone());
+                                reconciliation_status = "verified";
+                            }
+                            Err(error) if error.code == "PRICE_UNAVAILABLE" => {
+                                missing_once(
+                                    &mut missing,
+                                    format!("price_unavailable:{source_key}"),
+                                );
+                            }
+                            Err(error) if error.code == "TARGET_CHARGE_OUT_OF_RANGE" => {
+                                missing_once(
+                                    &mut missing,
+                                    format!("ai_charge_out_of_range:{source_key}"),
+                                );
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             }
@@ -1364,6 +1361,8 @@ pub fn calculate_target_period(
                 "AI request excluded".into()
             } else if byok {
                 "Customer-paid AI (BYOK)".into()
+            } else if local {
+                "Local AI (customer machine)".into()
             } else {
                 "Platform-paid AI usage".into()
             },
@@ -1438,7 +1437,7 @@ pub fn calculate_target_period(
                 sum.checked_add(i128::from(line.amount_satang.unwrap_or(0)))
             })
             .ok_or_else(source_invalid)?;
-        if total > i128::from(MAX_SAFE_INTEGER) {
+        if total > MAX_SAFE_INTEGER {
             return Err(source_invalid());
         }
         view.total_satang = Some(total as i64);
@@ -1486,7 +1485,7 @@ mod tests {
             base_monthly_satang: "149000".into(),
             included_original_bytes: "20000000000".into(),
             storage_satang_per_gb_month: "500".into(),
-            ai_markup_percent: 10,
+            ai_markup_percent: Some(10),
             seat_terms_status: "defined".into(),
             included_seats: Some(0),
             seat_monthly_satang: Some("49900".into()),
@@ -1860,5 +1859,525 @@ process.stdout.write(JSON.stringify(outputs));"#;
         assert_eq!(view.sources.len(), 6);
         assert_eq!(view.statement_reconciliation.len(), 1);
         assert_eq!(view.statement_reconciliation[0].status, "verified");
+    }
+
+    fn ai_line<'a>(view: &'a TargetBillingPeriodView, key: &str) -> &'a TargetRatedLine {
+        view.lines
+            .iter()
+            .find(|line| line.source_key.as_deref() == Some(key))
+            .unwrap()
+    }
+
+    fn calculate(source: &TargetPeriodSource) -> TargetBillingPeriodView {
+        let (_, end) = month_bounds("2026-10").unwrap();
+        calculate_target_period("h001", "2026-10", end, source).unwrap()
+    }
+
+    #[test]
+    fn erpx_ai_line_rates_verified_cost_plus_markup_and_caps_markup() {
+        let view = calculate(&ready_source());
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(1_100));
+        assert_eq!(line.verified_provider_cost_satang, Some(1_000));
+        assert_eq!(line.reconciliation_status, "verified");
+        assert_eq!(line.funding_source.as_deref(), Some("erpx"));
+        assert_eq!(line.evidence_id.as_deref(), Some("evidence-1"));
+        assert_eq!(line.statement_id.as_deref(), Some("statement-1"));
+        assert_eq!(line.provider.as_deref(), Some("openai"));
+        assert_eq!(line.request_status.as_deref(), Some("succeeded"));
+
+        let mut rounding = ready_source();
+        for meter in [&mut rounding.rating_meters[0], &mut rounding.measured_meters[0].meter] {
+            meter.verified_cost_satang = Some("5".into());
+        }
+        rounding.provider_costs[0].provider_cost_satang = "5".into();
+        rounding.provider_costs[0].original_minor = "5".into();
+        rounding.provider_statements[0].provider_total_minor = "5".into();
+        rounding.provider_statements[0].reconciled_total_minor = "5".into();
+        assert_eq!(ai_line(&calculate(&rounding), &ai_key()).amount_satang, Some(6));
+
+        let mut capped = ready_source();
+        capped.assigned_price.as_mut().unwrap().ai_markup_percent = Some(100);
+        assert_eq!(ai_line(&calculate(&capped), &ai_key()).amount_satang, Some(2_000));
+
+        let mut over_cap = ready_source();
+        over_cap.assigned_price.as_mut().unwrap().ai_markup_percent = Some(101);
+        let (_, end) = month_bounds("2026-10").unwrap();
+        assert!(calculate_target_period("h001", "2026-10", end, &over_cap).is_err());
+    }
+
+    #[test]
+    fn max_verified_cost_plus_fee_overflow_and_currency_mismatch_hold_ai_line() {
+        let max = MAX_SAFE_INTEGER.to_string();
+        let set_cost = |source: &mut TargetPeriodSource| {
+            for meter in [&mut source.rating_meters[0], &mut source.measured_meters[0].meter] {
+                meter.verified_cost_satang = Some(max.clone());
+            }
+            source.provider_costs[0].provider_cost_satang = max.clone();
+            source.provider_costs[0].original_minor = max.clone();
+            source.provider_statements[0].provider_total_minor = max.clone();
+            source.provider_statements[0].reconciled_total_minor = max.clone();
+        };
+        let mut representable = ready_source();
+        set_cost(&mut representable);
+        let price = representable.assigned_price.as_mut().unwrap();
+        price.ai_markup_percent = Some(0);
+        price.base_monthly_satang = "0".into();
+        price.storage_satang_per_gb_month = "0".into();
+        price.seat_monthly_satang = Some("0".into());
+        representable.approved_extras.clear();
+        let view = calculate(&representable);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(MAX_SAFE_INTEGER as i64));
+        assert_eq!(
+            line.verified_provider_cost_satang,
+            Some(MAX_SAFE_INTEGER as i64)
+        );
+        assert_eq!(line.reconciliation_status, "verified");
+        assert_eq!(ai_line(&view, &byok_key()).amount_satang, Some(0));
+        assert!(view.completeness.ready);
+        assert_eq!(view.total_satang, Some(MAX_SAFE_INTEGER as i64));
+
+        let mut overflow = ready_source();
+        set_cost(&mut overflow);
+        let view = calculate(&overflow);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(view.state, "held");
+        assert_eq!(line.amount_satang, None);
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert_eq!(line.reconciliation_status, "missing");
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("ai_charge_out_of_range:{}", ai_key())));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(ai_line(&view, &byok_key()).amount_satang, Some(0));
+        assert_eq!(
+            ai_line(&view, &byok_key()).reconciliation_status,
+            "not_required"
+        );
+
+        let mut currency = ready_source();
+        currency.provider_statements[0].original_currency = "EUR".into();
+        let view = calculate(&currency);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(view.state, "held");
+        assert_eq!(line.amount_satang, None);
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("statement_mismatch:{}", ai_key())));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(ai_line(&view, &byok_key()).amount_satang, Some(0));
+    }
+
+    #[test]
+    fn byok_ai_line_is_zero_not_required() {
+        let view = calculate(&ready_source());
+        let line = ai_line(&view, &byok_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert_eq!(line.funding_source.as_deref(), Some("byok"));
+        assert_eq!(line.description, "Customer-paid AI (BYOK)");
+        let source = view
+            .measured_evidence
+            .ai
+            .sources
+            .iter()
+            .find(|source| source.source_key == byok_key())
+            .unwrap();
+        assert_eq!(source.billable_status, "byok");
+        assert_eq!(source.verified_provider_cost_satang, None);
+        assert!(view.completeness.ready);
+    }
+
+    #[test]
+    fn local_ai_line_is_zero_not_required() {
+        let mut source = ready_source();
+        source.rating_meters[1].funding_source = "local".into();
+        source.measured_meters[1].meter.funding_source = "local".into();
+        let view = calculate(&source);
+        let line = ai_line(&view, &byok_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert_eq!(line.funding_source.as_deref(), Some("local"));
+        assert_eq!(line.description, "Local AI (customer machine)");
+        let measured = view
+            .measured_evidence
+            .ai
+            .sources
+            .iter()
+            .find(|source| source.source_key == byok_key())
+            .unwrap();
+        assert_eq!(measured.billable_status, "local");
+        assert_eq!(measured.verified_provider_cost_satang, None);
+        assert_eq!(view.measured_evidence.ai.total_provider_cost_satang, Some(1_000));
+        assert!(!view
+            .completeness
+            .missing
+            .iter()
+            .any(|missing| missing.contains(&byok_key())));
+        assert!(view.completeness.ready);
+    }
+
+    #[test]
+    fn unreconciled_erpx_ai_line_is_missing_without_amount() {
+        let mut unreconciled = ready_source();
+        for meter in [
+            &mut unreconciled.rating_meters[0],
+            &mut unreconciled.measured_meters[0].meter,
+        ] {
+            meter.cost_status = Some("verified".into());
+            meter.cost_reconciled_at = None;
+        }
+        let view = calculate(&unreconciled);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, None);
+        assert_eq!(line.reconciliation_status, "missing");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.evidence_id, None);
+        assert_eq!(line.statement_id, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("provider_cost_missing:{}", ai_key())));
+
+        let mut unverified_statement = ready_source();
+        unverified_statement.provider_statements[0].reconciled_total_minor = "999".into();
+        let view = calculate(&unverified_statement);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, None);
+        assert_eq!(line.reconciliation_status, "missing");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("statement_mismatch:{}", ai_key())));
+    }
+
+    #[test]
+    fn failed_simulation_ai_attempt_is_not_rated() {
+        let mut failed = ready_source();
+        for meter in [&mut failed.rating_meters[0], &mut failed.measured_meters[0].meter] {
+            meter.funding_source = "simulation".into();
+            meter.request_status = Some("failed".into());
+            meter.gateway_status = Some("failed".into());
+            meter.cost_status = Some("not_applicable".into());
+            meter.verified_cost_satang = None;
+            meter.cost_reconciled_at = None;
+        }
+        let view = calculate(&failed);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+        assert_eq!(line.funding_source.as_deref(), Some("simulation"));
+        assert_eq!(view.measured_evidence.ai.failed, 1);
+        assert_eq!(view.measured_evidence.ai.simulation, 1);
+        let source = view
+            .measured_evidence
+            .ai
+            .sources
+            .iter()
+            .find(|source| source.source_key == ai_key())
+            .unwrap();
+        assert_eq!(source.billable_status, "excluded_failed");
+
+        let mut succeeded = ready_source();
+        for meter in [&mut succeeded.rating_meters[0], &mut succeeded.measured_meters[0].meter] {
+            meter.funding_source = "simulation".into();
+            meter.cost_status = Some("not_applicable".into());
+            meter.verified_cost_satang = None;
+            meter.cost_reconciled_at = None;
+        }
+        let view = calculate(&succeeded);
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "not_required");
+        assert_eq!(line.verified_provider_cost_satang, None);
+    }
+
+    #[test]
+    fn rated_ai_line_carries_no_prompt_credential_or_url_material() {
+        let mut source = ready_source();
+        source.rating_meters[0].model =
+            Some("https://provider.example/v1/chat?api_key=sk-secret-sentinel".into());
+        source.measured_meters[0].meter.model =
+            Some("https://provider.example/v1/chat?api_key=sk-secret-sentinel".into());
+        let view = calculate(&source);
+        let line = ai_line(&view, &ai_key());
+        let value = serde_json::to_value(line).unwrap();
+        let text = value.to_string();
+        assert!(!text.contains("sk-secret-sentinel"));
+        assert!(!text.contains("provider.example"));
+        assert!(!text.contains("https://"));
+        assert!(!text.contains("prompt"));
+        let mut keys = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "amountSatang",
+                "description",
+                "evidenceId",
+                "fundingSource",
+                "kind",
+                "measuredQuantity",
+                "provider",
+                "providerUnits",
+                "reconciliationStatus",
+                "requestStatus",
+                "sourceKey",
+                "statementId",
+                "verifiedProviderCostSatang",
+            ]
+        );
+        assert_eq!(line.provider_units, Some(json!({"input": 100, "output": 50})));
+    }
+
+    #[test]
+    fn number_rejects_two_pow_53_and_source_errors_are_unavailable() {
+        assert_eq!(number("9007199254740991").unwrap(), 9_007_199_254_740_991);
+        let error = number("9007199254740992").unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+        let error = source_invalid();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "BILLING_TARGET_SOURCE_INVALID");
+        let mut source = ready_source();
+        source.rating_meters[2].quantity = "9007199254740992".into();
+        source.measured_meters[2].meter.quantity = "9007199254740992".into();
+        let (_, end) = month_bounds("2026-10").unwrap();
+        let error = calculate_target_period("h001", "2026-10", end, &source).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+    }
+
+    #[test]
+    fn empty_numeric_text_is_missing_not_zero() {
+        for value in ["", "   "] {
+            let error = number(value).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+            assert_eq!(big(value).unwrap_err().code, "INVALID_TARGET_NUMBER");
+        }
+        assert_eq!(number("0").unwrap(), 0);
+        assert_eq!(number(" 0 ").unwrap(), 0);
+        assert_eq!(big("0").unwrap(), 0);
+    }
+
+    #[test]
+    fn missing_pricing_revision_values_fail_closed() {
+        let (_, end) = month_bounds("2026-10").unwrap();
+        let mut mutations: Vec<TargetPeriodSource> = Vec::new();
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().base_monthly_satang = "".into();
+        mutations.push(source);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().included_original_bytes = " ".into();
+        mutations.push(source);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().storage_satang_per_gb_month = "".into();
+        mutations.push(source);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().seat_monthly_satang = Some("".into());
+        mutations.push(source);
+        for source in &mutations {
+            let error = calculate_target_period("h001", "2026-10", end, source).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "INVALID_TARGET_NUMBER");
+        }
+        let mut source = ready_source();
+        source.provider_costs[0].provider_cost_satang = "".into();
+        let view = calculate(&source);
+        assert_eq!(ai_line(&view, &ai_key()).amount_satang, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("provider_cost_missing:{}", ai_key())));
+        assert_eq!(view.total_satang, None);
+        let mut source = ready_source();
+        source.assigned_price.as_mut().unwrap().ai_markup_percent = None;
+        let view = calculate(&source);
+        assert_eq!(view.price.as_ref().unwrap().ai_markup_percent, None);
+        assert_eq!(view.state, "held");
+        assert_eq!(ai_line(&view, &ai_key()).amount_satang, None);
+        assert_eq!(ai_line(&view, &ai_key()).reconciliation_status, "missing");
+        assert_eq!(ai_line(&view, &ai_key()).verified_provider_cost_satang, None);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&format!("price_unavailable:{}", ai_key())));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(ai_line(&view, &byok_key()).amount_satang, Some(0));
+    }
+
+    #[test]
+    fn real_zero_pricing_revision_rates_zero_not_missing() {
+        let mut source = ready_source();
+        let price = source.assigned_price.as_mut().unwrap();
+        price.base_monthly_satang = "0".into();
+        price.storage_satang_per_gb_month = "0".into();
+        price.seat_monthly_satang = Some("0".into());
+        for meter in [&mut source.rating_meters[0], &mut source.measured_meters[0].meter] {
+            meter.verified_cost_satang = Some("0".into());
+        }
+        source.provider_costs[0].provider_cost_satang = "0".into();
+        source.provider_costs[0].original_minor = "0".into();
+        source.provider_statements[0].provider_total_minor = "0".into();
+        source.provider_statements[0].reconciled_total_minor = "0".into();
+        let view = calculate(&source);
+        assert!(view.completeness.ready);
+        assert_eq!(view.lines[0].amount_satang, Some(0));
+        assert_eq!(view.lines[1].amount_satang, Some(0));
+        assert_eq!(view.lines[2].amount_satang, Some(0));
+        let line = ai_line(&view, &ai_key());
+        assert_eq!(line.amount_satang, Some(0));
+        assert_eq!(line.verified_provider_cost_satang, Some(0));
+        assert_eq!(line.reconciliation_status, "verified");
+        assert_eq!(view.total_satang, Some(5_000));
+    }
+
+    #[test]
+    fn defined_seat_terms_with_incomplete_shape_hold_the_period() {
+        let mut included = ready_source();
+        included.assigned_price.as_mut().unwrap().included_seats = Some(5);
+        let view = calculate(&included);
+        assert_eq!(view.state, "held");
+        assert!(!view.completeness.ready);
+        assert!(view
+            .completeness
+            .missing
+            .contains(&"seat_terms_pending".to_string()));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(view.lines[2].amount_satang, None);
+        assert_eq!(view.lines[1].amount_satang, None);
+        let mut missing_fee = ready_source();
+        missing_fee.assigned_price.as_mut().unwrap().seat_monthly_satang = None;
+        let view = calculate(&missing_fee);
+        assert_eq!(view.state, "held");
+        assert!(view
+            .completeness
+            .missing
+            .contains(&"seat_terms_pending".to_string()));
+        assert_eq!(view.total_satang, None);
+        assert_eq!(view.lines[2].amount_satang, None);
+        assert_eq!(view.lines[1].amount_satang, None);
+    }
+
+    #[test]
+    fn mixed_funding_actors_bill_only_verified_erpx_and_do_not_block_period() {
+        let baseline = calculate(&ready_source());
+        let mut source = ready_source();
+        let byok = byok_key();
+        let local = "e".repeat(64);
+        let simulation = "f".repeat(64);
+        let failed = "9".repeat(64);
+        let mut local_meter = ai_meter(local.clone(), false);
+        local_meter.funding_source = "local".into();
+        local_meter.company_id = "company-2".into();
+        local_meter.branch_id = Some("branch-2".into());
+        let mut simulation_meter = ai_meter(simulation.clone(), false);
+        simulation_meter.funding_source = "simulation".into();
+        simulation_meter.company_id = "company-2".into();
+        simulation_meter.cost_status = Some("not_applicable".into());
+        simulation_meter.verified_cost_satang = None;
+        simulation_meter.cost_reconciled_at = None;
+        let mut failed_meter = ai_meter(failed.clone(), false);
+        failed_meter.request_status = Some("failed".into());
+        failed_meter.gateway_status = Some("failed".into());
+        failed_meter.cost_status = Some("not_applicable".into());
+        failed_meter.verified_cost_satang = None;
+        failed_meter.cost_reconciled_at = None;
+        for meter in [&local_meter, &simulation_meter, &failed_meter] {
+            source.measured_meters.push(EvidenceMeterRow {
+                meter: meter.clone(),
+                active_at_period_end: false,
+                byte_milliseconds: None,
+                snapshot_id: "snap-1".into(),
+            });
+            source.rating_meters.push(meter.clone());
+        }
+        for meter in [
+            &mut source.rating_meters[1],
+            &mut source.measured_meters[1].meter,
+        ] {
+            meter.cost_status = Some("reconciled".into());
+            meter.verified_cost_satang = Some("1000".into());
+            meter.cost_reconciled_at = Some("100".into());
+        }
+        source.measured_snapshot.as_mut().unwrap().source_count = 6;
+        source.rating_snapshot.as_mut().unwrap().source_count = 6;
+        let view = calculate(&source);
+        assert_eq!(view.state, "ready");
+        assert!(view.completeness.ready);
+        assert!(view.completeness.missing.is_empty());
+        assert!(view.approval.eligible);
+        assert_eq!(view.total_satang, baseline.total_satang);
+        let erpx = ai_line(&view, &ai_key());
+        assert_eq!(erpx.amount_satang, Some(1_100));
+        assert_eq!(erpx.verified_provider_cost_satang, Some(1_000));
+        assert_eq!(erpx.reconciliation_status, "verified");
+        for (key, description) in [
+            (&byok, "Customer-paid AI (BYOK)"),
+            (&local, "Local AI (customer machine)"),
+            (&simulation, "AI request excluded"),
+            (&failed, "AI request excluded"),
+        ] {
+            let line = view
+                .lines
+                .iter()
+                .find(|line| line.source_key.as_deref() == Some(key.as_str()))
+                .unwrap();
+            assert_eq!(line.amount_satang, Some(0), "{description}");
+            assert_eq!(line.reconciliation_status, "not_required");
+            assert_eq!(line.verified_provider_cost_satang, None);
+            assert_eq!(line.evidence_id, None);
+            assert_eq!(line.statement_id, None);
+            assert_eq!(line.description, description);
+        }
+        let ai = &view.measured_evidence.ai;
+        assert_eq!(ai.requests, Some(5));
+        assert_eq!(ai.platform_succeeded, 1);
+        assert_eq!(ai.platform_verified, 1);
+        assert_eq!(ai.platform_pending, 0);
+        assert_eq!(ai.byok, 1);
+        assert_eq!(ai.failed, 1);
+        assert_eq!(ai.simulation, 1);
+        assert_eq!(ai.unknown, 0);
+        assert_eq!(ai.verified_provider_cost_satang, Some(1_000));
+        assert_eq!(ai.chargeable_verified_provider_cost_satang, Some(1_000));
+        assert_eq!(ai.total_provider_cost_satang, Some(1_000));
+        for (key, status) in [
+            (ai_key(), "verified_cost"),
+            (byok.clone(), "byok"),
+            (local.clone(), "local"),
+            (simulation.clone(), "simulation"),
+            (failed.clone(), "excluded_failed"),
+        ] {
+            let measured = ai
+                .sources
+                .iter()
+                .find(|item| item.source_key == key)
+                .unwrap();
+            assert_eq!(measured.billable_status, status);
+            if status != "verified_cost" {
+                assert_eq!(measured.verified_provider_cost_satang, None);
+            }
+        }
     }
 }

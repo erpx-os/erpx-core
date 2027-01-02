@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import {
   directHttp,
@@ -370,7 +370,7 @@ export async function nativeFinanceBankWorkspace(
   const raw = process.env.ERPX_NATIVE_FINANCE_BANK_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeFinanceBankRead(raw)(await headers(), actor, holdingSlug, query);
+  return createNativeFinanceBankRead(raw)((await currentSession()).requestHeaders, actor, holdingSlug, query);
 }
 
 function query(search: URLSearchParams): NativeFinanceBankQuery {

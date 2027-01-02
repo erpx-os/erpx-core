@@ -9,7 +9,15 @@
 //! eligibility consumption are owner ports: the retained entrypoints fail
 //! closed when they are absent, and composition mounts the concrete adapters.
 //! External provider delivery and browser acceptance remain deferred.
-mod adapters;
-mod application;
-mod domain;
+mod benefit_source_read_scope;
+mod benefit_work;
+mod benefits_plan_execute;
+mod command;
+mod executive_evidence;
+mod benefit_lock_sql;
+mod payroll_inputs;
+mod owner_read_sql;
+mod settlement_events;
+mod payroll_source;
+mod workspace;
 pub mod public;

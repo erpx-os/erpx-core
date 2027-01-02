@@ -15,9 +15,8 @@
 use crate::domain::project_policy::{
     Operation, ProjectActor, ProjectFacts, ProjectScope, project_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Project fact read (TypeScript `readProject`). The implementation
 /// binds `[user_id, target_id, company_id, user_id, user_id]` (the
@@ -25,14 +24,16 @@ use sqlx::PgConnection;
 /// returns `None` when the project is not found in that Company or
 /// is not visible to the actor (same-person owner or member); a
 /// returned row is data, not a grant.
-pub trait ProjectFactsPort: Sync {
+pub type ProjectFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait ProjectFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_project<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
         user_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<ProjectFacts>, BusinessError>;
+    ) -> ProjectFactsReadFuture<'a, Option<ProjectFacts>, E>;
 }
 
 /// Authorize one Project attachment target, mirroring the Project
@@ -44,23 +45,24 @@ pub trait ProjectFactsPort: Sync {
 /// codes/messages. `purpose_key` is not consulted: the branch is
 /// purpose-independent (the caller has already validated the
 /// registered Files policy entry).
-pub async fn authorize_project_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_project_attachment_target<E, F>(
+    facts: &mut F,
     actor: &ProjectActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<ProjectScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<ProjectScope>, E>
 where
-    F: ProjectFactsPort,
+    E: From<BusinessError>,
+    F: ProjectFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let row = facts
-        .read_project(c, target_id, &actor.company_id, &actor.user_id)
+        .read_project(target_id, &actor.company_id, &actor.user_id)
         .await?;
     Ok(Some(project_scope(actor, operation, row.as_ref())?))
 }
@@ -72,6 +74,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::project_policy::{ProjectFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Stub port records every read so tests can prove routing and
@@ -139,15 +144,13 @@ mod tests {
             let stub = Stub::present();
 
             // Outside the family: falls through without any read.
-            let scope = authorize_project_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_project_attachment_target(&mut stub.bind_project_facts(&mut connection),
                 &actor(&[]),
                 "crm_account",
                 "brief",
                 "project-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -155,15 +158,13 @@ mod tests {
 
             // Row-first: a present row is read before the permission
             // denial (403 under the not-found code), unlike CRM.
-            let error = authorize_project_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_project_attachment_target(&mut stub.bind_project_facts(&mut connection),
                 &actor(&[]),
                 "project",
                 "deliverable",
                 "project-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap_err();
             match error {
@@ -178,15 +179,13 @@ mod tests {
             assert_eq!(stub.reads.load(Ordering::SeqCst), 1);
 
             // Happy path: owner write on an active project.
-            let scope = authorize_project_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_project_attachment_target(&mut stub.bind_project_facts(&mut connection),
                 &actor(&["records.write"]),
                 "project",
                 "handoff",
                 "project-1",
                 Operation::Write,
-            )
+                )
             .await
             .unwrap()
             .unwrap();

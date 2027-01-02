@@ -35,7 +35,7 @@ use super::application::{
     PortalUploadStore, PortalViewFacts, StagedPortalAttachment, normalize_billing,
 };
 use super::domain::{
-    PURCHASE_PREDICATE_OPEN, PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
+    PortalDocumentWire, PortalEnforcementMode, PortalPurchaseWire,
     PortalRecoveryStageWire, PortalShareFactsWire, PortalShareFullWire, PortalShareWire,
     PortalSnapshotDetailWire, PortalSnapshotUnitWire, QuickAccessPreferenceWire, valid_predicate,
     valid_upload_media,
@@ -1780,9 +1780,9 @@ impl PortalCommandStore for PgPortalCommandStore {
 /// source, company.
 pub const STAGED_SOURCE_SQL: &str = "SELECT a.object_key,a.checksum_sha256,a.media_type,a.bytes,s.expected_target_version,\n CASE WHEN s.state='draft' AND l.state='draft' AND i.status='ready' AND a.source_state='available' AND a.revoked_at IS NULL THEN 1 ELSE 0 END recovery_draft,\n jsonb_build_object('source',to_jsonb(a),'upload',to_jsonb(i),'link',to_jsonb(l),'set',to_jsonb(s))::text image,\n CASE WHEN a.owner_type='legal_item' AND a.owner_id=$1 AND a.purpose='legal_portal_submission' AND a.created_by=$2 AND a.object_key=$3 AND a.original_name=$4\n  AND i.id=$5 AND i.company_id=a.company_id AND i.owner_type=a.owner_type AND i.owner_id=a.owner_id AND i.purpose=a.purpose\n  AND i.created_by=a.created_by AND i.owner_version=s.expected_target_version AND i.final_key=a.object_key AND i.original_name=a.original_name\n  AND i.attachment_set_id=s.id AND i.attachment_link_id=l.id\n  AND l.id=$6 AND l.created_by=a.created_by AND l.attachment_id=a.id\n  AND s.id=$7 AND s.company_id=a.company_id AND s.target_type=a.owner_type AND s.target_id=a.owner_id\n  AND s.component_kind='action' AND s.component_ref=$8 AND s.purpose_key=a.purpose AND s.created_by=a.created_by\n  AND s.audience_json::jsonb->>'portalShareId'=$9 THEN 1 ELSE 0 END scope_matches\n FROM attachments a LEFT JOIN upload_intents i ON i.id=a.upload_id\n LEFT JOIN attachment_links l ON l.id=i.attachment_link_id LEFT JOIN attachment_sets s ON s.id=l.set_id\n WHERE a.id=$10 AND a.company_id=$11";
 /// The Files used-storage read (`RD_FILES_USED_STORAGE`).
-pub const STAGED_USED_STORAGE_SQL: &str = "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=$1 AND state IN ('reserved','stored')";
+pub const STAGED_USED_STORAGE_SQL: &str = "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger WHERE company_id=$1 AND state IN ('reserved','stored')";
 /// The Files pending-storage read (`RD_FILES_PENDING_STORAGE`).
-pub const STAGED_PENDING_STORAGE_SQL: &str = "SELECT COALESCE(sum(declared_bytes),0) FROM upload_intents WHERE company_id=$1 AND status='pending' AND expires_at>$2";
+pub const STAGED_PENDING_STORAGE_SQL: &str = "SELECT COALESCE(sum(declared_bytes),0)::bigint FROM upload_intents WHERE company_id=$1 AND status='pending' AND expires_at>$2";
 /// The company storage allowance (`manage_rd_beta_policy_point_storage`).
 pub const STORAGE_ALLOWANCE_SQL: &str = "SELECT storage_bytes FROM beta_policy WHERE company_id=$1";
 /// The `legal_draft_set` staging write.
@@ -2691,7 +2691,7 @@ mod tests {
         ] {
             assert!(!SHARES_SQL.contains(write), "{write}");
         }
-        assert!(PURCHASE_PREDICATE_OPEN == "TRUE");
+        assert!(super::super::PURCHASE_PREDICATE_OPEN == "TRUE");
     }
 
     #[test]
@@ -3106,11 +3106,11 @@ mod tests {
     fn stage_write_and_quota_statements_are_fixed_with_exact_binds() {
         assert_eq!(
             STAGED_USED_STORAGE_SQL,
-            "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=$1 AND state IN ('reserved','stored')"
+            "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger WHERE company_id=$1 AND state IN ('reserved','stored')"
         );
         assert_eq!(
             STAGED_PENDING_STORAGE_SQL,
-            "SELECT COALESCE(sum(declared_bytes),0) FROM upload_intents WHERE company_id=$1 AND status='pending' AND expires_at>$2"
+            "SELECT COALESCE(sum(declared_bytes),0)::bigint FROM upload_intents WHERE company_id=$1 AND status='pending' AND expires_at>$2"
         );
         assert_eq!(
             STORAGE_ALLOWANCE_SQL,

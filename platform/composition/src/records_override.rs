@@ -178,8 +178,6 @@ pub async fn read_override(
                 let actor = DepartmentOverrideActor {
                     user_id: actor.user_id,
                     assignment_id: actor.assignment_id,
-                    branch_id: actor.branch_id,
-                    department_id: actor.department_id,
                 };
                 let request = DepartmentOverrideRequest {
                     requester_user_id: row

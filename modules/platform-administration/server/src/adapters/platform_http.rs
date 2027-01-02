@@ -206,7 +206,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -459,8 +459,18 @@ pub fn platform_router(targets: Vec<PlatformHttpTarget>) -> Result<Router, Busin
                 .options(provision_options)
                 .fallback(provision_method_not_allowed),
         )
-        .route("/api/v1/platform/operations/recover", post(recover))
-        .route("/api/v1/platform/operations/migrate", post(migrate))
+        .route(
+            "/api/v1/platform/operations/recover",
+            post(recover)
+                .options(command_options)
+                .fallback(command_method_not_allowed),
+        )
+        .route(
+            "/api/v1/platform/operations/migrate",
+            post(migrate)
+                .options(command_options)
+                .fallback(command_method_not_allowed),
+        )
         .with_state(Arc::new(PlatformHttpState { service })))
 }
 
@@ -547,6 +557,34 @@ async fn provision_method_not_allowed(
     }
 }
 
+async fn command_options(
+    State(state): State<Arc<PlatformHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(error) = state.service.target(&headers) {
+        return error_response(error);
+    }
+    (
+        StatusCode::NO_CONTENT,
+        [(header::ALLOW, "OPTIONS, POST")],
+    )
+        .into_response()
+}
+
+async fn command_method_not_allowed(
+    State(state): State<Arc<PlatformHttpState>>,
+    headers: HeaderMap,
+) -> Response {
+    match state.service.target(&headers) {
+        Ok(_) => (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, "OPTIONS, POST")],
+        )
+            .into_response(),
+        Err(error) => error_response(error),
+    }
+}
+
 fn public_transport(headers: &HeaderMap) -> bool {
     matches!(
         unique_header(headers, HeaderName::from_static("x-erpx-api-transport")),
@@ -577,7 +615,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         Err(malformed("VALIDATION_FAILED", message))
     };
     let holding = text("holdingId")?;
-    if !(3..=24).contains(&holding.len())
+    if !(3..=24).contains(&holding.chars().count())
         || !holding
             .bytes()
             .all(|value| value.is_ascii_lowercase() || value.is_ascii_digit())
@@ -588,7 +626,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         ));
     }
     let slug = text("slug")?;
-    if !(3..=40).contains(&slug.len())
+    if !(3..=40).contains(&slug.chars().count())
         || !slug.as_bytes()[0].is_ascii_lowercase()
         || !slug
             .bytes()
@@ -600,7 +638,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         ));
     }
     let display = text("displayName")?.trim_matches(js_space);
-    match display.encode_utf16().count() {
+    match display.chars().count() {
         0..2 => {
             return Err(malformed(
                 "VALIDATION_FAILED",
@@ -616,7 +654,7 @@ fn parse_public_provision(body: &[u8]) -> Result<PublicProvisionHoldingInput, Bu
         _ => {}
     }
     let reason = text("reason")?.trim_matches(js_space);
-    match reason.encode_utf16().count() {
+    match reason.chars().count() {
         0..10 => {
             return Err(malformed(
                 "VALIDATION_FAILED",
@@ -821,6 +859,14 @@ mod tests {
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
+        let (status, _, body) = http_full(addr, raw).await;
+        (status, body)
+    }
+
+    async fn http_full(
+        addr: std::net::SocketAddr,
+        raw: String,
+    ) -> (u16, String, serde_json::Value) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(raw.as_bytes()).await.unwrap();
@@ -833,9 +879,15 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse().ok())
             .unwrap();
+        let headers = text
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         (
             status,
+            headers,
             serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
         )
     }
@@ -1009,6 +1061,81 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn recover_migrate_reject_non_post_methods_without_mutation() {
+        let probe = Arc::new(Probe::default());
+        let router = platform_router(vec![PlatformHttpTarget {
+            host: "erpx-internal.example.test".into(),
+            origin: "https://erpx-internal.example.test".into(),
+            backend: probe.clone(),
+        }])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let request = |method: &str, path: &str, host: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+        };
+        for path in [
+            "/api/v1/platform/operations/recover",
+            "/api/v1/platform/operations/migrate",
+        ] {
+            for method in ["GET", "HEAD", "PUT", "DELETE"] {
+                let (status, headers, _) =
+                    http_full(addr, request(method, path, "erpx-internal.example.test")).await;
+                assert_eq!(status, 405, "{method} {path}");
+                assert!(
+                    headers.contains("allow: options, post"),
+                    "{method} {path}: {headers}"
+                );
+            }
+            let (status, headers, _) =
+                http_full(addr, request("OPTIONS", path, "erpx-internal.example.test")).await;
+            assert_eq!(status, 204, "OPTIONS {path}");
+            assert!(
+                headers.contains("allow: options, post"),
+                "OPTIONS {path}: {headers}"
+            );
+            let (status, _, body) =
+                http_full(addr, request("GET", path, "missing.example.test")).await;
+            assert_eq!(status, 404, "GET {path} on a missing host");
+            assert_eq!(body["error"]["code"], "NOT_FOUND");
+            let (status, _, _) =
+                http_full(addr, request("OPTIONS", path, "missing.example.test")).await;
+            assert_eq!(status, 404, "OPTIONS {path} on a missing host");
+        }
+        assert_eq!(probe.seen.lock().unwrap().clone(), Vec::<String>::new());
+        let recovery = serde_json::json!({
+            "holdingId":"h001","eventId":"platform-recovery-event",
+            "expectedAttempts":6,"expectedLastError":"PROJECTOR_TIMEOUT",
+            "reason":"Provider is healthy."
+        })
+        .to_string();
+        let (status, _) = http(
+            addr,
+            format!(
+                "POST /api/v1/platform/operations/recover HTTP/1.1\r\nHost: erpx-internal.example.test\r\nOrigin: https://erpx-internal.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: platform-http-recovery-01\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{recovery}",
+                recovery.len()
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            probe
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|value| value.starts_with("command:platform-http-recovery-01"))
+        );
+        server.abort();
+    }
+
     struct ForecastProbe {
         supported: bool,
         fail: bool,
@@ -1165,5 +1292,24 @@ mod tests {
             ]
         );
         server.abort();
+    }
+
+    #[test]
+    fn provision_text_bounds_count_unicode_scalars() {
+        let body = |display_name: &str, reason: &str| {
+            serde_json::json!({
+                "holdingId": "h001",
+                "slug": "northstar",
+                "displayName": display_name,
+                "reason": reason,
+            })
+            .to_string()
+        };
+        assert!(parse_public_provision(body(&"ก".repeat(120), &"ก".repeat(1000)).as_bytes()).is_ok());
+        assert!(parse_public_provision(body(&"ก".repeat(121), &"ก".repeat(1000)).as_bytes()).is_err());
+        assert!(parse_public_provision(body(&"😀".repeat(120), &"😀".repeat(1000)).as_bytes()).is_ok());
+        assert!(parse_public_provision(body("Northstar", &"😀".repeat(9)).as_bytes()).is_err());
+        assert!(parse_public_provision(body("Northstar", &"😀".repeat(10)).as_bytes()).is_ok());
+        assert!(parse_public_provision(body("Northstar", &"ก".repeat(1001)).as_bytes()).is_err());
     }
 }

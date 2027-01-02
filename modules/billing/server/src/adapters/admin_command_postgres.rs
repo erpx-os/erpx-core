@@ -6,11 +6,9 @@
 //! `assign_target_price`) in `billing_owner_write.rs`. The caller owns the
 //! serializable Control transaction; no commit happens here.
 use crate::application::BillingFuture;
-use crate::application::admin_command::{
-    BillingAdminCommandRepository, LatestPlanRevision,
-};
+use crate::application::admin_command::{BillingAdminCommandRepository, PriceAssign};
 use crate::application::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
-use crate::domain::actor::BillingActor;
+use crate::plans::revise::LatestPlanRevision;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};
@@ -84,11 +82,9 @@ impl BillingAdminCommandRepository for PgBillingAdminCommand<'_> {
     fn lock_plan_revision<'a>(&'a mut self) -> BillingFuture<'a, (), Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            sqlx::query(
-                "SELECT pg_advisory_xact_lock(hashtextextended('billing-plans',0))",
-            )
-            .execute(&mut *self.connection)
-            .await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('billing-plans',0))")
+                .execute(&mut *self.connection)
+                .await?;
             Ok(())
         })
     }
@@ -265,15 +261,18 @@ impl BillingAdminCommandRepository for PgBillingAdminCommand<'_> {
 
     fn assign_target_price<'a>(
         &'a mut self,
-        holding: &'a HoldingId,
-        month: &'a str,
-        price_id: &'a str,
-        mode: &'a str,
-        service_started_at: i64,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        assign: PriceAssign<'a>,
     ) -> BillingFuture<'a, bool, Self::Error> {
+        let PriceAssign {
+            holding,
+            month,
+            price_id,
+            mode,
+            service_started_at,
+            actor,
+            reason,
+            now,
+        } = assign;
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
             let row = sqlx::query(

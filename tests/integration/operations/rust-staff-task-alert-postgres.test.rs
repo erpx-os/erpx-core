@@ -163,29 +163,30 @@ async fn sweep(pool: &DatabasePool, now: i64) -> Result<(u64, u64), BusinessErro
     sweep_env(pool, now, false, &[]).await
 }
 
-async fn create_task(
-    pool: &DatabasePool,
-    company: &str,
-    id: &str,
+struct CreateTaskInput<'a> {
+    company: &'a str,
+    id: &'a str,
     due_at: Option<i64>,
-    creator: &str,
-    assignee: &str,
-    project_id: Option<&str>,
+    creator: &'a str,
+    assignee: &'a str,
+    project_id: Option<&'a str>,
     now: i64,
-) {
+}
+
+async fn create_task(pool: &DatabasePool, input: CreateTaskInput<'_>) {
     sqlx::query(
         "INSERT INTO staff_tasks(id,company_id,title,description,creator_user_id,\
          assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,\
          state,version,created_at,updated_at) VALUES($1,$2,'Review receiving exception','',\
          $3,$4,$5,$6,'[]','[]','ready',1,$7,$7)",
     )
-    .bind(id)
-    .bind(company)
-    .bind(creator)
-    .bind(assignee)
-    .bind(due_at)
-    .bind(project_id)
-    .bind(now)
+    .bind(input.id)
+    .bind(input.company)
+    .bind(input.creator)
+    .bind(input.assignee)
+    .bind(input.due_at)
+    .bind(input.project_id)
+    .bind(input.now)
     .execute(pool.raw())
     .await
     .unwrap();
@@ -329,13 +330,15 @@ async fn no_due_date_sends_no_alert() {
         let (company, id) = (format!("task-alert-{}", key()), format!("task-{}", key()));
         create_task(
             &pool,
-            &company,
-            &id,
-            None,
-            "user-creator",
-            "user-assignee",
-            None,
-            now,
+            CreateTaskInput {
+                company: &company,
+                id: &id,
+                due_at: None,
+                creator: "user-creator",
+                assignee: "user-assignee",
+                project_id: None,
+                now,
+            },
         )
         .await;
         assert_eq!(sweep(&pool, now + 7 * 86_400_000).await.unwrap(), (0, 0));
@@ -352,13 +355,15 @@ async fn due_soon_reminder_is_deduplicated_to_assignee() {
         let (company, id) = (format!("task-alert-{}", key()), format!("task-{}", key()));
         create_task(
             &pool,
-            &company,
-            &id,
-            Some(now + 3_600_000),
-            "user-creator",
-            "user-assignee",
-            None,
-            now,
+            CreateTaskInput {
+                company: &company,
+                id: &id,
+                due_at: Some(now + 3_600_000),
+                creator: "user-creator",
+                assignee: "user-assignee",
+                project_id: None,
+                now,
+            },
         )
         .await;
         assert_eq!(sweep(&pool, now).await.unwrap(), (1, 0));
@@ -383,13 +388,15 @@ async fn production_gate_holds_alerts_until_operations_rollout() {
         let (company, id) = (format!("task-alert-{}", key()), format!("task-{}", key()));
         create_task(
             &pool,
-            &company,
-            &id,
-            Some(now + 3_600_000),
-            "user-creator",
-            "user-assignee",
-            None,
-            now,
+            CreateTaskInput {
+                company: &company,
+                id: &id,
+                due_at: Some(now + 3_600_000),
+                creator: "user-creator",
+                assignee: "user-assignee",
+                project_id: None,
+                now,
+            },
         )
         .await;
         assert_eq!(sweep_env(&pool, now, true, &[]).await.unwrap(), (0, 0));
@@ -417,13 +424,15 @@ async fn overdue_escalates_to_creator_delegate_and_project_owner_once() {
         let project = format!("project-{}", key());
         create_task(
             &pool,
-            &company,
-            &id,
-            Some(now + 3_600_000),
-            "user-creator",
-            "user-assignee",
-            Some(&project),
-            now,
+            CreateTaskInput {
+                company: &company,
+                id: &id,
+                due_at: Some(now + 3_600_000),
+                creator: "user-creator",
+                assignee: "user-assignee",
+                project_id: Some(&project),
+                now,
+            },
         )
         .await;
         sqlx::query(
@@ -487,13 +496,15 @@ async fn expiring_work_grant_still_delivers_queued_alert_once() {
         grant(&pool, &company, "work", "active", Some(now + 5000), now).await;
         create_task(
             &pool,
-            &company,
-            &id,
-            Some(now + 60_000),
-            "user-creator",
-            "user-assignee",
-            None,
-            now,
+            CreateTaskInput {
+                company: &company,
+                id: &id,
+                due_at: Some(now + 60_000),
+                creator: "user-creator",
+                assignee: "user-assignee",
+                project_id: None,
+                now,
+            },
         )
         .await;
         let name = format!("work_alert_expiry_{}", hex());
@@ -624,7 +635,7 @@ async fn project_tasks_filter_before_limit_until_granted() {
         .unwrap();
         let ordinary_company = format!("task-alert-{}", key());
         let ordinary = format!("task-{}", key());
-        create_task(&pool, &ordinary_company, &ordinary, Some(now + 2000), "user-creator", "user-assignee", None, now).await;
+        create_task(&pool, CreateTaskInput { company: &ordinary_company, id: &ordinary, due_at: Some(now + 2000), creator: "user-creator", assignee: "user-assignee", project_id: None, now }).await;
         assert_eq!(sweep_env(&pool, now, false, PROJECT_ENFORCED).await.unwrap(), (1, 0));
         assert_eq!(notice_count(&pool, &ordinary).await, 1);
         let foreign: i64 = sqlx::query_scalar(
@@ -864,7 +875,7 @@ async fn work_tasks_filter_before_limit_until_granted_and_draining() {
         let f = work_fixture(&pool, now).await;
         let missing_company = format!("task-alert-{}", key());
         let missing = format!("task-{}", key());
-        create_task(&pool, &missing_company, &missing, Some(now + 1000), "user-creator", "user-assignee", None, now).await;
+        create_task(&pool, CreateTaskInput { company: &missing_company, id: &missing, due_at: Some(now + 1000), creator: "user-creator", assignee: "user-assignee", project_id: None, now }).await;
         sqlx::query(
             "INSERT INTO staff_tasks(id,company_id,title,description,creator_user_id,\
              assignee_user_id,due_at,start_approvers_json,completion_approvers_json,state,version,\

@@ -10,7 +10,6 @@
     "lint": "bun ../../scripts/testing/scoped-lint.ts --app=assets"
   },
   "dependencies": {
-    "@erpx/assets-ui": "workspace:*",
     "@erpx/work-projection-server": "workspace:*",
     "@erpx/platform-workplace": "workspace:*",
     "next": "16.4.3",

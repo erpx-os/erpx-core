@@ -74,10 +74,10 @@ where
         {
             return Err(activity_invalid().into());
         }
-        if let Some(previous) = previous {
-            if row.at > previous.at || (row.at == previous.at && row.id >= previous.id) {
-                return Err(activity_invalid().into());
-            }
+        if let Some(previous) = previous
+            && (row.at > previous.at || (row.at == previous.at && row.id >= previous.id))
+        {
+            return Err(activity_invalid().into());
         }
         previous = Some(row);
     }

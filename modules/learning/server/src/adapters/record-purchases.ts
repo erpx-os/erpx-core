@@ -7,7 +7,7 @@ import {hasModuleAccess} from "@erpx/platform-catalogue/module-access";
 import {hasPermission} from "@erpx/platform-contracts/permissions";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {learningPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {learningPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import { scheduledFeaturePredicate } from "@erpx/pms-server/public/feature-availability";
 
 /** Enforced fragment rendering is owned by Rust (`record_scope.rs` staff/
@@ -27,7 +27,7 @@ const fail = (code: string, message: string): never => { throw new ApiError(503,
 const obj = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const txt = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 
 function ownerConfig(raw: string | undefined): OwnerConfig {
   if (!raw) return fail('LEARNING_OWNER_READ_UNAVAILABLE', 'The native Learning read service is not configured.');
@@ -108,7 +108,7 @@ export async function learningSourceReadScope(database:SqlDatabase,actor:WorkCon
  if (!obj(value) || !obj(value.data) || !Array.isArray(value.data.statements) || value.data.statements.length !== 1)
    return fail('LEARNING_OWNER_READ_RESPONSE_INVALID', 'The native Learning read reply was invalid.');
  const entry = value.data.statements[0] as Record<string, unknown>;
- if (!obj(entry) || typeof entry.sql !== 'string' || entry.sql.length === 0 || entry.sql.length > 64_000 ||
+ if (!obj(entry) || typeof entry.sql !== 'string' || [...entry.sql].length === 0 || [...entry.sql].length > 64_000 ||
    !Array.isArray(entry.values) || entry.values.length !== 9 ||
    !entry.values.every(item => item === null || typeof item === 'string'))
    return fail('LEARNING_OWNER_READ_RESPONSE_INVALID', 'The native Learning read reply was invalid.');

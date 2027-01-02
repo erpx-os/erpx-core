@@ -45,3 +45,4 @@ pub(crate) mod calendar_recurrence;
 
 pub(crate) mod social_text_suggestions;
 
+pub(crate) mod social_ai;

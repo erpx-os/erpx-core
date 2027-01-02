@@ -40,12 +40,12 @@ function invalid(kind: string): never {
 function planned(kind: string, values: readonly LearningPlanValue[], route: keyof typeof PREFIX): string {
   if (!kind.startsWith(PREFIX[route]) || !Object.hasOwn(SOURCES, kind)) invalid(kind);
   const sql = SOURCES[kind];
-  if (typeof sql !== 'string' || !sql || sql.length > MAX_SQL || sql.includes(';')) invalid(kind);
+  if (typeof sql !== 'string' || !sql || [...sql].length > MAX_SQL || sql.includes(';')) invalid(kind);
   if ((sql.match(/\?/g) ?? []).length !== values.length) invalid(kind);
   for (const value of values) {
     if (value === null) continue;
     if (typeof value === 'string') {
-      if (value.length > MAX_VALUE) invalid(kind);
+      if ([...value].length > MAX_VALUE) invalid(kind);
     } else if (!Number.isSafeInteger(value) || value < 0) invalid(kind);
   }
   return sql;
@@ -107,7 +107,7 @@ const fail = (code: string, message: string): never => { throw new ApiError(503,
 const obj = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const txt = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 
 function ownerConfig(raw: string | undefined): OwnerConfig {
   if (!raw) return fail('LEARNING_OWNER_PLAN_UNAVAILABLE', 'The native Learning plan service is not configured.');
@@ -166,7 +166,7 @@ function post(url: URL, headers: Record<string, string>, body: string, timeoutMs
 
 const validReplyValue = (value: unknown): value is LearningPlanValue =>
   value === null ||
-  (typeof value === 'string' && value.length <= MAX_VALUE) ||
+  (typeof value === 'string' && [...value].length <= MAX_VALUE) ||
   (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
 
 /** Plan one allow-listed kind through the owner route. The reply carries
@@ -194,7 +194,7 @@ export async function planLearningKind(
   if (!obj(value) || !obj(value.data) || !Array.isArray(value.data.statements) || value.data.statements.length !== 1)
     return fail('LEARNING_OWNER_PLAN_RESPONSE_INVALID', 'The native Learning plan reply was invalid.');
   const entry = value.data.statements[0] as Record<string, unknown>;
-  if (!obj(entry) || typeof entry.sql !== 'string' || entry.sql.length === 0 || entry.sql.length > MAX_SQL ||
+  if (!obj(entry) || typeof entry.sql !== 'string' || [...entry.sql].length === 0 || [...entry.sql].length > MAX_SQL ||
     !Array.isArray(entry.values) || entry.values.length !== (entry.sql.match(/\?/g) ?? []).length ||
     !entry.values.every(validReplyValue))
     return fail('LEARNING_OWNER_PLAN_RESPONSE_INVALID', 'The native Learning plan reply was invalid.');

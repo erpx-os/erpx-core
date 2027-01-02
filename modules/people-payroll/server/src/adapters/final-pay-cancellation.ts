@@ -12,7 +12,7 @@ import {isTransactionalSqlDatabase,type SqlDatabase} from '@erpx/platform-runtim
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {companyPurchaseReadLocks, readPurchasedAccess, checkPurchasedCapability, primePurchaseBoundary, runPurchaseBoundary, purchaseCommandFailure} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {peoplePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {peoplePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {payrollFinalPayCancellationFinanceSourceLocks} from '@erpx/finance-server/public/payroll-final-pay-cancellation-sources';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
 import {replayCommand} from '@erpx/workflow-server/public/commands';

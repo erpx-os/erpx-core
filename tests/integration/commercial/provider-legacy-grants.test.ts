@@ -8,7 +8,8 @@ import { revokeSsoFamily } from "../identity_access/sso-family-oracle";
 import { withPlatformCommercialAuthority, type PlatformCommercialActor } from "../../support/commercial/platform-commercial-authority-oracle";
 import {withOwnerPackageObligations} from "@erpx/commercial-server/public/owner-package-obligations";
 import { packageGrantRevision, readCompanyPackageGrants } from "@erpx/commercial-server/public/package-grants";
-import type { PackageGrantBatch } from "@erpx/commercial-server/application/package-grant-batches";
+import type { PackageGrantBatch, PackageGrantBatchPreview } from "@erpx/commercial-server/application/package-grant-batches";
+import type { ProviderLegacyPackageReview } from "@erpx/commercial-ui/provider-package-command";
 import { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import {seedRoutineRunTask,seedRoutineTemplate} from '../operations/routine-fixtures';
 import {nativeRoutineTemplateDetail, type NativeRoutineTemplateRow} from '@erpx/operations-ui/public/native-routines-read';
@@ -136,7 +137,7 @@ function legacyHttp(p: { cookie: string }, operation: "preview" | "apply", body:
     req.on("error", rejectPromise); req.end(payload);
   });
 }
-type LegacyPreviewResult = { comparison: any; request: PackageGrantBatch | null; review: { token: string } | null };
+type LegacyPreviewResult = { comparison: ProviderLegacyPackageReview["comparison"]; request: PackageGrantBatch | null; review: { token: string } | null };
 type LegacyApplyResult = { after: Awaited<ReturnType<typeof readCompanyPackageGrants>>; changes: Array<{ grant: Awaited<ReturnType<typeof readCompanyPackageGrants>>[number] }>; [key: string]: unknown };
 /** Legacy preview over native HTTP; data shape {comparison, request, review}. */
 function legacyPreview(p: { cookie: string }, companyId: string, reason: string, evidence: string): Promise<LegacyPreviewResult> {
@@ -168,11 +169,11 @@ function lifecycleHttp(p: { cookie: string }, operation: "preview" | "apply", bo
     req.on("error", rejectPromise); req.end(payload);
   });
 }
-type LifecyclePreviewResult = { comparison: any; request: PackageGrantBatch; review: { token: string } };
+type LifecyclePreviewResult = { comparison: PackageGrantBatchPreview; request: PackageGrantBatch; review: { token: string } };
 function lifecyclePreview(p: { cookie: string }, input: PackageGrantBatch): Promise<LifecyclePreviewResult> {
   return lifecycleHttp(p, "preview", { holdingId: "h001", request: input }).then((data: any) => ({ comparison: data.comparison ?? data, request: input, review: data.review }));
 }
-function lifecycleApply(p: { cookie: string }, input: PackageGrantBatch, token: string): Promise<any> {
+function lifecycleApply(p: { cookie: string }, input: PackageGrantBatch, token: string): Promise<LegacyApplyResult> {
   return lifecycleHttp(p, "apply", { holdingId: "h001", token, request: input }, input.idempotencyKey).then((data: any) => {
     const receipt = data.receipt ?? data;
     return { ...receipt, after: receipt.after ?? receipt.comparison?.after ?? receipt.result?.after ?? data.after, changes: receipt.changes ?? data.changes ?? input.changes };

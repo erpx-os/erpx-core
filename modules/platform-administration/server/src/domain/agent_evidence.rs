@@ -9,9 +9,6 @@ use serde::Serialize;
 
 pub const INVOCATION_LIMIT: usize = 50;
 pub const SESSION_LIMIT: usize = 100;
-/// Response-path identifier bound. The retained TypeScript transport validator
-/// (`native-agent-evidence.ts` `identifier`) allows at most 200 UTF-8 bytes, so
-/// this matches `RecordId` and the client render check instead of a looser 300.
 const ID_LIMIT: usize = 200;
 /// Response-path conversation-key bound (`text(value, 400)` on the client).
 const CONVERSATION_KEY_LIMIT: usize = 400;
@@ -173,14 +170,9 @@ pub fn not_found() -> BusinessError {
     )
 }
 
-/// Retained TypeScript transport `text()`: UTF-8 byte length plus rejection of
-/// `[\u0000-\u001f\u007f]` (and only that set; C1 controls U+0080-U+009F pass
-/// on the client, unlike Rust `char::is_control`). Byte length is deliberate:
-/// unlike the Zod command schemas, this response boundary uses `TextEncoder`
-/// byte counts, so no UTF-16 conversion applies here.
 fn transport_text(value: &str, max: usize) -> bool {
     !value.is_empty()
-        && value.len() <= max
+        && value.chars().count() <= max
         && !value
             .chars()
             .any(|character| matches!(character, '\u{0000}'..='\u{001f}' | '\u{007f}'))
@@ -194,11 +186,10 @@ fn optional_identifier(value: &Option<String>) -> bool {
     value.as_deref().is_none_or(identifier_text)
 }
 
-/// Retained TypeScript transport `messageText()`: UTF-8 byte length plus
 /// rejection of `[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]`. Tab, LF and CR
 /// stay allowed so multi-line hold reasons and provider errors are not lost.
 fn message_text(value: &str) -> bool {
-    value.len() <= ERROR_LIMIT
+    value.chars().count() <= ERROR_LIMIT
         && !value.chars().any(|character| {
             matches!(
                 character,
@@ -216,7 +207,7 @@ fn optional_message_text(value: &Option<String>) -> bool {
 }
 
 fn digest(value: &str) -> bool {
-    value.len() == DIGEST_LIMIT
+    value.chars().count() == DIGEST_LIMIT
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -358,5 +349,24 @@ pub fn validate_record(
             })
         }
         _ => Err(source_invalid()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(transport_text(&"é".repeat(200), 200));
+        assert!(!transport_text(&"é".repeat(201), 200));
+        assert!(transport_text(&"😀".repeat(200), 200));
+        assert!(!transport_text(&"😀".repeat(201), 200));
+        assert!(transport_text(&"é".repeat(400), CONVERSATION_KEY_LIMIT));
+        assert!(!transport_text(&"é".repeat(401), CONVERSATION_KEY_LIMIT));
+        assert!(message_text(&"😀".repeat(ERROR_LIMIT)));
+        assert!(!message_text(&"😀".repeat(ERROR_LIMIT + 1)));
+        assert!(digest(&"a".repeat(64)));
+        assert!(!digest(&"é".repeat(64)));
     }
 }

@@ -130,7 +130,7 @@ impl WorkspaceRouteQuery {
             .flatten()
         {
             if slug.is_empty()
-                || slug.len() > 80
+                || slug.chars().count() > 80
                 || slug.starts_with('-')
                 || slug.ends_with('-')
                 || slug.contains("--")

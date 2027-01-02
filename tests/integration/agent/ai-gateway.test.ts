@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as https from "@erpx/platform-runtime-server/adapters/runtime/https";
-import { generateProviderJson, providerRequest } from "@erpx/agent-server/public/ai-transport";
+import { generateProviderJson } from "@erpx/agent-server/public/ai-transport";
+import { createAiTransportApplication } from "@erpx/agent-server/application/transport";
 import { applyMigrations, env } from "../../support/runtime-env";
 import {
   reserveAiGatewayRequest, finishAiGatewayRequest, readAiGatewayPolicy,
   type AiGatewayScope,
-} from "@erpx/agent-server/public/ai-gateway";
+} from "@erpx/agent-server/adapters/ai-gateway";
 import { billingMonth, monthBounds } from "@erpx/billing-ui/lib/billing";
 
 const db=env.H001_DB;
@@ -52,7 +53,8 @@ it("accepts a registered company scope when the Holding has no beta bootstrap ro
 it("routes provider I/O through the gateway and captures additional provider units",async()=>{
   const request=scope("erpx");
   const endpoint={baseUrl:"https://api.provider.com/v1",model:"model-1",apiKey:"private",gateway:request};
-  await expect(providerRequest(endpoint,"chat/completions",{})).rejects.toMatchObject({code:"AI_GATEWAY_REQUIRED"});
+  const direct=createAiTransportApplication<AiGatewayScope>({identifiers:{next:()=>crypto.randomUUID()},gatewayPermitted:()=>false,approveGateway:endpoint=>endpoint,dns:async()=>({Status:0,Answer:[{type:1,data:"8.8.8.8"}]}),request:async()=>({ok:true,status:200,json:async()=>({}),cancel:async()=>{}}),reserve:async()=>{},finish:async()=>{}});
+  await expect(direct.providerRequest(endpoint,"chat/completions",{})).rejects.toMatchObject({code:"AI_GATEWAY_REQUIRED"});
   vi.stubGlobal("fetch",vi.fn(async()=>Response.json({Status:0,Answer:[{type:1,data:"8.8.8.8"}]})));
   const provider=vi.spyOn(https,"pinnedNodeRequest").mockResolvedValue(Response.json({choices:[{finish_reason:"stop",message:{content:'{"ok":true}'}}],usage:{prompt_tokens:6,completion_tokens:2,audio_seconds:3}}));
   expect(await generateProviderJson(endpoint,[{role:"user",content:"Return JSON"}])).toEqual({result:{ok:true},inputTokens:6,outputTokens:2});

@@ -134,6 +134,12 @@ fn replay(
     Ok(Some(receipt))
 }
 
+fn stored_receipt_company(authority_json: Option<&str>) -> Option<String> {
+    let stored = authority_json?;
+    let value: serde_json::Value = serde_json::from_str(stored).ok()?;
+    value.get("companyId")?.as_str().map(str::to_owned)
+}
+
 fn validate_current_project(
     actor: &ProjectStructureActor,
     project: &ProjectCommandProject,
@@ -185,12 +191,65 @@ pub async fn execute_structure_command<R: ProjectStructureCommandRepository>(
     let project_id = RecordId::new(project_id)?;
     let operation = input.operation();
     let request_fingerprint = fingerprint(&operation, project_id.as_str(), input)?;
+    let stored = repository.stored_receipt(key.as_str()).await?;
+    let stored_company = stored
+        .as_ref()
+        .and_then(|found| stored_receipt_company(found.authority_json.as_deref()));
     if let Some(receipt) = replay(
-        repository.stored_receipt(key.as_str()).await?,
+        stored,
         &operation,
         project_id.as_str(),
         &request_fingerprint,
     )? {
+        match input {
+            ProjectStructureCommand::AssignTask {
+                task_id,
+                binding_version,
+                ..
+            }
+            | ProjectStructureCommand::UnassignTask {
+                task_id,
+                binding_version,
+                ..
+            } => {
+                if stored_company.as_deref() != Some(actor.command.company_id.as_str()) {
+                    return Err(missing_project().into());
+                }
+                let project = repository
+                    .project(
+                        &actor.command.company_id,
+                        project_id.as_str(),
+                        &actor.command.user_id,
+                    )
+                    .await?
+                    .ok_or_else(missing_project)?;
+                validate_current_project(actor, &project)?;
+                if project.id != project_id.as_str() {
+                    return Err(missing_project().into());
+                }
+                if !project.is_owner {
+                    return Err(owner_required().into());
+                }
+                let expected_binding_version = if matches!(
+                    input,
+                    ProjectStructureCommand::AssignTask { .. }
+                ) {
+                    (*binding_version).checked_add(1)
+                } else {
+                    Some(0)
+                };
+                let Some(expected_binding_version) = expected_binding_version else {
+                    return Err(invalid_receipt().into());
+                };
+                if input.expected_version().checked_add(1) != Some(receipt.version)
+                    || receipt.task_id.as_deref() != Some(task_id.as_str())
+                    || receipt.binding_version != Some(expected_binding_version)
+                {
+                    return Err(invalid_receipt().into());
+                }
+            }
+            _ => {}
+        }
         return Ok(receipt);
     }
     let project = repository

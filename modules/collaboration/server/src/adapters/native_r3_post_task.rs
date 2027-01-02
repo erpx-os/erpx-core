@@ -214,6 +214,14 @@ fn reads_unavailable() -> BusinessError {
     )
 }
 
+fn invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "POST_TASK_READ_INVALID",
+        "Review the post task read request.",
+    )
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -345,6 +353,15 @@ impl PgPostTaskBackend {
     ) -> Result<Vec<Value>, BusinessError> {
         let scope = read_scope(self.modes()?)?;
         let (sql, values) = planned(kind, values, &scope)?;
+        for value in &values {
+            if let Value::Number(number) = value
+                && ((number.is_u64() && number.as_i64().is_none())
+                    || (number.as_i64().is_none()
+                        && number.as_f64().is_none_or(|float| !float.is_finite())))
+            {
+                return Err(invalid());
+            }
+        }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         for value in &values {
             query = match value {

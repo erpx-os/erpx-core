@@ -18,6 +18,18 @@ use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+const DUP_SQL: &str = "SELECT EXISTS(SELECT 1 FROM billing_costs \
+    WHERE holding_id=$1 AND evidence_id=$2 AND id<>$3 \
+    AND category='provider_ai' AND simulated=FALSE)";
+
+fn dup_evidence(cost: &ValidatedCostDraft) -> Option<&str> {
+    if cost.category == "provider_ai" && !cost.simulated {
+        cost.evidence_id.as_deref()
+    } else {
+        None
+    }
+}
+
 fn cost_row(row: sqlx::postgres::PgRow) -> Result<BillingCostView, Error> {
     Ok(BillingCostView {
         id: row.try_get("id")?,
@@ -254,6 +266,17 @@ impl BillingCostCommandRepository for PgBillingCostCommand<'_> {
     ) -> BillingFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
+            if let Some(evidence) = dup_evidence(cost) {
+                let dup = sqlx::query_scalar::<_, bool>(DUP_SQL)
+                    .bind(holding.as_str())
+                    .bind(evidence)
+                    .bind(&cost.id)
+                    .fetch_one(&mut *self.connection)
+                    .await?;
+                if dup {
+                    return Ok(false);
+                }
+            }
             let changed = sqlx::query(
                 "INSERT INTO billing_costs\
                  (id,holding_id,period_id,category,amount_satang,service_start,service_end,note,\
@@ -460,5 +483,38 @@ impl BillingCostCommandRepository for PgBillingCostCommand<'_> {
             })
             .transpose()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(category: &str, simulated: bool, evidence_id: Option<&str>) -> ValidatedCostDraft {
+        ValidatedCostDraft {
+            id: "billing-cost-2".into(),
+            period_id: "billing-period-1".into(),
+            category: category.into(),
+            amount_satang: 1,
+            service_start: 0,
+            service_end: 1,
+            note: "note".into(),
+            simulated,
+            evidence_id: evidence_id.map(str::to_owned),
+            original_invoice_id: None,
+        }
+    }
+
+    #[test]
+    fn actual_ai_evidence_is_duplicate_guarded() {
+        assert_eq!(
+            dup_evidence(&draft("provider_ai", false, Some("ev-1"))),
+            Some("ev-1")
+        );
+        assert_eq!(dup_evidence(&draft("provider_ai", true, Some("ev-1"))), None);
+        assert_eq!(dup_evidence(&draft("hosting", false, Some("ev-1"))), None);
+        assert_eq!(dup_evidence(&draft("provider_ai", false, None)), None);
+        assert!(DUP_SQL.contains("evidence_id=$2 AND id<>$3"));
+        assert!(DUP_SQL.contains("category='provider_ai' AND simulated=FALSE"));
     }
 }

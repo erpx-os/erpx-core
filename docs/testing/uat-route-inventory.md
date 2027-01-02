@@ -1,8 +1,8 @@
 # ERPX UAT route inventory
 
-Generated from registered app page files under `apps/*/src/app` on 2026-12-12. The route source fingerprint is `442f83b6ee2da4479e67aa12e55ebe6b1aa9edb9379ef10bf54af2397ff2b6bc`. This inventories implemented page files and is not a capability-catalog acceptance claim.
+Generated from registered app page files under `apps/*/src/app` on 2026-12-30. The route source fingerprint is `662cf95b27e2fcde7b5cd50e739186588a54c623bc7c9036ccc45c67d9ac5d81`. This inventories implemented page files and is not a capability-catalog acceptance claim.
 
-- 935 page routes in source (current source count)
+- 648 page routes in source (current source count)
 - Desktop Chrome and Pixel 7 emulation
 - Anonymous, intended-role and explicit-denial access checks are recorded separately in Playwright results.
 - Holding routes are exercised at holding, branch, department, and branch-plus-department scopes.
@@ -10,101 +10,7 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 
 | Route template | Area | Signed-out expectation | Primary role | Workspace scopes | Data case |
 | --- | --- | --- | --- | --- | --- |
-| `/activate` | Public and account | public | holding_owner | — | page route |
-| `/forgot-password` | Public and account | public | holding_owner | — | page route |
-| `/join` | Public and account | public | holding_owner | — | page route |
-| `/my-access` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/my-profile` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/reset-password` | Public and account | public | holding_owner | — | page route |
-| `/security` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/signup` | Public and account | public | holding_owner | — | page route |
-| `/verify-email` | Public and account | public | holding_owner | — | page route |
 | `/admin/choose-work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/holdings/[holdingSlug]/administration/agents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_assignment/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_invocation/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_invocation/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_pool/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_pool/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_session/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_session/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_version/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/agents/records/agent_version/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/ai` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/approvals/history` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/approvals/issues` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/approvals` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/approvals/templates` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/brand/history` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/brand/identity` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/brand/media` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/brand` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/brand/records/brand_draft/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/brand/records/brand_draft/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/brand/records/brand_version/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/brand/records/brand_version/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/business-readiness` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/notifications` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/pilot-features` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/stripe` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/directory/connections` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/directory/connections/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/directory/connections/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/directory/mappings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/directory/objects` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/directory` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/directory/work` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/branch/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/branch/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/branch` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/company/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/company/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/company` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/department/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/department/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/department` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/level/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/level/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/level` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/person/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/person/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/person` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/position/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/position/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/position` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/team/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/team/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/team` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/organization/unassigned/[id]/[explorerSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/unassigned/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/organization/unassigned` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/resources/accounts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/resources/groups` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/resources/groups/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/resources/groups/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/resources/packages` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/resources` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/resources/policies` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/resources/tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/attributes` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/groups` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/groups/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings/groups/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings/matrix` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/matrix/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings/matrix/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/reviews` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/reviews/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings/reviews/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings/roles` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/administration/technology/settings/roles/records/iam_assignment/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/technology/settings/roles/records/iam_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/administration/usage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/erpx-management/billing/history` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/erpx-management/billing/history/records/billing_cost/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/erpx-management/billing/history/records/billing_line/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
@@ -167,28 +73,12 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/erpx-management/usage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/erpx-management/usage/records/usage_group/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/erpx-management/usage/records/usage_item/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
+| `/login` | Public and account | public | holding_owner | — | page route |
+| `/` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
+| `/product-entry` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/provider/commercial/packages` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/provider/commercial` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/provider` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/holdings/[holdingSlug]/services/assets/accounting/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/accounting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/maintenance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/maintenance/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/maintenance` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/plans/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/plans/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/plans` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/assets/register/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/register/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/assets/register` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/book/[holdingSlug]/[propertyId]` | Public booking | public | holding_owner | — | sample record + invalid ID |
-| `/book/[holdingSlug]/manage` | Public booking | public | holding_owner | — | page route |
-| `/book/[holdingSlug]` | Public booking | public | holding_owner | — | page route |
-| `/holdings/[holdingSlug]/finance/accounting/assets/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/finance/accounting/assets/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/finance/accounting/assets` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/finance/accounting/book-adjustments` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/accounting/close/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/close/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/close` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
@@ -198,7 +88,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/finance/accounting/hotels/documents/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/hotels/documents` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/accounting/hotels` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/finance/accounting/instruments` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/accounting/journals/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/journals/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/journals` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
@@ -277,7 +166,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/finance/accounting/tax/packages` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/accounting/tax` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/cash/bank` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/finance/cash/collections` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/cash` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/cash/payments/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/cash/payments/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
@@ -301,7 +189,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/finance/cash/supplier-batches/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/cash/supplier-batches` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/documents/contracts` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/finance/documents/due-drafts` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/documents/expenses/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/documents/expenses/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/documents/expenses/new` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
@@ -330,7 +217,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/finance/reports/statement-packages/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/reports/statement-packages` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/ai` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/finance/setup/asset-policies` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/books` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/chart` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/checklist` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
@@ -350,9 +236,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/finance/today` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/today/team` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/today/waiting` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/forms/[holdingSlug]/[formId]` | Public forms | public | public form visitor | — | sample record + invalid ID |
-| `/` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/product-entry` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/applications` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/holdings/[holdingSlug]/calendar/coverage` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/calendar/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -371,13 +254,7 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/insights/executive/reports/[reportId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/insights/executive/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/guides` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/handbook/drafts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/handbook/editors` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/handbook` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/handbook/published/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/handbook/published/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/handbook/published` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/help` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/roadmap` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/leave/new` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
@@ -391,9 +268,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/projects-routines/routines/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/routines/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/routines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/tasks/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/tasks/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines/tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/requests` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/staff-tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -415,66 +289,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/work/team` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/work/tracking` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/work/waiting` | Holding workspace | login-or-explicit-denial | employee | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning/assignments/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/learning/assignments/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/learning/assignments` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning/courses` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning/records/learning_course/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/learning/records/learning_course/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/learning/settings/learners/[personId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning/settings/learners` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/learning/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/legal-portal/[holdingSlug]` | Legal portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/legal-portal/enroll` | Legal portal | public | holding_owner | — | page route |
-| `/login` | Public and account | public | holding_owner | — | page route |
-| `/holdings/[holdingSlug]/services/legal/citations/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/citations` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/compliance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/compliance/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/compliance` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/contract/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/contract/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/contract` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/corporate/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/corporate/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/corporate` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/counsel/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/counsel/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/counsel` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/deadlines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/ip/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/ip/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/ip` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/laws` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/license/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/license/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/license` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/matter/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/matter/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/matter` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/mine` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/obligation/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/obligation/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/obligation` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/privacy/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/privacy/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/privacy` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/release` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/request/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/request/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/request` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/rule/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/rule/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/rule` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/template/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/template/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/legal/template` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/legal/thailand` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/choose-work-role` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/holdings/[holdingSlug]/production/manufacturing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/production/manufacturing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
@@ -497,8 +311,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/people-organization/benefits/plans` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/benefits/records/benefit_plan/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/benefits/records/benefit_plan/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/people/clearance/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/people/clearance/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/clearance` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/directory/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/directory/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
@@ -541,7 +353,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/people-organization/people/external/users` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/hire-handoffs/[id]/overview` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/hire-handoffs/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/people/hire-handoffs` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/hr-settings/calendars` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/hr-settings/leave` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/hr-settings/levels` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
@@ -557,20 +368,13 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/people-organization/people/organization` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/advances` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/people/payroll/dashboard` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/people/payroll/history` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/payroll` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/records/payroll_month/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/records/payroll_month/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/recoveries` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/people/payroll/runs/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/people/payroll/runs/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/runs` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/settings` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/payroll/settings/posting` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/people/payslips/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/people/payslips/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/people/payslips` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/roster` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/unclassified` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/people-organization/people/users-access/organizations` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
@@ -784,9 +588,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/pms/setup/records/pms_hotel_record/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pms/setup/records/pms_hotel_sources/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
 | `/holdings/[holdingSlug]/pms/setup/records/pms_record/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | pms_frontdesk | holding | sample record + invalid ID |
-| `/customer-portal/[holdingSlug]` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/customer-portal/[holdingSlug]/tickets` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
-| `/customer-portal/enroll` | Customer portal | login-or-explicit-denial | holding_owner | — | page route |
 | `/holdings/[holdingSlug]/pos/approvals` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos/approvals/shifts` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
@@ -801,77 +602,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/pos/settings` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/pos/settings/startup` | Holding workspace | login-or-explicit-denial | pos_cashier | holding | page route |
 | `/holdings/[holdingSlug]/projects-routines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/projects/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/projects/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/projects/[id]/tasks/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/projects/[id]/wbs` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/projects` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/projects/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/projects/settings/workers/[personId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/projects/settings/workers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/talent/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy/overview` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/candidates/[id]/privacy` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_candidate/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_candidate/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_requisition/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/people-organization/talent/records/talent_requisition/[id]` | Holding workspace | login-or-explicit-denial | people_manager | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/contacts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/directory/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/directory/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/directory` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/prospects` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/access` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/duplicates` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews/identity` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/reviews` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_cart/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_cart/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_channel/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_channel/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_listing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/ecommerce/records/ecommerce_listing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/marketing/records/marketing_campaign_sources/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/marketing/records/marketing_campaign_sources/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/quote` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]/notes` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/documents/sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/followups/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/followups/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/followups` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/pipeline/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/pipeline/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/pipeline` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/pricing` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/pricing/records/price_list/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/pricing/records/price_list/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/initial-stock/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/initial-stock` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/posting` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/settings/services` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/sales/today` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/services/field-service/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/services/field-service/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/services/field-service/collaboration` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -928,23 +658,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-12. T
 | `/holdings/[holdingSlug]/purchasing/supplier-bills/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/purchasing/supplier-bills` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/purchasing/suppliers` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/cases/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/cases/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/cases` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/incidents` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/portal/[bindingId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/portal` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sessions` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/customers-sales/customers/service/sla` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/desk/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/desk/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/services/desk/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/services/desk` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 
 ## Acceptance boundary
 

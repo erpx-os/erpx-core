@@ -57,7 +57,7 @@ fn too_many_choices() -> Error {
     )
     .into()
 }
-fn sort_choices(choices: &mut Vec<AccountCompanyChoice>) {
+fn sort_choices(choices: &mut [AccountCompanyChoice]) {
     choices.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
 }
 pub async fn lock_account_company_sources(c: &mut PgConnection) -> Result<(), Error> {

@@ -111,10 +111,7 @@ fn port_unavailable(code: &'static str, message: &'static str) -> BusinessError 
     BusinessError::new(FailureKind::Unavailable, code, message)
 }
 
-fn unique_str<'a>(
-    headers: &'a HeaderMap,
-    name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+fn unique_str(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -395,6 +392,30 @@ impl PgBetaHttpBackend {
         }
     }
 
+    pub fn with_owner_ports(pool: DatabasePool) -> Self {
+        Self {
+            audience: Some(Arc::new(
+                super::beta_http_owners::PgBetaAudience::new(pool.clone()),
+            )),
+            people: Some(Arc::new(
+                super::beta_http_owners::PgBetaStaffPeople::new(pool.clone()),
+            )),
+            drafts: Some(Arc::new(
+                super::beta_http_owners::PgBetaPostDrafts::new(pool.clone()),
+            )),
+            tasks: Some(Arc::new(
+                super::beta_http_owners::PgBetaTaskList::new(pool.clone()),
+            )),
+            agent_reply: Some(Arc::new(
+                super::beta_http_owners::PgBetaAgentRetry::new(pool.clone()),
+            )),
+            suggestions: Some(Arc::new(
+                super::beta_http_owners::PgBetaSuggestions::new(pool.clone()),
+            )),
+            ..Self::new(pool)
+        }
+    }
+
     /// Bind the collaboration text-suggestions port.
     pub fn with_suggestions_port(mut self, port: Arc<dyn BetaSuggestionsPort>) -> Self {
         self.suggestions = Some(port);
@@ -418,7 +439,7 @@ impl PgBetaHttpBackend {
     /// backend. Values not starting with `/` or over 200 chars are
     /// ignored (the derived holding/branch/department base applies).
     pub fn with_workspace_base(mut self, base: String) -> Self {
-        if base.starts_with('/') && base.len() <= 200 {
+        if base.starts_with('/') && base.chars().count() <= 200 {
             self.base = Some(base);
         }
         self
@@ -955,6 +976,31 @@ mod tests {
             seen.lock().unwrap().last().unwrap(),
             "suggest:acme:co:@:ad:session=1, theme=dark"
         );
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: std::time::Duration::from_secs(1),
+            },
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn with_owner_ports_binds_the_suggestions_owner() {
+        let backend = PgBetaHttpBackend::with_owner_ports(lazy_pool());
+        assert!(backend.suggestions.is_some());
+        assert!(backend.audience.is_some());
+        assert!(backend.agent_reply.is_some());
+        let plain = PgBetaHttpBackend::new(lazy_pool());
+        assert!(plain.suggestions.is_none());
     }
 
     async fn start_router(backend: PgBetaHttpBackend) -> std::net::SocketAddr {

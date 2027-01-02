@@ -3,9 +3,7 @@
 //! Target/host/company isolation and error mapping follow
 //! `modules/commerce/server/src/adapters/quality_product_read.rs`.
 
-use super::application::{
-    Lane28Read, PostingReferencesHandler, StockHistoryHandler,
-};
+use super::application::{Lane28Read, PostingReferencesHandler, StockHistoryHandler};
 use super::domain::validate_identifier;
 use super::postgres::PgLane28Read;
 use erpx_platform_runtime_server::public::http_support::{
@@ -55,7 +53,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -206,12 +204,17 @@ async fn stock_history(
         let product = unique_header(request.headers(), CONTEXT_PRODUCT)?
             .filter(|value| validate_identifier(value).is_ok())
             .ok_or_else(invalid)?;
-        let facts = handlers.stock_history.history(company, warehouse, product).await?;
-        let body = serde_json::to_value(&facts).map_err(|_| BusinessError::new(
-            FailureKind::Unavailable,
-            "MANUFACTURING_LANE28_READ_UNAVAILABLE",
-            "The native Manufacturing lane-28 read service is unavailable.",
-        ))?;
+        let facts = handlers
+            .stock_history
+            .history(company, warehouse, product)
+            .await?;
+        let body = serde_json::to_value(facts).map_err(|_| {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "MANUFACTURING_LANE28_READ_UNAVAILABLE",
+                "The native Manufacturing lane-28 read service is unavailable.",
+            )
+        })?;
         Ok::<_, BusinessError>(serde_json::json!({"data": body}))
     }
     .await;
@@ -232,11 +235,13 @@ async fn posting_references(
             .filter(|value| validate_identifier(value).is_ok())
             .ok_or_else(invalid)?;
         let facts = handlers.posting_references.references(company).await?;
-        let body = serde_json::to_value(&facts).map_err(|_| BusinessError::new(
-            FailureKind::Unavailable,
-            "MANUFACTURING_LANE28_READ_UNAVAILABLE",
-            "The native Manufacturing lane-28 read service is unavailable.",
-        ))?;
+        let body = serde_json::to_value(&facts).map_err(|_| {
+            BusinessError::new(
+                FailureKind::Unavailable,
+                "MANUFACTURING_LANE28_READ_UNAVAILABLE",
+                "The native Manufacturing lane-28 read service is unavailable.",
+            )
+        })?;
         Ok::<_, BusinessError>(serde_json::json!({"data": body}))
     }
     .await;
@@ -248,11 +253,12 @@ async fn posting_references(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::application::{
-        PostingReferencesRead, PostingReferencesReadFuture, StockHistoryRead, StockHistoryReadFuture,
+        PostingReferencesRead, PostingReferencesReadFuture, StockHistoryRead,
+        StockHistoryReadFuture,
     };
     use super::super::domain::{PostingReferencesFacts, StockHistoryFacts};
+    use super::*;
     use erpx_platform_runtime_server::public::http_support::serve;
 
     #[derive(Clone)]
@@ -288,7 +294,10 @@ mod tests {
     }
 
     fn target() -> Lane28Target {
-        Lane28Target { host: "acme.example.test".into(), holding_slug: "acme".into() }
+        Lane28Target {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+        }
     }
 
     async fn http(addr: std::net::SocketAddr, raw: String) -> (u16, serde_json::Value) {
@@ -298,18 +307,26 @@ mod tests {
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).await.unwrap();
         let text = String::from_utf8_lossy(&bytes);
-        let status = text.lines().next()
+        let status = text
+            .lines()
+            .next()
             .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|value| value.parse().ok()).unwrap();
+            .and_then(|value| value.parse().ok())
+            .unwrap();
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        (status, serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+        (
+            status,
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+        )
     }
 
     async fn serve_probe() -> (u16, tokio::task::JoinHandle<()>) {
         let router = router_with_reader(Arc::new(Probe), vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 
@@ -338,8 +355,13 @@ mod tests {
         let (port, server) = serve_probe().await;
         let (status, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            request("existing-posting-references", "acme.example.test", "company"),
-        ).await;
+            request(
+                "existing-posting-references",
+                "acme.example.test",
+                "company",
+            ),
+        )
+        .await;
         server.abort();
         assert_eq!(status, 200);
         assert_eq!(body["data"]["journalIds"][0], "j1");
@@ -353,8 +375,13 @@ mod tests {
         let (port, server) = serve_probe().await;
         let (status, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            request("existing-posting-references", "attacker.example.test", "company"),
-        ).await;
+            request(
+                "existing-posting-references",
+                "attacker.example.test",
+                "company",
+            ),
+        )
+        .await;
         server.abort();
         assert_eq!(status, 404);
         assert_eq!(body["error"]["code"], "NOT_FOUND");
@@ -365,11 +392,19 @@ mod tests {
         let (port, server) = serve_probe().await;
         let (status, body) = http(
             std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            request("existing-posting-references", "acme.example.test", "bad company!"),
-        ).await;
+            request(
+                "existing-posting-references",
+                "acme.example.test",
+                "bad company!",
+            ),
+        )
+        .await;
         server.abort();
         assert_eq!(status, 422);
-        assert_eq!(body["error"]["code"], "MANUFACTURING_LANE28_REQUEST_INVALID");
+        assert_eq!(
+            body["error"]["code"],
+            "MANUFACTURING_LANE28_REQUEST_INVALID"
+        );
     }
 
     #[test]

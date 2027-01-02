@@ -558,6 +558,131 @@ async fn opening_preview_rejects_invalid_balances_and_schedules() {
 }
 
 #[tokio::test]
+async fn unbalanced_opening_import_leaves_no_partial_entries_or_period_advance() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        type PeriodRow = (String, i64, Option<String>, Option<i64>);
+        let period_before: PeriodRow = sqlx::query_as(
+            "SELECT state,close_version,closed_by,closed_at FROM finance_periods WHERE id='period' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(period_before, ("open".into(), 0, None, None));
+
+        let mut unbalanced = opening_input();
+        unbalanced.subledger_items.clear();
+        unbalanced.lines[0].account_id = "cash".into();
+        unbalanced.lines[0].subledger_kind = "none".into();
+        unbalanced.lines[1].account_id = "sales".into();
+        unbalanced.lines[1].debit = "900.00".into();
+        unbalanced.lines[1].credit = "0.00".into();
+        let key = "opening-unbalanced-0001";
+        let attempt = import_input(&unbalanced, &"0".repeat(64));
+        match service(&p)
+            .import_opening_balance(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new(key).unwrap(),
+                attempt,
+            )
+            .await
+        {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "UNBALANCED_OPENING_BALANCE");
+            }
+            other => panic!("unbalanced opening import must fail: {other:?}"),
+        }
+
+        let journals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_journals WHERE company_id='company' AND chart_id='chart' AND is_opening=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(journals, 0);
+        let lines: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_journal_lines line JOIN finance_journals journal ON journal.id=line.journal_id WHERE journal.company_id='company' AND journal.is_opening=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(lines, 0);
+        let invoices: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_invoices WHERE company_id='company' AND source_type='opening_import'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(invoices, 0);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+        )
+        .bind(key)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 0);
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+        )
+        .bind(key)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audit, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        )
+        .bind(key)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
+        let period_after: PeriodRow = sqlx::query_as(
+            "SELECT state,close_version,closed_by,closed_at FROM finance_periods WHERE id='period' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(period_after, period_before);
+
+        let definition = opening_input();
+        let preview = service(&p)
+            .opening_balance_preview(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                definition.clone(),
+            )
+            .await
+            .unwrap();
+        let imported = service(&p)
+            .import_opening_balance(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("opening-unbalanced-retry").unwrap(),
+                import_input(&definition, &preview.data.preview_token),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imported.data.id, "journal-opening-unbalanced-retry");
+        let journals: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_journals WHERE company_id='company' AND chart_id='chart' AND is_opening=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(journals, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn opening_import_rejects_stale_token_and_reused_key() {
     account::with_system(|system| async move {
         let p = setup(system).await;

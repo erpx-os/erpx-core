@@ -20,9 +20,8 @@ use crate::domain::sensitive_policy::{
     learning_course_scope, lifecycle_case_scope, payroll_advance_scope, payroll_run_scope,
     talent_candidate_scope, talent_offer_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Fact-read identity handed to every owner port. Company and user are
 /// always the actor's current ones, exactly as in TypeScript; owner
@@ -54,102 +53,89 @@ pub fn sensitive_owner_query(actor: &SensitiveActor, target_id: &str) -> Sensiti
 /// a returned row is data, not a grant. The implementations must
 /// project the `is_self` counters exactly as the TypeScript owner SQL
 /// computes them.
-pub trait PeoplePayrollSensitiveFactsPort: Sync {
+pub type PeoplePayrollSensitiveFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PeoplePayrollSensitiveFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_employee_person<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<EmployeePersonFacts>, BusinessError>;
-
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<EmployeePersonFacts>, E>;
     fn read_lifecycle_case<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<LifecycleCaseFacts>, BusinessError>;
-
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<LifecycleCaseFacts>, E>;
     fn read_clearance_task<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<ClearanceTaskFacts>, BusinessError>;
-
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<ClearanceTaskFacts>, E>;
     fn read_payroll_run<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<PayrollRunFacts>, BusinessError>;
-
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<PayrollRunFacts>, E>;
     fn read_payroll_advance<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<PayrollAdvanceFacts>, BusinessError>;
-
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<PayrollAdvanceFacts>, E>;
     fn read_final_pay<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<ClearanceTaskFacts>, BusinessError>;
-
-    /// Benefit-plan person read (TypeScript `readHrPeople2` on the
-    /// people-payroll owner): the employee/status facts behind the
-    /// `benefit_plan` family.
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<ClearanceTaskFacts>, E>;
     fn read_benefit_plan<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<BenefitPlanFacts>, BusinessError>;
+    ) -> PeoplePayrollSensitiveFactsReadFuture<'a, Option<BenefitPlanFacts>, E>;
 }
 
 /// Talent fact reads (TypeScript `readTalentApplications1` and
 /// `readTalentOffers1`). Both return `None` when not found in the
 /// Company.
-pub trait TalentSensitiveFactsPort: Sync {
-    fn read_talent_candidate<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<TalentCandidateFacts>, BusinessError>;
+pub type TalentSensitiveFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn read_talent_offer<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait TalentSensitiveFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_talent_candidate<'a>(
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<TalentOfferFacts>, BusinessError>;
+    ) -> TalentSensitiveFactsReadFuture<'a, Option<TalentCandidateFacts>, E>;
+    fn read_talent_offer<'a>(
+        &'a mut self,
+        query: &'a SensitiveOwnerQuery,
+    ) -> TalentSensitiveFactsReadFuture<'a, Option<TalentOfferFacts>, E>;
 }
 
 /// Learning fact reads (TypeScript `readLearningAssignments1` course
 /// read and `readLearningAssignments2` assignment read). Both return
 /// `None` when not found in the Company.
-pub trait LearningSensitiveFactsPort: Sync {
-    fn read_learning_course<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<LearningCourseFacts>, BusinessError>;
+pub type LearningSensitiveFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn read_learning_assignment<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait LearningSensitiveFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_learning_course<'a>(
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<LearningAssignmentFacts>, BusinessError>;
+    ) -> LearningSensitiveFactsReadFuture<'a, Option<LearningCourseFacts>, E>;
+    fn read_learning_assignment<'a>(
+        &'a mut self,
+        query: &'a SensitiveOwnerQuery,
+    ) -> LearningSensitiveFactsReadFuture<'a, Option<LearningAssignmentFacts>, E>;
 }
 
 /// Benefits fact reads (TypeScript `readBenefitDependents1` and
 /// `readBenefitElections1`). Both return `None` when not found in the
 /// Company.
-pub trait BenefitsSensitiveFactsPort: Sync {
-    fn read_benefit_dependent<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<BenefitDependentFacts>, BusinessError>;
+pub type BenefitsSensitiveFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn read_benefit_election<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait BenefitsSensitiveFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_benefit_dependent<'a>(
+        &'a mut self,
         query: &'a SensitiveOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<BenefitElectionFacts>, BusinessError>;
+    ) -> BenefitsSensitiveFactsReadFuture<'a, Option<BenefitDependentFacts>, E>;
+    fn read_benefit_election<'a>(
+        &'a mut self,
+        query: &'a SensitiveOwnerQuery,
+    ) -> BenefitsSensitiveFactsReadFuture<'a, Option<BenefitElectionFacts>, E>;
 }
 
 /// People-evaluation reads (TypeScript `evaluationAuthority`,
@@ -162,28 +148,34 @@ pub trait BenefitsSensitiveFactsPort: Sync {
 /// `ASSESSMENT_NOT_FOUND` / `EVALUATION_DEFINITION_NOT_FOUND`)
 /// propagate unchanged — never a fallback row. This policy calls the
 /// definition port with kind `"cycle"` only.
-pub trait EvaluationSensitiveFactsPort: Sync {
+pub type EvaluationSensitiveFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait EvaluationSensitiveFactsReadPort<E>: Send where E: From<BusinessError> {
     fn evaluation_authority<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a SensitiveActor,
         permission: &'a str,
-    ) -> PgWorkFuture<'a, SensitiveActor, BusinessError>;
-
+    ) -> EvaluationSensitiveFactsReadFuture<'a, SensitiveActor, E>;
     fn evaluation_assessment<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a SensitiveActor,
         target_id: &'a str,
-    ) -> PgWorkFuture<'a, EvaluationAssessmentFacts, BusinessError>;
-
+    ) -> EvaluationSensitiveFactsReadFuture<'a, EvaluationAssessmentFacts, E>;
     fn evaluation_definition<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a SensitiveActor,
         definition_id: &'a str,
         kind: &'a str,
-    ) -> PgWorkFuture<'a, EvaluationDefinitionFacts, BusinessError>;
+    ) -> EvaluationSensitiveFactsReadFuture<'a, EvaluationDefinitionFacts, E>;
+}
+
+pub struct VersionGuard<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub company_id: &'a str,
+    pub version: i64,
+    pub index: usize,
 }
 
 /// Owner version guard/step executed on the caller's connection,
@@ -192,26 +184,22 @@ pub trait EvaluationSensitiveFactsPort: Sync {
 /// and benefits owners and takes the first non-null statement;
 /// composition performs that owner selection and must fail closed on a
 /// target type the selected owner does not own instead of no-oping.
-pub trait SensitiveVersionPort: Sync {
-    fn version_guard<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        command_id: &'a str,
-        target_type: &'a str,
-        target_id: &'a str,
-        company_id: &'a str,
-        version: i64,
-        index: usize,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+pub type SensitiveVersionReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
+pub trait SensitiveVersionReadPort<E>: Send where E: From<BusinessError> {
+    fn version_guard<'a>(
+        &'a mut self,
+        command_id: &'a str,
+        call: VersionGuard<'a>,
+    ) -> SensitiveVersionReadFuture<'a, (), E>;
     fn version_step<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_type: &'a str,
         target_id: &'a str,
         expected_version: i64,
         now: i64,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+    ) -> SensitiveVersionReadFuture<'a, (), E>;
 }
 
 /// The permission the evaluation-authority port must authorize
@@ -240,25 +228,22 @@ fn evaluation_authority_permission(operation: Operation) -> &'static str {
 /// `authorizeWorkforceAttachmentPurchase` in the TypeScript adapter)
 /// stay composition's responsibility.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_sensitive_attachment_target<P, T, L, B, E>(
-    c: &mut PgConnection,
-    people_payroll: &P,
-    talent: &T,
-    learning: &L,
-    benefits: &B,
-    evaluation: &E,
+pub async fn authorize_sensitive_attachment_target<E, C>(
+    ctx: &mut C,
     actor: &SensitiveActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<SensitiveAttachmentScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<SensitiveAttachmentScope>, E>
 where
-    P: PeoplePayrollSensitiveFactsPort,
-    T: TalentSensitiveFactsPort,
-    L: LearningSensitiveFactsPort,
-    B: BenefitsSensitiveFactsPort,
-    E: EvaluationSensitiveFactsPort,
+    E: From<BusinessError>,
+    C: PeoplePayrollSensitiveFactsReadPort<E> +
+        TalentSensitiveFactsReadPort<E> +
+        LearningSensitiveFactsReadPort<E> +
+        BenefitsSensitiveFactsReadPort<E> +
+        EvaluationSensitiveFactsReadPort<E>,
+
 {
     let kind = match target_kind(target_type) {
         None => return Ok(None),
@@ -267,7 +252,7 @@ where
     let query = sensitive_owner_query(actor, target_id);
     match kind {
         SensitiveTargetKind::HrPerson => {
-            let row = people_payroll.read_employee_person(c, &query).await?;
+            let row = ctx.read_employee_person(&query).await?;
             Ok(Some(employee_person_scope(
                 actor,
                 purpose_key,
@@ -276,15 +261,15 @@ where
             )?))
         }
         SensitiveTargetKind::HrEvaluationAssessment => {
-            let refreshed = evaluation
-                .evaluation_authority(c, actor, evaluation_authority_permission(operation))
+            let refreshed = ctx
+                .evaluation_authority(actor, evaluation_authority_permission(operation))
                 .await?;
             evaluation_precheck(&refreshed, operation)?;
-            let assessment = evaluation
-                .evaluation_assessment(c, &refreshed, target_id)
+            let assessment = ctx
+                .evaluation_assessment(&refreshed, target_id)
                 .await?;
-            let cycle = evaluation
-                .evaluation_definition(c, &refreshed, &assessment.row.cycle_id, "cycle")
+            let cycle = ctx
+                .evaluation_definition(&refreshed, &assessment.row.cycle_id, "cycle")
                 .await?;
             Ok(Some(evaluation_assessment_scope(
                 &refreshed,
@@ -294,27 +279,27 @@ where
             )?))
         }
         SensitiveTargetKind::PeopleLifecycleCase => {
-            let row = people_payroll.read_lifecycle_case(c, &query).await?;
+            let row = ctx.read_lifecycle_case(&query).await?;
             Ok(Some(lifecycle_case_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::PeopleClearanceTask => {
-            let row = people_payroll.read_clearance_task(c, &query).await?;
+            let row = ctx.read_clearance_task(&query).await?;
             Ok(Some(clearance_task_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::PayrollRun => {
-            let row = people_payroll.read_payroll_run(c, &query).await?;
+            let row = ctx.read_payroll_run(&query).await?;
             Ok(Some(payroll_run_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::PayrollAdvance => {
-            let row = people_payroll.read_payroll_advance(c, &query).await?;
+            let row = ctx.read_payroll_advance(&query).await?;
             Ok(Some(payroll_advance_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::PayrollFinalPay => {
-            let row = people_payroll.read_final_pay(c, &query).await?;
+            let row = ctx.read_final_pay(&query).await?;
             Ok(Some(final_pay_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::TalentCandidate => {
-            let row = talent.read_talent_candidate(c, &query).await?;
+            let row = ctx.read_talent_candidate(&query).await?;
             Ok(Some(talent_candidate_scope(
                 actor,
                 operation,
@@ -322,15 +307,15 @@ where
             )?))
         }
         SensitiveTargetKind::TalentOffer => {
-            let row = talent.read_talent_offer(c, &query).await?;
+            let row = ctx.read_talent_offer(&query).await?;
             Ok(Some(talent_offer_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::LearningCourse => {
-            let row = learning.read_learning_course(c, &query).await?;
+            let row = ctx.read_learning_course(&query).await?;
             Ok(Some(learning_course_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::LearningAssignment => {
-            let row = learning.read_learning_assignment(c, &query).await?;
+            let row = ctx.read_learning_assignment(&query).await?;
             Ok(Some(learning_assignment_scope(
                 actor,
                 operation,
@@ -338,11 +323,11 @@ where
             )?))
         }
         SensitiveTargetKind::BenefitPlan => {
-            let row = people_payroll.read_benefit_plan(c, &query).await?;
+            let row = ctx.read_benefit_plan(&query).await?;
             Ok(Some(benefit_plan_scope(actor, operation, row.as_ref())?))
         }
         SensitiveTargetKind::BenefitDependent => {
-            let row = benefits.read_benefit_dependent(c, &query).await?;
+            let row = ctx.read_benefit_dependent(&query).await?;
             Ok(Some(benefit_dependent_scope(
                 actor,
                 operation,
@@ -350,7 +335,7 @@ where
             )?))
         }
         SensitiveTargetKind::BenefitElection => {
-            let row = benefits.read_benefit_election(c, &query).await?;
+            let row = ctx.read_benefit_election(&query).await?;
             Ok(Some(benefit_election_scope(
                 actor,
                 purpose_key,
@@ -365,44 +350,47 @@ where
 /// caller routes to the owning port and this helper only forwards the
 /// exact command identity and index.
 #[allow(clippy::too_many_arguments)]
-pub async fn sensitive_attachment_target_version_guard<V>(
-    c: &mut PgConnection,
-    port: &V,
+pub async fn sensitive_attachment_target_version_guard<E, V>(
+    port: &mut V,
     command_id: &str,
     target_type: &str,
     target_id: &str,
     company_id: &str,
     version: i64,
     index: usize,
-) -> Result<(), PgTransactionError<BusinessError>>
+) -> Result<(), E>
 where
-    V: SensitiveVersionPort,
+    E: From<BusinessError>,
+    V: SensitiveVersionReadPort<E>,
+
 {
     port.version_guard(
-        c,
         command_id,
-        target_type,
-        target_id,
-        company_id,
-        version,
-        index,
+        VersionGuard {
+            target_type,
+            target_id,
+            company_id,
+            version,
+            index,
+        },
     )
     .await
 }
 
 /// Passthrough mirroring `sensitiveAttachmentRecordVersionStep`.
-pub async fn sensitive_attachment_record_version_step<V>(
-    c: &mut PgConnection,
-    port: &V,
+pub async fn sensitive_attachment_record_version_step<E, V>(
+    port: &mut V,
     target_type: &str,
     target_id: &str,
     expected_version: i64,
     now: i64,
-) -> Result<(), PgTransactionError<BusinessError>>
+) -> Result<(), E>
 where
-    V: SensitiveVersionPort,
+    E: From<BusinessError>,
+    V: SensitiveVersionReadPort<E>,
+
 {
-    port.version_step(c, target_type, target_id, expected_version, now)
+    port.version_step(target_type, target_id, expected_version, now)
         .await
 }
 

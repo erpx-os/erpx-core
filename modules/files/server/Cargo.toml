@@ -67,6 +67,10 @@ path = "../../../tests/unit/files/rust-malware-scanner.test.rs"
 name = "clamav_provider"
 path = "../../../tests/provider/files/rust-clamav.test.rs"
 
+[[test]]
+name = "clamscan_provider"
+path = "../../../tests/provider/files/rust-clamscan.test.rs"
+
 [lints]
 workspace = true
 
@@ -224,3 +228,11 @@ path = "../../../tests/integration/files/rust-finance-attachment-command-postgre
 [[test]]
 name = "leave_evidence_postgres"
 path = "../../../tests/integration/files/rust-leave-evidence-postgres.test.rs"
+
+[[test]]
+name = "assets_attachment_postgres"
+path = "../../../tests/integration/assets/rust-assets-attachment-postgres.test.rs"
+
+[[test]]
+name = "transit_linkguard_postgres"
+path = "../../../tests/integration/files/rust-transit-linkguard-postgres.test.rs"

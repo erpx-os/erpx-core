@@ -2,7 +2,8 @@ import 'server-only';
 import { sha256 } from '@erpx/platform-runtime-server/public/crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
-import type { SqlDatabase, SqlResult, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import { isTransactionalSqlDatabase, type SqlDatabase, type SqlResult, type SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
+import { isOwnedTransactionDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
 import { BusinessRuleError } from '@erpx/platform-shared-server/index';
 import { iamMutationGuards } from '@erpx/identity-access-server/public/iam-store';
 import { createWorkflowCommandGuards, workflowActiveContext, workflowActiveGrant } from '@erpx/identity-access-server/public/workflow-command-authority';
@@ -16,6 +17,36 @@ import { nativePpLedger, nativePpWriteOf, withPpCallerUnit } from './native-peop
 import { runPpEffects } from './native-people-payroll-effects';
 
 const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
+
+const decisionEvidenceKinds = new Set([
+  'wf_native_finance_book_adjustment_effects_4',
+  'wf_native_finance_business_contract_effects_5',
+  'wf_native_finance_business_contract_residual',
+  'wf_native_finance_owner_decision_effects_6',
+  'wf_native_finance_owner_decision_effects_7',
+  'wf_native_inventory_counts_sources_8',
+  'wf_native_inventory_transfers_sources_9',
+  'wf_native_leave_review_facts_10',
+  'wf_native_payroll_owner_facts_11',
+  'wf_native_payroll_owner_facts_12',
+  'wf_native_payroll_owner_facts_13',
+  'wf_native_payroll_owner_facts_14',
+  'wf_native_payroll_owner_facts_15',
+  'wf_native_payroll_owner_facts_16',
+  'wf_native_payroll_statutory_decision_effects_17',
+  'wf_native_people_evaluation_facts_18',
+]);
+
+const isDecisionEvidence = (effect: SqlStatement): boolean => {
+  const candidate = effect as SqlStatement & { __nativeWrite?: unknown; kind?: unknown };
+  return candidate.__nativeWrite === true && typeof candidate.kind === 'string' && decisionEvidenceKinds.has(candidate.kind);
+};
+
+async function withPpUnit<Result>(database: SqlDatabase, run: (unit: SqlDatabase) => Promise<Result>): Promise<Result> {
+  if (isTransactionalSqlDatabase(database) && !isOwnedTransactionDatabase(database))
+    return database.transaction(unit => run(unit));
+  return run(database);
+}
 
 /**
  * Ledger-preserving native commit for owner-authored people-payroll writes.
@@ -40,10 +71,6 @@ export async function nativePpCommit<Result>(
     throw new BusinessRuleError(422, 'COMMAND_KEY_REQUIRED', 'Use a valid Idempotency-Key for this action.');
   const prior = await replayCommand<Result>(database, actor, key, operation, id, input);
   if (prior) return prior;
-  const prepared = await prepareOwnerCommandStatements(database, actor, key, operation, input, id, version, effects);
-  const lastWrite = prepared.reduce((found, effect, index) => nativePpWriteOf(effect) !== null ? index : found, -1);
-  if (lastWrite < 0)
-    throw new ApiError(503, 'NATIVE_PEOPLE_PAYROLL_WRITE_REQUIRED', 'One native payroll write is required for this command.');
   const requestHash = await sha256(JSON.stringify({
     actor: actor.userId,
     assignment: actor.assignmentId,
@@ -66,13 +93,20 @@ export async function nativePpCommit<Result>(
     departmentId: actor.departmentId,
     ...scope,
   };
-  return withPpCallerUnit(database, false, async () => {
+  return withPpUnit(database, unit => withPpCallerUnit(unit, false, async () => {
+    const prepared = await prepareOwnerCommandStatements(unit, actor, key, operation, input, id, version, effects);
+    const lastWrite = prepared.reduce((found, effect, index) => nativePpWriteOf(effect) !== null ? index : found, -1);
+    if (lastWrite < 0)
+      throw new ApiError(503, 'NATIVE_PEOPLE_PAYROLL_WRITE_REQUIRED', 'One native payroll write is required for this command.');
+    const deferred = prepared.filter(isDecisionEvidence);
+    const before = prepared.slice(0, lastWrite + 1).filter(effect => !isDecisionEvidence(effect));
+    const after = [...prepared.slice(lastWrite + 1).filter(effect => !isDecisionEvidence(effect)), ...deferred];
     try {
-      await runPpEffects(database, actor, [
-        ...workContextGuards(database, actor, key),
-        ...iamMutationGuards(database, actor, key),
-        workflowAssignmentGuard(database, actor, key),
-        ...prepared.slice(0, lastWrite + 1),
+      await runPpEffects(unit, actor, [
+        ...workContextGuards(unit, actor, key),
+        ...iamMutationGuards(unit, actor, key),
+        workflowAssignmentGuard(unit, actor, key),
+        ...before,
       ]);
       await nativePpLedger(
         actor,
@@ -82,7 +116,7 @@ export async function nativePpCommit<Result>(
         Date.now(),
         { operation, recordId: id, requestHash, result, authority },
       );
-      if (lastWrite + 1 < prepared.length) await runPpEffects(database, actor, prepared.slice(lastWrite + 1));
+      if (after.length) await runPpEffects(unit, actor, after);
     } catch (error) {
       if (['40001', '40P01'].includes((error as { code?: unknown }).code as string)) throw error;
       try {
@@ -107,7 +141,7 @@ export async function nativePpCommit<Result>(
     }
     await clearWorkflowCommandAssertions(database, key).run();
     return result;
-  });
+  }));
 }
 
 /** Effects appended or withheld around the fixed guard/effect envelope. */
@@ -145,7 +179,6 @@ export async function nativePpLedgerCommit<Result>(
     throw new BusinessRuleError(422, 'COMMAND_KEY_REQUIRED', 'Use a valid Idempotency-Key for this action.');
   const prior = await replayCommand<Result>(database, actor, key, operation, recordId, input);
   if (prior) return prior;
-  const prepared = await prepareOwnerCommandStatements(database, actor, key, operation, input, recordId, version, effects);
   // Matches the workflow fingerprint byte-for-byte so replay verifies the same hash.
   const requestHash = await sha256(JSON.stringify({
     actor: actor.userId,
@@ -170,13 +203,15 @@ export async function nativePpLedgerCommit<Result>(
     ...scope,
   };
   try {
-    await withPpCallerUnit(database, false, async () => {
-      const results = await runPpEffects(database, actor, [
+    await withPpUnit(database, unit => withPpCallerUnit(unit, false, async () => {
+      const prepared = await prepareOwnerCommandStatements(unit, actor, key, operation, input, recordId, version, effects);
+      const deferred = prepared.filter(isDecisionEvidence);
+      const results = await runPpEffects(unit, actor, [
         ...(boundary?.before ?? []),
-        ...workContextGuards(database, actor, key),
-        ...iamMutationGuards(database, actor, key),
-        workflowAssignmentGuard(database, actor, key),
-        ...prepared,
+        ...workContextGuards(unit, actor, key),
+        ...iamMutationGuards(unit, actor, key),
+        workflowAssignmentGuard(unit, actor, key),
+        ...prepared.filter((effect) => !isDecisionEvidence(effect)),
         ...(boundary?.after ?? []),
       ]);
       await nativePpLedger(
@@ -187,8 +222,9 @@ export async function nativePpLedgerCommit<Result>(
         now,
         { operation, recordId, requestHash, result, authority },
       );
+      if (deferred.length) await runPpEffects(unit, actor, deferred);
       boundary?.observe?.(results);
-    });
+    }));
   } catch (error) {
     // Serialization failures belong to the owning transaction's retry loop.
     if (['40001', '40P01'].includes((error as { code?: unknown }).code as string)) throw error;

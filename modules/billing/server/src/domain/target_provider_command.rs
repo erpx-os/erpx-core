@@ -101,14 +101,14 @@ fn valid_month(value: &str) -> bool {
 }
 
 fn valid_source_key(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
@@ -133,7 +133,7 @@ impl VerifyProviderCost {
             || !(1..=MAX_SAFE_INTEGER).contains(&self.fx_numerator)
             || !(1..=MAX_SAFE_INTEGER).contains(&self.fx_denominator)
             || !(0..=AMOUNT_LIMIT).contains(&self.provider_cost_satang)
-            || self.evidence_id.as_str().len() > 100
+            || self.evidence_id.as_str().chars().count() > 100
         {
             return Err(request_invalid());
         }
@@ -161,7 +161,7 @@ impl VerifyStatement {
             || !valid_text(&self.statement_id, 200)
             || !valid_currency(&self.original_currency)
             || !valid_safe(self.provider_total_minor)
-            || self.evidence_id.as_str().len() > 100
+            || self.evidence_id.as_str().chars().count() > 100
         {
             return Err(request_invalid());
         }

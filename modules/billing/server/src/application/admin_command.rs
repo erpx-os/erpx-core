@@ -10,8 +10,8 @@ use super::BillingFuture;
 use super::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
 use crate::domain::actor::BillingActor;
 use crate::domain::admin_command::{
-    AssignTarget, RevisePlan, plan_version_conflict, target_assignment_exists,
-    target_backdate_forbidden, target_price_missing, target_rollout_not_ready,
+    AssignTarget, target_assignment_exists, target_backdate_forbidden, target_price_missing,
+    target_rollout_not_ready,
 };
 use crate::domain::command::{
     CommandReceipt, account_required, holding_not_found, idempotency_conflict, js_trim,
@@ -20,22 +20,27 @@ use crate::domain::command::{
 };
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target_pricing::month_bounds;
+use crate::plans::revise::LatestPlanRevision;
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 
-#[derive(Clone, Debug)]
-pub struct LatestPlanRevision {
-    pub revision: i64,
-    pub name: String,
+#[derive(Clone, Copy, Debug)]
+pub struct PriceAssign<'a> {
+    pub holding: &'a HoldingId,
+    pub month: &'a str,
+    pub price_id: &'a str,
+    pub mode: &'a str,
+    pub service_started_at: i64,
+    pub actor: &'a BillingActor,
+    pub reason: &'a str,
+    pub now: TimestampMillis,
 }
 
 pub trait BillingAdminCommandRepository: Send {
     type Error: From<BusinessError> + Send;
 
     fn digest<'a>(&'a mut self, value: &'a str) -> BillingFuture<'a, String, Self::Error>;
-    fn lock_holding<'a>(
-        &'a mut self,
-        holding: &'a HoldingId,
-    ) -> BillingFuture<'a, (), Self::Error>;
+    fn lock_holding<'a>(&'a mut self, holding: &'a HoldingId)
+    -> BillingFuture<'a, (), Self::Error>;
     fn lock_command<'a>(&'a mut self, key: &'a str) -> BillingFuture<'a, (), Self::Error>;
     fn lock_plan_revision<'a>(&'a mut self) -> BillingFuture<'a, (), Self::Error>;
     fn receipt<'a>(
@@ -83,14 +88,7 @@ pub trait BillingAdminCommandRepository: Send {
     ) -> BillingFuture<'a, bool, Self::Error>;
     fn assign_target_price<'a>(
         &'a mut self,
-        holding: &'a HoldingId,
-        month: &'a str,
-        price_id: &'a str,
-        mode: &'a str,
-        service_started_at: i64,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        assign: PriceAssign<'a>,
     ) -> BillingFuture<'a, bool, Self::Error>;
     fn increment_account_version<'a>(
         &'a mut self,
@@ -117,7 +115,7 @@ pub trait BillingAdminCommandRepository: Send {
 
 /// Shared prelude: digest, locks, receipt replay, holding/account CAS.
 /// Returns `Ok(Some(receipt))` on replay, `Ok(None)` to proceed.
-async fn prelude<R: BillingAdminCommandRepository>(
+pub(crate) async fn prelude<R: BillingAdminCommandRepository>(
     repository: &mut R,
     key: &str,
     identity: &str,
@@ -158,18 +156,33 @@ async fn prelude<R: BillingAdminCommandRepository>(
     Ok(None)
 }
 
-async fn finish<R: BillingAdminCommandRepository>(
+pub(crate) struct FinishFacts<'a> {
+    pub(crate) actor: &'a BillingActor,
+    pub(crate) target: &'a HoldingId,
+    pub(crate) key: &'a str,
+    pub(crate) expected_version: i64,
+    pub(crate) action: &'a str,
+    pub(crate) reason: &'a str,
+    pub(crate) details: &'a str,
+    pub(crate) request_hash: &'a str,
+    pub(crate) now: TimestampMillis,
+}
+
+pub(crate) async fn finish<R: BillingAdminCommandRepository>(
     repository: &mut R,
-    actor: &BillingActor,
-    target: &HoldingId,
-    key: &str,
-    expected_version: i64,
-    action: &'static str,
-    reason: &str,
-    details: &str,
-    request_hash: &str,
-    now: TimestampMillis,
+    facts: FinishFacts<'_>,
 ) -> Result<CommandReceipt, R::Error> {
+    let FinishFacts {
+        actor,
+        target,
+        key,
+        expected_version,
+        action,
+        reason,
+        details,
+        request_hash,
+        now,
+    } = facts;
     let version = repository
         .increment_account_version(target, expected_version)
         .await?
@@ -214,65 +227,6 @@ async fn finish<R: BillingAdminCommandRepository>(
     })
 }
 
-pub async fn execute_revise_plan<R: BillingAdminCommandRepository>(
-    actor: &BillingActor,
-    target: &HoldingId,
-    command: &RevisePlan,
-    repository: &mut R,
-    now: TimestampMillis,
-) -> Result<CommandReceipt, R::Error> {
-    actor.require_cost_command(target, now)?;
-    let validated = command.validate()?;
-    let mut request_hash = String::new();
-    if let Some(receipt) = prelude(
-        repository,
-        command.key.as_str(),
-        &command.identity(actor, target),
-        target,
-        command.expected_version,
-        &mut request_hash,
-    )
-    .await?
-    {
-        return Ok(receipt);
-    }
-    repository.lock_plan_revision().await?;
-    let old = repository
-        .latest_plan_revision(&validated.plan_id)
-        .await?
-        .ok_or_else(plan_version_conflict)?;
-    if old.revision != validated.plan_revision {
-        return Err(plan_version_conflict().into());
-    }
-    let effective_month = billing_month(month_bounds(&billing_month(now.get())?)?.1)?;
-    if !repository
-        .insert_plan_revision(
-            &validated.plan_id,
-            old.revision + 1,
-            &old.name,
-            validated.support_satang,
-            &effective_month,
-            now,
-        )
-        .await?
-    {
-        return Err(plan_version_conflict().into());
-    }
-    finish(
-        repository,
-        actor,
-        target,
-        command.key.as_str(),
-        command.expected_version,
-        "revise-plan",
-        js_trim(&command.reason),
-        &command.details(),
-        &request_hash,
-        now,
-    )
-    .await
-}
-
 pub async fn execute_assign_target<R: BillingAdminCommandRepository>(
     actor: &BillingActor,
     target: &HoldingId,
@@ -296,8 +250,16 @@ pub async fn execute_assign_target<R: BillingAdminCommandRepository>(
         return Ok(receipt);
     }
     let price_id = match &command.price_id {
-        Some(id) => repository.selected_target_price(id, &command.target_month).await?,
-        None => repository.current_target_price(&command.target_month).await?,
+        Some(id) => {
+            repository
+                .selected_target_price(id, &command.target_month)
+                .await?
+        }
+        None => {
+            repository
+                .current_target_price(&command.target_month)
+                .await?
+        }
     }
     .ok_or_else(target_price_missing)?;
     let bounds = month_bounds(&command.target_month)?;
@@ -313,37 +275,41 @@ pub async fn execute_assign_target<R: BillingAdminCommandRepository>(
         }
         let designated = repository.sandbox_holding(target).await?;
         let rollout = command.target_month > current_month
-            && repository.approved_rollout(target, &command.target_month).await?;
+            && repository
+                .approved_rollout(target, &command.target_month)
+                .await?;
         if !designated && !rollout {
             return Err(target_rollout_not_ready().into());
         }
     }
     if !repository
-        .assign_target_price(
-            target,
-            &command.target_month,
-            &price_id,
-            &command.target_mode,
+        .assign_target_price(PriceAssign {
+            holding: target,
+            month: &command.target_month,
+            price_id: &price_id,
+            mode: &command.target_mode,
             service_started_at,
             actor,
-            js_trim(&command.reason),
+            reason: js_trim(&command.reason),
             now,
-        )
+        })
         .await?
     {
         return Err(target_assignment_exists().into());
     }
     finish(
         repository,
-        actor,
-        target,
-        command.key.as_str(),
-        command.expected_version,
-        "assign-target",
-        js_trim(&command.reason),
-        &command.details(),
-        &request_hash,
-        now,
+        FinishFacts {
+            actor,
+            target,
+            key: command.key.as_str(),
+            expected_version: command.expected_version,
+            action: "assign-target",
+            reason: js_trim(&command.reason),
+            details: &command.details(),
+            request_hash: &request_hash,
+            now,
+        },
     )
     .await
 }

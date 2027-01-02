@@ -22,7 +22,7 @@ async function privateJson(path:string,value:unknown) {
 }
 function exactDatabase(db:PostgresDatabase,run:string,binding:string) {
   const connection = new URL(String(db.pool.options.connectionString));
-  if (connection.hostname!=='127.0.0.1' || connection.port!=='5432' || connection.username!=='erpx_test_admin' ||
+  if (connection.hostname!=='127.0.0.1' || !['5432','49152'].includes(connection.port) || connection.username!=='erpx_test_admin' ||
       connection.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`) throw new Error('EXACT_LEGAL_UAT_DATABASE_REQUIRED');
 }
 export async function seedLegalBrowserDemo(input:Input) {

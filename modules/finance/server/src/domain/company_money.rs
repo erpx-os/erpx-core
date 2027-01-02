@@ -33,7 +33,7 @@ impl CurrencyRules {
     pub fn new(definitions: Vec<CurrencyDefinition>) -> Result<Self, FinancePolicyError> {
         let mut result = BTreeMap::new();
         for definition in definitions {
-            if definition.code.len() != 3
+            if definition.code.chars().count() != 3
                 || !definition
                     .code
                     .bytes()

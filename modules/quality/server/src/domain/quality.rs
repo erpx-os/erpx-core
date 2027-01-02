@@ -164,7 +164,7 @@ pub struct MeasurementEvaluation {
 }
 
 fn measured_number(value: &str) -> Option<f64> {
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || value.chars().count() > 32 {
         return None;
     }
     let number = value.parse::<f64>().ok()?;
@@ -437,7 +437,6 @@ pub fn plan_cancellation(
     }
 }
 
-/// Zod-compatible trimmed text length in UTF-16 code units.
 pub fn validate_text(
     value: &str,
     minimum: usize,
@@ -449,7 +448,7 @@ pub fn validate_text(
         '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' |
         '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' |
         '\u{205f}' | '\u{3000}' | '\u{feff}'));
-    let length = value.encode_utf16().count();
+    let length = value.chars().count();
     if !(minimum..=maximum).contains(&length) {
         return Err(BusinessError::invalid(code, message));
     }
@@ -462,4 +461,25 @@ pub fn validate_reason(
     message: &'static str,
 ) -> Result<String, BusinessError> {
     validate_text(value, 3, 2000, code, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(validate_reason(&"😀".repeat(2000), "X", "x").is_ok());
+        assert!(validate_reason(&"😀".repeat(2001), "X", "x").is_err());
+        assert!(validate_reason(&"ก".repeat(2000), "X", "x").is_ok());
+        assert!(validate_reason(&"ก".repeat(2001), "X", "x").is_err());
+        assert!(validate_reason("😀😀", "X", "x").is_err());
+        assert!(validate_reason("😀😀😀", "X", "x").is_ok());
+        assert_eq!(
+            validate_text("  abc  ", 3, 3, "X", "x").unwrap(),
+            "abc"
+        );
+        assert!(validate_text(&"😀".repeat(160), 3, 160, "X", "x").is_ok());
+        assert!(validate_text(&"😀".repeat(161), 3, 160, "X", "x").is_err());
+    }
 }

@@ -95,7 +95,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const headersLike = (value: unknown): value is Headers =>
   typeof (value as { get?: unknown } | null)?.get === 'function';
 const identifier = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).length <= 200;
+  typeof value === 'string' && value.length > 0 && [...value].length <= 200;
 const originOf = (value: string): string | null => {
   try {
     const url = new URL(value);
@@ -217,7 +217,7 @@ function requestHeaders(source: Headers, holding: Holding, companyId: string): H
   const headers = new Headers({ host: holding.host, origin: holding.origin, accept: 'application/json' });
   for (const name of CONTEXT_HEADERS) {
     const value = source.get(name);
-    if (value && new TextEncoder().encode(value).length <= 8192) headers.set(name, value);
+    if (value && [...value].length <= 8192) headers.set(name, value);
   }
   headers.set('x-erpx-context-company', companyId);
   return headers;

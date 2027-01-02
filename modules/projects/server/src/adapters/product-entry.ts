@@ -4,7 +4,7 @@ import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/typ
 import type {ProjectTaskSourceEntry,ProjectTaskEntryScope} from '@erpx/projects-server/domain/product-entry';
 import {holdingResources} from '../../../../../platform/runtime/server/src/public/runtime';
 import {readPurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {projectsPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {projectsPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {nativeProjectReadFirst} from './native-projects-read';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 /** Role candidate discovery uses current native owner policy; it never chooses

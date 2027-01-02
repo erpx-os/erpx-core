@@ -183,6 +183,6 @@ mod tests {
         assert!(!scope.where_clause.contains("--"));
         assert!(!scope.where_clause.contains("/*"));
         assert!(!scope.where_clause.contains("*/"));
-        assert!(scope.where_clause.len() <= 512 * 1024);
+        assert!(scope.where_clause.chars().count() <= 512 * 1024);
     }
 }

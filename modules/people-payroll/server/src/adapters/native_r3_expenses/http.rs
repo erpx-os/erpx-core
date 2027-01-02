@@ -5,7 +5,7 @@
 
 use super::application::{
     ExpenseAiPort, ExpenseCommandPort, ExpenseCrossPorts, ExpenseOptionsPort, ExpenseOwnerRead,
-    ExpensePreviewPort, OwnerFuture,
+    ExpensePreviewPort,
 };
 use super::domain::{
     ExpenseActor, ExpensePath, ExpenseTarget, command_key_required, invalid, not_found,
@@ -19,7 +19,6 @@ use erpx_platform_runtime_server::public::http_support::{
     routing::{get, post},
     serde_json,
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -48,8 +47,10 @@ pub struct ExpensePorts {
     pub cross: Arc<ExpenseCrossPorts>,
 }
 
+type Targets = BTreeMap<(String, String), (String, Arc<ExpensePorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (String, Arc<ExpensePorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -203,7 +204,7 @@ fn segments(path: &str) -> Result<Vec<String>, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (ExpenseTarget, Arc<ExpensePorts>)>,
-) -> Result<BTreeMap<(String, String), (String, Arc<ExpensePorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -233,7 +234,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(targets: BTreeMap<(String, String), (String, Arc<ExpensePorts>)>) -> Router {
+fn finish(targets: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/expenses/preview",
@@ -409,7 +410,7 @@ mod tests {
     use super::super::application::{
         ExpenseAiAllowedPort, ExpenseApprovalPort, ExpenseAttachmentsPort, ExpenseDepartmentPort,
         ExpenseHeartbeatPort, ExpensePayersPort, ExpensePreviewRoutePort, ExpenseProviderPort,
-        ExpensePurchasePort, StaffFacts,
+        ExpensePurchasePort, OwnerFuture, StaffFacts,
     };
     use super::super::domain::Decision;
     use super::*;

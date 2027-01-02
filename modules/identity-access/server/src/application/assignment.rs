@@ -42,8 +42,9 @@ fn receipt_value(
     {
         return Err(idempotency_conflict());
     }
+    let result_json = receipt.result_json.ok_or_else(readback_invalid)?;
     let parsed: AssignmentReceipt =
-        serde_json::from_str(&receipt.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(&result_json).map_err(|_| readback_invalid())?;
     if parsed.id != id || parsed.status != "revoked" || parsed.version < 2 {
         return Err(readback_invalid());
     }
@@ -200,7 +201,7 @@ pub async fn revoke_assignment<R: AssignmentRepository>(
     require_current(repository, actor, true, now).await?;
     let identity = revocation_identity(actor, key.as_str(), id, &input, REVOKE_OPERATION);
     let hash = repository.digest(&identity).await?;
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if hash.chars().count() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(readback_invalid().into());
     }
     if let Some(prior) = receipt_value(
@@ -234,7 +235,10 @@ pub async fn revoke_assignment<R: AssignmentRepository>(
     if actor.same_person_user(&row.user_id) || facts.same_person {
         return Err(self_access_change().into());
     }
-    if row.revoked_at.is_some() || row.version != input.expected_version {
+    if row.revoked_at.is_some()
+        || row.valid_until <= now
+        || row.version != input.expected_version
+    {
         return Err(assignment_changed().into());
     }
     if facts.recovery_member && !facts.other_recovery_administrator {
@@ -477,6 +481,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_expected_version_conflicts_without_committing() {
+        for expected_version in [2, 99] {
+            let mut repo = base("company");
+            let stale = AssignmentRevocation {
+                expected_version,
+                reason: "Administrator action".into(),
+            };
+            let error = revoke_assignment(
+                &mut repo,
+                &actor(&["iam.manage"], false),
+                &key(),
+                "assignment-target",
+                &stale,
+                NOW,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code(&error), "ASSIGNMENT_CHANGED");
+            assert!(repo.committed.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_assignment_conflicts_without_committing() {
+        for valid_until in [NOW - 1, NOW] {
+            let mut repo = base("company");
+            repo.target.as_mut().unwrap().valid_until = valid_until;
+            let error = revoke_assignment(
+                &mut repo,
+                &actor(&["iam.manage"], false),
+                &key(),
+                "assignment-target",
+                &input(),
+                NOW,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(code(&error), "ASSIGNMENT_CHANGED");
+            assert!(repo.committed.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_read_needs_no_expected_stamps() {
+        let mut repo = base("company");
+        let value = assignment_workspace(&mut repo, &actor(&["iam.read"], false), NOW)
+            .await
+            .unwrap();
+        assert_eq!(value["assignments"], json!([]));
+        assert_eq!(value["roles"], json!([]));
+        assert_eq!(value["evaluatedAt"], NOW);
+        assert_eq!(value["currentAssignmentId"], "assignment-actor");
+    }
+
+    #[tokio::test]
     async fn holding_actor_still_requires_the_row_company() {
         let mut repo = base("other-company");
         let error = revoke_assignment(
@@ -562,9 +621,11 @@ mod tests {
         );
         let snapshot = |authority: String| ReceiptSnapshot {
             request_hash: digest_of(&identity),
-            result_json: AssignmentReceipt::revoked("assignment-target".into(), 2)
-                .to_wire()
-                .to_string(),
+            result_json: Some(
+                AssignmentReceipt::revoked("assignment-target".into(), 2)
+                    .to_wire()
+                    .to_string(),
+            ),
             operation: REVOKE_OPERATION.to_owned(),
             actor_id: "actor".into(),
             record_id: "assignment-target".into(),

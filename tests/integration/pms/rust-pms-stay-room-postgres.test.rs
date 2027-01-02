@@ -568,6 +568,87 @@ async fn move_in_house_stay_supersedes_old_tasks_and_creates_departure_task() {
 }
 
 #[tokio::test]
+async fn move_with_incorrect_stay_identity_cannot_vacate_occupants_room() {
+    fixture::with_database(2, |holding| async move {
+        seed(&holding).await;
+        let mut tx = serializable(&holding).await;
+        lock_stay_room_sources(&mut tx).await.unwrap();
+
+        let mut wrong_version = command(
+            PmsStayRoomOperation::Move,
+            "stay-inhouse",
+            "room-new",
+            1,
+        );
+        wrong_version.expected_stay_version = Some(2);
+        let error = execute(
+            &mut tx,
+            &CommandKey::new("stay-move-wrong-stay").unwrap(),
+            &wrong_version,
+            5_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "PMS_VERSION_CONFLICT");
+
+        let wrong_stay = command(
+            PmsStayRoomOperation::Move,
+            "stay-missing",
+            "room-new",
+            1,
+        );
+        let error = execute(
+            &mut tx,
+            &CommandKey::new("stay-move-unknown-stay").unwrap(),
+            &wrong_stay,
+            5_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "PMS_RECORD_NOT_FOUND");
+
+        let occupant = json_value(
+            &mut tx,
+            "SELECT data_json FROM pms_records WHERE id=$1",
+            "stay-inhouse",
+        )
+        .await;
+        assert_eq!(occupant["roomId"], "room-old");
+        let room = json_value(
+            &mut tx,
+            "SELECT data_json FROM pms_records WHERE id=$1",
+            "room-old",
+        )
+        .await;
+        assert_eq!(room["cleanliness"], "clean");
+        assert_eq!(room["cleaningCycle"], 3);
+        assert_eq!(room["dnd"], true);
+        let task = json_value(
+            &mut tx,
+            "SELECT data_json FROM pms_records WHERE id=$1",
+            "task-old-open",
+        )
+        .await;
+        assert_eq!(task["state"], "pending");
+        let departures: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pms_records WHERE kind='task' AND data_json::jsonb->>'type'='departure'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(departures, 0);
+        let property_version: i64 =
+            sqlx::query_scalar("SELECT version FROM pms_properties WHERE id='property-1'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert_eq!(property_version, 1);
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn scope_transaction_lock_and_missing_facts_fail_closed() {
     fixture::with_database(2, |holding| async move {
         seed(&holding).await;

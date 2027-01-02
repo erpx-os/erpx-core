@@ -354,20 +354,33 @@ async fn replay_stored(
     Ok(Some(receipt.result_json))
 }
 
+struct ReceiptCommit<'a, T> {
+    operation: &'a str,
+    record_id: &'a str,
+    version: i64,
+    request_hash: &'a str,
+    command: &'a CommandKey,
+    now: i64,
+    result: &'a T,
+}
+
 async fn commit_receipt<T>(
     c: &mut PgConnection,
     actor: &FinancePeriodCloseCheckCommandActor,
-    operation: &str,
-    record_id: &str,
-    version: i64,
-    request_hash: &str,
-    command: &CommandKey,
-    now: i64,
-    result: &T,
+    input: ReceiptCommit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -644,13 +657,15 @@ pub async fn snapshot_period_close_checks(
     commit_receipt(
         c,
         actor,
-        SNAPSHOT_OPERATION,
-        period_id,
-        period.close_version,
-        &request_hash,
-        command,
-        now,
-        &result,
+        ReceiptCommit {
+            operation: SNAPSHOT_OPERATION,
+            record_id: period_id,
+            version: period.close_version,
+            request_hash: &request_hash,
+            command,
+            now,
+            result: &result,
+        },
     )
     .await
 }

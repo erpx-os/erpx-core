@@ -125,5 +125,9 @@ path = "../../../tests/unit/sales/rust-sales-notification-reconciliation-http.te
 name = "sales_notification_reconciliation_postgres"
 path = "../../../tests/integration/sales/rust-sales-notification-reconciliation-postgres.test.rs"
 
+[[test]]
+name = "sales_record_reads"
+path = "tests/record_reads.rs"
+
 [lints]
 workspace = true

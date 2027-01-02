@@ -31,10 +31,11 @@ type EmployeeRequest = RecordScope & {
     created_at: number;
     updated_at: number;
 };
-import {nativeDepartmentOverridePendingRequests} from './native-department-override-read/client';
+import {nativeDepartmentOverridePendingRequests, type NativePendingActor} from './native-department-override-read/client';
+export type {NativePendingActor};
 /** The owner executes the pending department-override statement on its Holding
  *  pool and returns typed rows. No TypeScript SQL or fallback remains for this
  *  family; the `db` argument stays for the out-of-owner callers. */
-export async function departmentOverridePendingRequests(db: SqlDatabase, companyId: string): Promise<EmployeeRequest[]> {
-  return nativeDepartmentOverridePendingRequests(companyId);
+export async function departmentOverridePendingRequests(db: SqlDatabase, companyId: string, actor: NativePendingActor): Promise<EmployeeRequest[]> {
+  return nativeDepartmentOverridePendingRequests(companyId, actor);
 }

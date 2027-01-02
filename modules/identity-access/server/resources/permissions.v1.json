@@ -1619,6 +1619,20 @@
     "namespace": "customer"
   },
   {
+    "id": "module.talent.read",
+    "label": "Open talent",
+    "module": "talent",
+    "roles": [
+      "holding_owner",
+      "hr_admin",
+      "people_manager"
+    ],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
     "id": "records.read",
     "label": "Read live module records",
     "module": "collaboration",
@@ -2232,6 +2246,32 @@
     "conditions": [
       "Saved workflow route, current staff eligibility, scope and independent person"
     ],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "workflow.graph.decide",
+    "label": "Decide assigned workflow approvals",
+    "module": "workflow",
+    "roles": [
+      "holding_owner"
+    ],
+    "conditions": [
+      "Assigned approver or pool; independent person"
+    ],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "workflow.graph.read",
+    "label": "View workflow graph runs",
+    "module": "workflow",
+    "roles": [
+      "holding_owner"
+    ],
+    "conditions": [],
     "risk": "normal",
     "availability": "live",
     "namespace": "customer"
@@ -3405,6 +3445,202 @@
     "namespace": "platform",
     "permittedScopes": [
       "platform"
+    ]
+  },
+  {
+    "id": "agent.menu.publish",
+    "label": "Publish supplementary menus",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.visible:*",
+    "label": "View granted supplementary menus",
+    "module": "agent",
+    "roles": [],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.records.read_all",
+    "label": "Read all supplementary menu records",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.records.write_all",
+    "label": "Write all supplementary menu records",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.money.read",
+    "label": "Read supplementary menu money fields",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.money.export",
+    "label": "Export supplementary menu money fields",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.money.write",
+    "label": "Write supplementary menu money fields",
+    "module": "agent",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "agent.menu.organization_approve",
+    "label": "Approve agent menu organization changes",
+    "module": "agent",
+    "roles": [],
+    "conditions": [
+      "Independent approver distinct from author"
+    ],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer",
+    "permittedScopes": [
+      "holding"
+    ]
+  },
+  {
+    "id": "catalogue.read",
+    "label": "View catalogue",
+    "module": "catalogue",
+    "roles": [],
+    "conditions": [],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.manage",
+    "label": "Manage installation pairings",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.app_grant.manage",
+    "label": "Manage per-app pair grants",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "pair.field_sharing.manage",
+    "label": "Manage pair field sharing policies",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer"
+  },
+  {
+    "id": "automation.cross_company.manage",
+    "label": "Manage automatic cross-company actions",
+    "module": "identity_access",
+    "roles": [
+      "holding_owner",
+      "it_admin"
+    ],
+    "conditions": [],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer",
+    "edition": "enterprise"
+  },
+  {
+    "id": "workspace.query.read",
+    "label": "Query workspace records",
+    "module": "collaboration",
+    "roles": [],
+    "conditions": [
+      "Company scope"
+    ],
+    "risk": "normal",
+    "availability": "live",
+    "namespace": "customer",
+    "permittedScopes": [
+      "holding"
+    ]
+  },
+  {
+    "id": "workspace.submission.write",
+    "label": "Submit workspace forms",
+    "module": "collaboration",
+    "roles": [],
+    "conditions": [
+      "Company scope"
+    ],
+    "risk": "privileged",
+    "availability": "live",
+    "namespace": "customer",
+    "permittedScopes": [
+      "holding"
     ]
   }
 ]

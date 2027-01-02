@@ -174,7 +174,10 @@ mod tests {
             updated_at: 300,
             job_title: "Service specialist".into(),
             candidate_name: "Anong Candidate".into(),
+            candidate_status: "active".into(),
             owner_eligible: true,
+            interview_starts_at: None,
+            interview_ends_at: None,
         }
     }
 
@@ -286,7 +289,9 @@ mod tests {
     async fn denial_propagates_without_reading() {
         let mut fake = Fake::new();
         let claimant = actor(&["records.read"]);
-        let error = talent_workspace(&mut fake, &claimant, NOW).await.unwrap_err();
+        let error = talent_workspace(&mut fake, &claimant, NOW)
+            .await
+            .unwrap_err();
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "TALENT_PRIVACY_FORBIDDEN");
         assert!(fake.calls.lock().unwrap().is_empty());

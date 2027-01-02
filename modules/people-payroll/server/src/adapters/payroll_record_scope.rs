@@ -148,10 +148,8 @@ fn authority(
     department: &str,
     permission: Option<&str>,
 ) -> (String, Vec<Option<String>>) {
-    if let Some(permission) = permission {
-        if !actor.has_permission(permission) {
-            return ("FALSE".to_owned(), Vec::new());
-        }
+    if let Some(permission) = permission && !actor.has_permission(permission) {
+        return ("FALSE".to_owned(), Vec::new());
     }
     let assignment = match permission {
         Some(permission) => format!(

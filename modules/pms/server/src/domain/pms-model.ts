@@ -379,6 +379,7 @@ type Item = {
     issued: number;
     laundry: number;
     lost: number;
+    fresh?: number;
 };
 type Movement = {
     itemId: string;

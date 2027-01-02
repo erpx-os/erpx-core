@@ -21,7 +21,7 @@ async function attachmentRuntimeReadiness(environment: AttachmentEnvironment) {
   const scanner = {
     ...scannerResult,
     ready:scannerResult.ready&&engineMatches,
-    error: !engineMatches ? "CLAMAV_ENGINE_VERSION_MISMATCH" : scannerResult.error && /^(?:CLAMD|CLAMAV|ERPX_CLAMD)_/.test(scannerResult.error)
+    error: !engineMatches ? "CLAMAV_ENGINE_VERSION_MISMATCH" : scannerResult.error && /^(?:CLAMD|CLAMAV|CLAMSCAN|ERPX_CLAMD|ERPX_CLAMSCAN|ERPX_CLAMAV)_/.test(scannerResult.error)
       ? scannerResult.error
       : scannerResult.error ? "CLAMD_UNAVAILABLE" : null,
   };

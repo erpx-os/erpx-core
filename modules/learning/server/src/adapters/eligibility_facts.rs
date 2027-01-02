@@ -13,13 +13,14 @@ use crate::application::eligibility_facts::{
     EligibilityReadRepository,
 };
 use crate::domain::eligibility_facts::{
-    BenefitConsumptionPlan, BenefitConsumptionReceipt, EligibilityCertificateRow,
-    EligibilityConsumptionRow, EligibilityScope,
+    BenefitConsumptionActor, BenefitConsumptionPlan, BenefitConsumptionReceipt,
+    EligibilityCertificateRow, EligibilityConsumptionRow, EligibilityScope,
 };
 use crate::domain::learning::{
-    CertificateRow, HandoffRow, ReceiptSnapshot, idempotency_conflict, readback_invalid,
-    source_invalid,
+    CertificateRow, HandoffRow, LearningActor, ReceiptSnapshot, idempotency_conflict,
+    readback_invalid, source_invalid,
 };
+use crate::domain::purchase_controls::LearningPurchaseControls;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::Row;
@@ -133,10 +134,33 @@ impl EligibilityReadRepository for PgLearning<'_> {
     ) -> EligibilityFuture<'a, Vec<EligibilityCertificateRow>, Self::Error> {
         Box::pin(async move { fetch_certificates(self, scope, person_id, eligibility_code).await })
     }
+
+    fn purchases<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        now: i64,
+    ) -> EligibilityFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.purchase_controls(actor, now).await
+        })
+    }
 }
 
 impl BenefitConsumptionRepository for PgLearning<'_> {
     type Error = PgTransactionError<BusinessError>;
+
+    fn purchases<'a>(
+        &'a mut self,
+        actor: &'a BenefitConsumptionActor,
+        now: i64,
+    ) -> EligibilityFuture<'a, Option<LearningPurchaseControls>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            self.purchase_controls_for_company(&actor.company_id, now)
+                .await
+        })
+    }
 
     fn benefit_certificate_rows<'a>(
         &'a mut self,

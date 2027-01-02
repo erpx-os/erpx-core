@@ -1,4 +1,3 @@
-//! Owner-local axum router for the three shared public route families.
 //!
 //! Every request is resolved by its exact `(Host, holding_slug)` target, its
 //! Origin, an allow-listed operation and a bounded JSON body. Execution happens
@@ -6,7 +5,7 @@
 //! SQL and never calls a TypeScript route.
 
 use super::application::{
-    NativeRouteBackend, RouteFuture, RouteReply, RouteRequest, missing_key, valid_key,
+    NativeRouteBackend, RouteReply, RouteRequest, missing_key, valid_key,
 };
 use super::domain::{
     IamOperation, LaneTarget, RouteCookie, RouteFamily, RouteInput, RouteMethod, iam_operation,
@@ -156,15 +155,10 @@ pub fn router_for_holdings_with_browser_selection(
             get(iam).post(iam),
         );
     let router = if browser_selection {
-        router
-            .route(
-                "/api/v1/holdings/{holding_slug}/assignments/active",
-                get(assignments_active).post(assignments_active),
-            )
-            .route(
-                "/api/v1/holdings/{holding_slug}/companies/active",
-                post(companies_active),
-            )
+        router.route(
+            "/api/v1/holdings/{holding_slug}/assignments/active",
+            get(assignments_active).post(assignments_active),
+        )
     } else {
         router
     };
@@ -179,10 +173,10 @@ fn valid_origin(origin: &str) -> bool {
         .is_some_and(|host| !host.is_empty() && !host.contains('/') && !host.contains('@'))
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: header::HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -197,11 +191,11 @@ fn target<'a>(
     state: &'a LaneState,
     headers: &HeaderMap,
     slug: &str,
-    family: RouteFamily,
+    _family: RouteFamily,
     method: RouteMethod,
 ) -> Result<&'a (LaneTarget, Arc<dyn NativeRouteBackend>), BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 255)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 255)
         .ok_or_else(missing)?;
     let found = state
         .targets
@@ -216,12 +210,7 @@ fn target<'a>(
                 "Use the registered Holding origin.",
             ));
         }
-    } else if method == RouteMethod::Post
-        && matches!(
-            family,
-            RouteFamily::AssignmentsActive | RouteFamily::CompaniesActive
-        )
-    {
+    } else if method == RouteMethod::Post {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "ORIGIN_FORBIDDEN",
@@ -360,24 +349,10 @@ async fn assignments_active(
     .await
 }
 
-async fn companies_active(
-    state: State<Arc<LaneState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    run(
-        state,
-        Path(slug),
-        request,
-        RouteFamily::CompaniesActive,
-        None,
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_lane_44::application::RouteFuture;
     use erpx_platform_runtime_server::public::http_support::serve;
     use std::net::SocketAddr;
 
@@ -389,7 +364,6 @@ mod tests {
                 let operation = match request.family {
                     RouteFamily::Iam => format!("{:?}", request.operation),
                     RouteFamily::AssignmentsActive => "assignments-active".to_owned(),
-                    RouteFamily::CompaniesActive => "companies-active".to_owned(),
                 };
                 let mut reply = RouteReply::data(json!({
                     "operation": operation,
@@ -410,14 +384,6 @@ mod tests {
                         value: "assignment-1".into(),
                         max_age: 31_536_000,
                         delete: false,
-                    });
-                }
-                if request.family == RouteFamily::CompaniesActive {
-                    reply = reply.with_cookie(RouteCookie {
-                        name: "erpx_company_h001".into(),
-                        value: String::new(),
-                        max_age: 0,
-                        delete: true,
                     });
                 }
                 Ok(reply)
@@ -478,7 +444,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_router_executes_all_three_families_with_payload_parity() {
+    async fn native_router_executes_assignments_and_iam_families_with_payload_parity() {
         let addr = serve_probe().await;
         let (status, body, headers) = http(
             addr,
@@ -508,7 +474,7 @@ mod tests {
         assert_eq!(body["data"]["key"], "active-role-key-1");
         assert_eq!(body["data"]["context"], "company-1");
 
-        let (status, body, headers) = http(
+        let (status, _, _) = http(
             addr,
             post(
                 "/api/v1/holdings/acme/companies/active",
@@ -517,11 +483,7 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, 200);
-        assert_eq!(body["data"]["family"], "CompaniesActive");
-        assert_eq!(body["data"]["body"]["companyId"], "company-2");
-        assert!(headers.contains("set-cookie: erpx_company_h001=;"));
-        assert!(headers.contains("Max-Age=0"));
+        assert_eq!(status, 404);
 
         let (status, body, text) = http(
             addr,
@@ -543,7 +505,7 @@ mod tests {
                 "Idempotency-Key: unknown-key-1\r\n",
                 404,
             ),
-            ("POST", "/api/v1/holdings/acme/companies/active", "", 422),
+            ("POST", "/api/v1/holdings/acme/companies/active", "", 404),
             ("POST", "/api/v1/holdings/acme/assignments/active", "", 200),
         ] {
             let (status, body, _) = http(addr, request(method, path, extra)).await;

@@ -347,9 +347,7 @@ impl<C: Clock + Send + Sync + 'static> OrganizationPositionService<C> {
                             position,
                             clock.as_ref(),
                         )
-                        .await
-                        .map_err(Error::from)
-                    })
+                        .await})
                 },
             )
             .await

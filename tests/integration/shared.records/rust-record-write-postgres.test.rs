@@ -6,7 +6,10 @@ mod review;
 
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
 use erpx_platform_composition::records::{RecordsBackend, RecordsConfiguration, RecordsService};
-use erpx_platform_composition::records_command::RecordsCommandService;
+use erpx_platform_composition::records_command::{
+    ArchiveRecordCommand, RecordsCommandService, ReferenceRecordCommand,
+    TransitionRecordCommand, UpdateRecordCommand,
+};
 use erpx_platform_composition::records_request_ai::{RequestAiConfiguration, RequestAiService};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, CompanyId, HoldingId};
@@ -127,7 +130,7 @@ async fn creates_one_record_with_receipt_audit_outbox_and_replay() {
             )
             .await
             .unwrap();
-        let id = format!("rec-support-records:create-1");
+        let id = "rec-support-records:create-1".to_string();
         assert_eq!(result.as_str(), CommandJson::from_serializable(&json!({"id": id})).unwrap().as_str());
         let row: (String, String, String, String, String, String, i64, String) = sqlx::query_as(
             "SELECT section_id,title,description,fields_json,company_id,created_by,version,status \
@@ -391,10 +394,12 @@ async fn updates_record_fields_with_version_cas_receipt_audit_outbox_and_replay(
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                update.clone(),
-                key("records:update-1"),
+                UpdateRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    update: update.clone(),
+                    key: key("records:update-1"),
+                },
             )
             .await
             .unwrap();
@@ -453,10 +458,12 @@ async fn updates_record_fields_with_version_cas_receipt_audit_outbox_and_replay(
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                update,
-                key("records:update-1"),
+                UpdateRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    update,
+                    key: key("records:update-1"),
+                },
             )
             .await
             .unwrap();
@@ -485,16 +492,18 @@ async fn updates_record_fields_with_version_cas_receipt_audit_outbox_and_replay(
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                UpdateRecordInput {
-                    expected_version: 1,
-                    fields: std::collections::BTreeMap::from([(
-                        "priority".into(),
-                        json!("urgent"),
-                    )]),
+                UpdateRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    update: UpdateRecordInput {
+                        expected_version: 1,
+                        fields: std::collections::BTreeMap::from([(
+                            "priority".into(),
+                            json!("urgent"),
+                        )]),
+                    },
+                    key: key("records:update-2"),
                 },
-                key("records:update-2"),
             )
             .await
             .unwrap_err();
@@ -508,13 +517,15 @@ async fn updates_record_fields_with_version_cas_receipt_audit_outbox_and_replay(
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                UpdateRecordInput {
-                    expected_version: 2,
-                    fields: std::collections::BTreeMap::from([("missing".into(), json!(true))]),
+                UpdateRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    update: UpdateRecordInput {
+                        expected_version: 2,
+                        fields: std::collections::BTreeMap::from([("missing".into(), json!(true))]),
+                    },
+                    key: key("records:update-3"),
                 },
-                key("records:update-3"),
             )
             .await
             .unwrap_err();
@@ -528,13 +539,15 @@ async fn updates_record_fields_with_version_cas_receipt_audit_outbox_and_replay(
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                UpdateRecordInput {
-                    expected_version: 2,
-                    fields: std::collections::BTreeMap::from([("priority".into(), json!("low"))]),
+                UpdateRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    update: UpdateRecordInput {
+                        expected_version: 2,
+                        fields: std::collections::BTreeMap::from([("priority".into(), json!("low"))]),
+                    },
+                    key: key("records:update-4"),
                 },
-                key("records:update-4"),
             )
             .await
             .unwrap_err();
@@ -608,12 +621,14 @@ async fn archives_record_with_version_cas_receipt_audit_outbox_and_replay() {
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                ArchiveRecordInput {
-                    expected_version: 9,
+                ArchiveRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    archive: ArchiveRecordInput {
+                        expected_version: 9,
+                    },
+                    key: key("records:archive-0"),
                 },
-                key("records:archive-0"),
             )
             .await
             .unwrap_err();
@@ -626,12 +641,14 @@ async fn archives_record_with_version_cas_receipt_audit_outbox_and_replay() {
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                ArchiveRecordInput {
-                    expected_version: 1,
+                ArchiveRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    archive: ArchiveRecordInput {
+                        expected_version: 1,
+                    },
+                    key: key("records:archive-1"),
                 },
-                key("records:archive-1"),
             )
             .await
             .unwrap();
@@ -687,12 +704,14 @@ async fn archives_record_with_version_cas_receipt_audit_outbox_and_replay() {
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                ArchiveRecordInput {
-                    expected_version: 1,
+                ArchiveRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    archive: ArchiveRecordInput {
+                        expected_version: 1,
+                    },
+                    key: key("records:archive-1"),
                 },
-                key("records:archive-1"),
             )
             .await
             .unwrap();
@@ -721,12 +740,14 @@ async fn archives_record_with_version_cas_receipt_audit_outbox_and_replay() {
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                ArchiveRecordInput {
-                    expected_version: 1,
+                ArchiveRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    archive: ArchiveRecordInput {
+                        expected_version: 1,
+                    },
+                    key: key("records:archive-2"),
                 },
-                key("records:archive-2"),
             )
             .await
             .unwrap_err();
@@ -743,12 +764,14 @@ async fn archives_record_with_version_cas_receipt_audit_outbox_and_replay() {
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                ArchiveRecordInput {
-                    expected_version: 2,
+                ArchiveRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    archive: ArchiveRecordInput {
+                        expected_version: 2,
+                    },
+                    key: key("records:archive-4"),
                 },
-                key("records:archive-4"),
             )
             .await
             .unwrap_err();
@@ -806,10 +829,12 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                reference.clone(),
-                key("records:reference-1"),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference: reference.clone(),
+                    key: key("records:reference-1"),
+                },
             )
             .await
             .unwrap();
@@ -863,10 +888,12 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                reference.clone(),
-                key("records:reference-1"),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference: reference.clone(),
+                    key: key("records:reference-1"),
+                },
             )
             .await
             .unwrap();
@@ -880,10 +907,12 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                reference.clone(),
-                key("records:reference-2"),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference: reference.clone(),
+                    key: key("records:reference-2"),
+                },
             )
             .await
             .unwrap();
@@ -904,14 +933,16 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                ReferenceRecordInput {
-                    target_module: "support".into(),
-                    target_id: host.clone(),
-                    kind: "dependsOn".into(),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference: ReferenceRecordInput {
+                        target_module: "support".into(),
+                        target_id: host.clone(),
+                        kind: "dependsOn".into(),
+                    },
+                    key: key("records:reference-3"),
                 },
-                key("records:reference-3"),
             )
             .await
             .unwrap_err();
@@ -925,14 +956,16 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                ReferenceRecordInput {
-                    target_module: "support".into(),
-                    target_id: "rec-support-missing".into(),
-                    kind: "dependsOn".into(),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference: ReferenceRecordInput {
+                        target_module: "support".into(),
+                        target_id: "rec-support-missing".into(),
+                        kind: "dependsOn".into(),
+                    },
+                    key: key("records:reference-4"),
                 },
-                key("records:reference-4"),
             )
             .await
             .unwrap_err();
@@ -967,10 +1000,12 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                reference.clone(),
-                key("records:reference-5"),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference: reference.clone(),
+                    key: key("records:reference-5"),
+                },
             )
             .await
             .unwrap_err();
@@ -984,10 +1019,12 @@ async fn adds_record_reference_with_edge_receipt_audit_outbox_replay_and_limit()
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                host.clone(),
-                reference,
-                key("records:reference-6"),
+                ReferenceRecordCommand {
+                    module_id: "support".into(),
+                    record_id: host.clone(),
+                    reference,
+                    key: key("records:reference-6"),
+                },
             )
             .await
             .unwrap_err();
@@ -1040,14 +1077,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                TransitionRecordInput {
-                    expected_version: 1,
-                    action: "submit".into(),
-                    note: "Ready for review".into(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 1,
+                        action: "submit".into(),
+                        note: "Ready for review".into(),
+                    },
+                    key: key("records:transition-submit"),
                 },
-                key("records:transition-submit"),
             )
             .await
             .unwrap();
@@ -1082,14 +1121,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                TransitionRecordInput {
-                    expected_version: 2,
-                    action: "approve".into(),
-                    note: "Reviewed".into(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 2,
+                        action: "approve".into(),
+                        note: "Reviewed".into(),
+                    },
+                    key: key("records:transition-approve"),
                 },
-                key("records:transition-approve"),
             )
             .await
             .unwrap();
@@ -1145,14 +1186,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                TransitionRecordInput {
-                    expected_version: 2,
-                    action: "approve".into(),
-                    note: "Reviewed".into(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 2,
+                        action: "approve".into(),
+                        note: "Reviewed".into(),
+                    },
+                    key: key("records:transition-approve"),
                 },
-                key("records:transition-approve"),
             )
             .await
             .unwrap();
@@ -1174,14 +1217,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                TransitionRecordInput {
-                    expected_version: 3,
-                    action: "complete".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 3,
+                        action: "complete".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-complete"),
                 },
-                key("records:transition-complete"),
             )
             .await
             .unwrap();
@@ -1197,14 +1242,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                id.clone(),
-                TransitionRecordInput {
-                    expected_version: 4,
-                    action: "reopen".into(),
-                    note: "Reopened".into(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 4,
+                        action: "reopen".into(),
+                        note: "Reopened".into(),
+                    },
+                    key: key("records:transition-reopen"),
                 },
-                key("records:transition-reopen"),
             )
             .await
             .unwrap();
@@ -1236,14 +1283,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                invalid_id.clone(),
-                TransitionRecordInput {
-                    expected_version: 1,
-                    action: "approve".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: invalid_id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 1,
+                        action: "approve".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-invalid-approve"),
                 },
-                key("records:transition-invalid-approve"),
             )
             .await
             .unwrap_err();
@@ -1256,14 +1305,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                invalid_id.clone(),
-                TransitionRecordInput {
-                    expected_version: 9,
-                    action: "submit".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: invalid_id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 9,
+                        action: "submit".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-stale"),
                 },
-                key("records:transition-stale"),
             )
             .await
             .unwrap_err();
@@ -1292,14 +1343,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                self_id.clone(),
-                TransitionRecordInput {
-                    expected_version: 1,
-                    action: "submit".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: self_id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 1,
+                        action: "submit".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-self-submit"),
                 },
-                key("records:transition-self-submit"),
             )
             .await
             .unwrap();
@@ -1311,14 +1364,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.reviewer_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                self_id.clone(),
-                TransitionRecordInput {
-                    expected_version: 2,
-                    action: "approve".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: self_id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 2,
+                        action: "approve".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-self-approve"),
                 },
-                key("records:transition-self-approve"),
             )
             .await
             .unwrap_err();
@@ -1347,14 +1402,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                no_review_id.clone(),
-                TransitionRecordInput {
-                    expected_version: 1,
-                    action: "submit".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: no_review_id.clone(),
+                    transition: TransitionRecordInput {
+                        expected_version: 1,
+                        action: "submit".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-no-review-submit"),
                 },
-                key("records:transition-no-review-submit"),
             )
             .await
             .unwrap();
@@ -1366,14 +1423,16 @@ async fn transitions_record_with_state_machine_review_guard_history_receipt_audi
                     let selection = p.maker_selection.clone();
                     move || Ok(selection)
                 },
-                "support".into(),
-                no_review_id,
-                TransitionRecordInput {
-                    expected_version: 2,
-                    action: "approve".into(),
-                    note: String::new(),
+                TransitionRecordCommand {
+                    module_id: "support".into(),
+                    record_id: no_review_id,
+                    transition: TransitionRecordInput {
+                        expected_version: 2,
+                        action: "approve".into(),
+                        note: String::new(),
+                    },
+                    key: key("records:transition-no-review-approve"),
                 },
-                key("records:transition-no-review-approve"),
             )
             .await
             .unwrap_err();

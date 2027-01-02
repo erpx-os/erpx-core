@@ -11,8 +11,8 @@ export type SnapshotHeader = { holding_id: string; ai_coverage: Coverage["ai"];
 export type MeterRow = {
   holding_id: string; month: string; source_key: string; company_id: string; company_name: string;
   branch_id: string | null; branch_name: string | null; meter_kind: "ai" | "storage";
-  funding_source: "erpx" | "byok" | "simulation" | "unknown";
-  pricing_status: "byok" | "simulation" | "unpriced";
+  funding_source: "erpx" | "byok" | "local" | "simulation" | "unknown";
+  pricing_status: "byok" | "local" | "simulation" | "unpriced";
   quantity: number; input_tokens: number; output_tokens: number;
   average_daily_bytes: number; active_at_period_end: boolean;
   request_status: "succeeded" | "failed" | null;

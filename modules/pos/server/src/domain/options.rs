@@ -108,10 +108,10 @@ pub fn select_modifiers(
                 .filter(|q| (1..=99).contains(q))
                 .ok_or_else(invalid)?,
         };
-        if let Some(ingredients) = raw.get("ingredients") {
-            if !ingredients.as_array().is_some_and(|rows| rows.len() <= 30) {
-                return Err(invalid());
-            }
+        if let Some(ingredients) = raw.get("ingredients")
+            && !ingredients.as_array().is_some_and(|rows| rows.len() <= 30)
+        {
+            return Err(invalid());
         }
         if choices
             .insert(

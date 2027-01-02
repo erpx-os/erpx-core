@@ -6,8 +6,8 @@
 //! state in that same unit.
 use crate::{
     adapters::legal_records_use_cases::{
-        LegalRecordsError, LegalRecordsFuture, LegalRecordsPorts, legal_command, legal_detail,
-        legal_export, legal_register,
+        LegalHoldSelection, LegalRecordsError, LegalRecordsFuture, LegalRecordsPorts,
+        legal_command, legal_detail, legal_export, legal_register,
     },
     domain::legal_records::*,
 };
@@ -150,12 +150,14 @@ impl<'c> PgLegalRecords<'c> {
         &mut self,
         actor: &LegalRecordsActor,
         item: &str,
+        requested: Option<&str>,
     ) -> Result<Vec<LegalHoldSource>, LegalRecordsError> {
         let rows = sqlx::query(
             "SELECT id,state,created_by,release_requested_by FROM legal_holds \
-             WHERE item_id=$1 ORDER BY created_at,id LIMIT $2",
+             WHERE item_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY CASE state WHEN 'release_requested' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,created_at,id LIMIT $3",
         )
         .bind(item)
+        .bind(requested)
         .bind(HOLD_LIMIT as i64)
         .fetch_all(&mut *self.connection)
         .await?;
@@ -198,34 +200,22 @@ impl<'c> PgLegalRecords<'c> {
 
     async fn receipt(
         &mut self,
+        actor: &LegalRecordsActor,
+        operation: &str,
+        item_id: &str,
         key: &str,
         request_hash: &str,
     ) -> Result<Option<Value>, LegalRecordsError> {
         let row = sqlx::query(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            "SELECT request_hash,operation,actor_id,record_id,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
         )
         .bind(key)
         .fetch_optional(&mut *self.connection)
         .await?;
         let Some(row) = row else { return Ok(None) };
-        let saved: String = row.try_get("request_hash")?;
-        if saved != request_hash {
-            return Err(conflict(
-                "IDEMPOTENCY_CONFLICT",
-                "This command key belongs to a different request.",
-            )
-            .into());
-        }
-        let raw: Option<String> = row.try_get("result_json")?;
-        raw.and_then(|value| serde_json::from_str(&value).ok())
-            .map(Some)
-            .ok_or_else(|| {
-                conflict(
-                    "IDEMPOTENCY_CONFLICT",
-                    "The retained result is unavailable.",
-                )
-                .into()
-            })
+        Ok(Some(receipt_result(
+            &row, actor, operation, item_id, request_hash,
+        )?))
     }
 
     async fn apply_effect(
@@ -422,7 +412,7 @@ impl<'c> PgLegalRecords<'c> {
             } => {
                 let row = sqlx::query(
                     "SELECT e.state,e.imported_by,e.approved_cycle::bigint approved_cycle,e.approved_hash,e.executed_hash,\
-                            i.kind,i.state item_state,\
+                            i.kind,i.state item_state,i.created_by item_creator,\
                             d.created_by document_author,d.checksum document_checksum,\
                             p.created_by approved_author,p.checksum approved_checksum,p.locked \
                      FROM legal_executed_copies e \
@@ -449,6 +439,7 @@ impl<'c> PgLegalRecords<'c> {
                 let item_state: String = row.try_get("item_state")?;
                 let document_author: String = row.try_get("document_author")?;
                 let approved_author: String = row.try_get("approved_author")?;
+                let item_creator: String = row.try_get("item_creator")?;
                 let document_checksum: String = row.try_get("document_checksum")?;
                 let approved_checksum: String = row.try_get("approved_checksum")?;
                 let approved_hash: String = row.try_get("approved_hash")?;
@@ -502,6 +493,7 @@ impl<'c> PgLegalRecords<'c> {
                     imported_by.as_str(),
                     document_author.as_str(),
                     approved_author.as_str(),
+                    item_creator.as_str(),
                 ] {
                     if self
                         .same_person(actor.user_id.as_str(), author, &actor.company_id)
@@ -599,7 +591,7 @@ impl<'c> PgLegalRecords<'c> {
                 if metadata
                     .get("signedDate")
                     .and_then(Value::as_str)
-                    .is_none_or(|value| value.len() != 10)
+                    .is_none_or(|value| value.chars().count() != 10)
                     || metadata
                         .get("parties")
                         .and_then(Value::as_array)
@@ -626,7 +618,7 @@ impl<'c> PgLegalRecords<'c> {
                     attachment_link_id,
                 )
                 .await?;
-                if evidence.checksum_sha256.len() != 64
+                if evidence.checksum_sha256.chars().count() != 64
                     || evidence.bytes < 1
                     || evidence.bytes > 10 * 1024 * 1024
                     || !matches!(
@@ -686,7 +678,7 @@ impl<'c> PgLegalRecords<'c> {
                     .into());
                 }
                 sqlx::query(
-                    "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,object_key,locked,created_by,created_at,attachment_link_id,attachment_source_id)                      VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,false,$9,$10,$11,$12)",
+                    "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,object_key,locked,created_by,created_at,attachment_link_id,attachment_source_id)                      VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,true,$9,$10,$11,$12)",
                 )
                 .bind(document_id)
                 .bind(&plan.item_id)
@@ -721,11 +713,13 @@ impl<'c> PgLegalRecords<'c> {
                     .bind(
                         &mut *self.connection,
                         &actor.company_id,
-                        actor.user_id.as_str(),
-                        command_id,
-                        "legal_executed_copy",
-                        executed_copy_id,
-                        self.now,
+                        erpx_files_server::public::legal_import_evidence::LegalImportBind {
+                            actor: actor.user_id.as_str(),
+                            command_key: command_id,
+                            binding_type: "legal_executed_copy",
+                            binding_id: executed_copy_id,
+                            now: self.now,
+                        },
                     )
                     .await?;
             }
@@ -758,7 +752,7 @@ impl<'c> PgLegalRecords<'c> {
                     attachment_link_id,
                 )
                 .await?;
-                if evidence.checksum_sha256.len() != 64
+                if evidence.checksum_sha256.chars().count() != 64
                     || evidence.bytes < 1
                     || evidence.bytes > 10 * 1024 * 1024
                     || !matches!(
@@ -802,11 +796,13 @@ impl<'c> PgLegalRecords<'c> {
                     .bind(
                         &mut *self.connection,
                         &actor.company_id,
-                        actor.user_id.as_str(),
-                        command_id,
-                        "legal_document",
-                        document_id,
-                        self.now,
+                        erpx_files_server::public::legal_import_evidence::LegalImportBind {
+                            actor: actor.user_id.as_str(),
+                            command_key: command_id,
+                            binding_type: "legal_document",
+                            binding_id: document_id,
+                            now: self.now,
+                        },
                     )
                     .await?;
             }
@@ -939,8 +935,8 @@ impl<'c> PgLegalRecords<'c> {
                             .into());
                         }
                     }
-                    if let Some(last) = last_author.as_deref() {
-                        if self.same_person(approver, last, &actor.company_id).await? {
+                    if let Some(last) = last_author.as_deref()
+                        && self.same_person(approver, last, &actor.company_id).await? {
                             return Err(BusinessError::new(
                                 FailureKind::Forbidden,
                                 "LEGAL_INDEPENDENT_REVIEW",
@@ -948,7 +944,6 @@ impl<'c> PgLegalRecords<'c> {
                             )
                             .into());
                         }
-                    }
                 }
                 for signer in signer_ids {
                     let access: bool = sqlx::query_scalar(
@@ -1626,7 +1621,7 @@ impl<'c> PgLegalRecords<'c> {
         request_hash: &str,
         plan: &LegalCommandPlan,
         result: &Value,
-    ) -> Result<(), LegalRecordsError> {
+    ) -> Result<Option<Value>, LegalRecordsError> {
         let authority = serde_json::to_string(&json!({
             "companyId": actor.company_id.as_str(),
             "branchId": actor.branch_id.as_ref().map(|value| value.as_str()),
@@ -1657,11 +1652,26 @@ impl<'c> PgLegalRecords<'c> {
         .await?
         .rows_affected();
         if inserted != 1 {
-            return Err(conflict(
-                "IDEMPOTENCY_CONFLICT",
-                "This command key belongs to a different request.",
+            let row = sqlx::query(
+                "SELECT request_hash,operation,actor_id,record_id,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
-            .into());
+            .bind(key)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            let Some(row) = row else {
+                return Err(conflict(
+                    "IDEMPOTENCY_CONFLICT",
+                    "This command key belongs to a different request.",
+                )
+                .into());
+            };
+            return Ok(Some(receipt_result(
+                &row,
+                actor,
+                &plan.operation,
+                &plan.item_id,
+                request_hash,
+            )?));
         }
         sqlx::query(
             "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
@@ -1699,13 +1709,98 @@ impl<'c> PgLegalRecords<'c> {
         .bind(key)
         .bind(&plan.operation)
         .bind(&plan.item_id)
-        .bind(i32_version(plan.next_version)?)
+        .bind(plan.next_version)
         .bind(payload)
         .bind(self.now)
         .execute(&mut *self.connection)
         .await?;
-        Ok(())
+        Ok(None)
     }
+}
+
+fn expected_operation(envelope: &LegalCommandEnvelope) -> String {
+    match envelope.action.as_str() {
+        "executed.review" => "legal.executed.review".to_owned(),
+        action => format!("legal.{action}"),
+    }
+}
+
+fn receipt_result(
+    row: &sqlx::postgres::PgRow,
+    actor: &LegalRecordsActor,
+    operation: &str,
+    item_id: &str,
+    request_hash: &str,
+) -> Result<Value, LegalRecordsError> {
+    let saved_hash: String = row.try_get("request_hash")?;
+    let saved_operation: String = row.try_get("operation")?;
+    let saved_actor: String = row.try_get("actor_id")?;
+    let saved_record: String = row.try_get("record_id")?;
+    let saved_authority: Option<String> = row.try_get("authority_json")?;
+    if let Some(error) = receipt_mismatch_error(
+        &saved_hash,
+        &saved_operation,
+        &saved_actor,
+        &saved_record,
+        saved_authority.as_deref(),
+        actor,
+        operation,
+        item_id,
+        request_hash,
+    ) {
+        return Err(error.into());
+    }
+    let raw: Option<String> = row.try_get("result_json")?;
+    raw.and_then(|value| serde_json::from_str(&value).ok())
+        .ok_or_else(|| {
+            conflict(
+                "IDEMPOTENCY_CONFLICT",
+                "The retained result is unavailable.",
+            )
+            .into()
+        })
+}
+
+fn receipt_mismatch_error(
+    saved_hash: &str,
+    saved_operation: &str,
+    saved_actor: &str,
+    saved_record: &str,
+    saved_authority: Option<&str>,
+    actor: &LegalRecordsActor,
+    operation: &str,
+    item_id: &str,
+    request_hash: &str,
+) -> Option<BusinessError> {
+    if !receipt_authority_matches(saved_authority, actor) {
+        return Some(not_found());
+    }
+    if saved_hash != request_hash
+        || saved_operation != operation
+        || saved_actor != actor.user_id.as_str()
+        || saved_record != item_id
+    {
+        return Some(conflict(
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        ));
+    }
+    None
+}
+
+fn receipt_authority_matches(stored: Option<&str>, actor: &LegalRecordsActor) -> bool {
+    let Some(value) = stored.and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
+        return false;
+    };
+    value.get("branchId").and_then(Value::as_str)
+        == actor.branch_id.as_ref().map(|id| id.as_str())
+        && value.get("departmentId").and_then(Value::as_str)
+            == actor.department_id.as_ref().map(|id| id.as_str())
+        && value.get("companyId").and_then(Value::as_str) == Some(actor.company_id.as_str())
+        && value.get("userId").and_then(Value::as_str) == Some(actor.user_id.as_str())
+        && value.get("assignmentId").and_then(Value::as_str)
+            == Some(actor.assignment_id.as_str())
+        && value.get("role").and_then(Value::as_str) == Some(actor.role.as_str())
 }
 
 fn i32_version(value: i64) -> Result<i32, LegalRecordsError> {
@@ -1938,13 +2033,15 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
                    AND ($3::text IS NULL OR t.branch_id=$3) \
                    AND ($4::text IS NULL OR t.department_id=$4) \
                    AND (t.classification='internal' OR EXISTS(SELECT 1 FROM legal_members lm WHERE lm.item_id=t.id AND lm.user_id=$5)) \
-                 ORDER BY l.target_id,l.relation LIMIT $6",
+                   AND ($6::text<>'legal_requester' OR (t.kind='request' AND t.created_by=$5)) \
+                 ORDER BY l.target_id,l.relation LIMIT $7",
             )
             .bind(id)
             .bind(actor.company_id.as_str())
             .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
             .bind(actor.department_id.as_ref().map(|value| value.as_str()))
             .bind(actor.user_id.as_str())
+            .bind(actor.role.as_str())
             .bind(DETAIL_LIMIT as i64)
             .fetch_all(&mut *self.connection)
             .await?
@@ -2144,6 +2241,32 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
                 .map(document)
                 .transpose()?
                 .ok_or_else(not_found)?;
+            let disposed = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM legal_disposals WHERE document_id=$1)",
+            )
+            .bind(&document.id)
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if disposed {
+                return Err(conflict(
+                    "LEGAL_DOCUMENT_DISPOSED",
+                    "Document content was destroyed under an approved retention policy. Metadata and destruction evidence remain.",
+                )
+                .into());
+            }
+            let destroying = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM legal_destructions WHERE item_id=$1 AND state='executing')",
+            )
+            .bind(&document.item_id)
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if destroying {
+                return Err(conflict(
+                    "LEGAL_RETENTION_FROZEN",
+                    "Document retention is in progress. Review or resume the preserved manifest before reading content.",
+                )
+                .into());
+            }
             let requires_provider =
                 document.object_key.is_none() && matches!(format, Some("pdf") | Some("docx"));
             if !requires_provider {
@@ -2250,12 +2373,16 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
 
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalRecordsActor,
+        envelope: &'a LegalCommandEnvelope,
         key: &'a str,
         request_hash: &'a str,
     ) -> LegalRecordsFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.transaction()?;
-            self.receipt(key, request_hash).await
+            let operation = expected_operation(envelope);
+            self.receipt(actor, &operation, &envelope.id, key, request_hash)
+                .await
         })
     }
 
@@ -2263,6 +2390,15 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
         &'a mut self,
         actor: &'a LegalRecordsActor,
         id: &'a str,
+    ) -> LegalRecordsFuture<'a, LegalCommandSource> {
+        self.source_selected(actor, id, LegalHoldSelection::All)
+    }
+
+    fn source_selected<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        id: &'a str,
+        selection: LegalHoldSelection,
     ) -> LegalRecordsFuture<'a, LegalCommandSource> {
         Box::pin(async move {
             self.transaction()?;
@@ -2290,7 +2426,7 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
             let enabled = self.enabled(actor.company_id.as_str()).await?;
             let editor = self.editor(id, actor.user_id.as_str()).await?;
             let frozen = self.frozen(id).await?;
-            let holds = self.hold_sources(actor, id).await?;
+            let holds = self.hold_sources(actor, id, selection.id()).await?;
             let documents = sqlx::query_scalar(
                 "SELECT id FROM legal_documents WHERE item_id=$1 ORDER BY version DESC LIMIT $2",
             )
@@ -2356,7 +2492,10 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('legal-files',0))")
                 .execute(&mut *self.connection)
                 .await?;
-            if let Some(prior) = self.receipt(key, request_hash).await? {
+            if let Some(prior) = self
+                .receipt(actor, &plan.operation, &plan.item_id, key, request_hash)
+                .await?
+            {
                 return Ok(prior);
             }
             let current: Option<(i64, String)> = sqlx::query_as(
@@ -2411,8 +2550,12 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
                     "The Legal command result is unavailable.",
                 )
             })?;
-            self.save_receipt(actor, key, request_hash, plan, &result)
-                .await?;
+            if let Some(prior) = self
+                .save_receipt(actor, key, request_hash, plan, &result)
+                .await?
+            {
+                return Ok(prior);
+            }
             Ok(result)
         })
     }
@@ -2659,5 +2802,104 @@ pub fn legal_records_business_error(error: LegalRecordsError) -> BusinessError {
             "LEGAL_UNAVAILABLE",
             "The Legal service is unavailable.",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::legal_records::{LegalCommandEnvelope, LegalRecordsActor};
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+    use std::collections::BTreeSet;
+
+    fn envelope(action: &str) -> LegalCommandEnvelope {
+        LegalCommandEnvelope {
+            action: action.to_owned(),
+            id: "item".to_owned(),
+            expected_version: 1,
+        }
+    }
+
+    fn actor() -> LegalRecordsActor {
+        LegalRecordsActor {
+            holding_id: HoldingId::new("holding").unwrap(),
+            holding_slug: "acme".to_owned(),
+            company_id: CompanyId::new("company").unwrap(),
+            user_id: UserId::new("user").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            branch_id: None,
+            department_id: None,
+            role: "legal_manager".to_owned(),
+            permissions: BTreeSet::new(),
+            actor_json: "{}".to_owned(),
+        }
+    }
+
+    #[test]
+    fn operation_mapping_preserves_valid_transition_retries() {
+        assert_eq!(expected_operation(&envelope("transition")), "legal.transition");
+        assert_eq!(expected_operation(&envelope("document")), "legal.document");
+        assert_eq!(
+            expected_operation(&envelope("executed.review")),
+            "legal.executed.review"
+        );
+    }
+
+    #[test]
+    fn receipt_authority_requires_the_exact_stored_actor() {
+        let stored = r#"{"companyId":"company","branchId":null,"departmentId":null,"role":"legal_manager","userId":"user","assignmentId":"assignment"}"#;
+        assert!(receipt_authority_matches(Some(stored), &actor()));
+        let mut foreign = actor();
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        assert!(!receipt_authority_matches(Some(stored), &foreign));
+        assert!(!receipt_authority_matches(None, &actor()));
+    }
+
+    #[test]
+    fn receipt_mismatch_hides_foreign_authority_and_conflicts_same_actor_scope() {
+        let stored = r#"{"companyId":"company","branchId":null,"departmentId":null,"role":"legal_manager","userId":"user","assignmentId":"assignment"}"#;
+        let mut foreign = actor();
+        foreign.company_id = CompanyId::new("other-company").unwrap();
+        let hidden = receipt_mismatch_error(
+            "hash",
+            "legal.transition",
+            "user",
+            "item",
+            Some(stored),
+            &foreign,
+            "legal.transition",
+            "item",
+            "different-hash",
+        )
+        .unwrap();
+        assert_eq!(hidden.kind, FailureKind::NotFound);
+        assert_eq!(hidden.code, "LEGAL_NOT_FOUND");
+        assert_eq!(hidden, not_found());
+        let conflicted = receipt_mismatch_error(
+            "hash",
+            "legal.transition",
+            "user",
+            "item",
+            Some(stored),
+            &actor(),
+            "legal.transition",
+            "item",
+            "different-hash",
+        )
+        .unwrap();
+        assert_eq!(conflicted.kind, FailureKind::Conflict);
+        assert_eq!(conflicted.code, "IDEMPOTENCY_CONFLICT");
+        assert!(receipt_mismatch_error(
+            "hash",
+            "legal.transition",
+            "user",
+            "item",
+            Some(stored),
+            &actor(),
+            "legal.transition",
+            "item",
+            "hash",
+        )
+        .is_none());
     }
 }

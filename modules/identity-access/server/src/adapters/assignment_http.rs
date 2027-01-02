@@ -26,6 +26,14 @@ use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 32 * 1024;
+const SCOPE_HEADERS: [&str; 6] = [
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+    "x-erpx-context-company",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment",
+    "x-erpx-context-assignment-version",
+];
 
 pub type IamAssignmentHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -149,6 +157,15 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         .map(|value| value.to_str().map_err(|_| malformed()))
         .transpose()
 }
+fn ensure_unique_scope_headers(
+    headers: &HeaderMap,
+    names: &[&'static str],
+) -> Result<(), BusinessError> {
+    for &name in names {
+        unique_header(headers, HeaderName::from_static(name))?;
+    }
+    Ok(())
+}
 fn valid_origin(origin: &str) -> bool {
     origin.strip_prefix("https://").is_some_and(|rest| {
         let (host, port) = match rest.rsplit_once(':') {
@@ -160,7 +177,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -168,7 +185,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -348,6 +365,18 @@ async fn platform_revoke(
         if !valid_id(&assignment_id) {
             return Err(missing());
         }
+        ensure_unique_scope_headers(
+            request.headers(),
+            &[
+                "x-erpx-workspace-branch",
+                "x-erpx-workspace-department",
+                "x-erpx-context-company",
+                "x-erpx-context-revision",
+                "x-erpx-context-assignment",
+                "x-erpx-context-assignment-version",
+                "x-erpx-platform-assignment",
+            ],
+        )?;
         let key = strict_key(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
@@ -410,6 +439,7 @@ async fn revoke(
         if !valid_id(&assignment_id) {
             return Err(missing());
         }
+        ensure_unique_scope_headers(request.headers(), &SCOPE_HEADERS)?;
         let key = strict_key(request.headers())?;
         let headers = request.headers().clone();
         let body = strict_body(request).await?;
@@ -558,6 +588,51 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body, MALFORMED);
+    }
+
+    #[tokio::test]
+    async fn revoke_rejects_duplicate_scope_headers_before_the_backend() {
+        for (name, values) in [
+            ("x-erpx-workspace-department", ["sales", "people"]),
+            ("x-erpx-workspace-department", ["sales", "sales"]),
+            ("x-erpx-workspace-branch", ["main", "north"]),
+            ("x-erpx-context-company", ["co-1", "co-2"]),
+            ("x-erpx-context-revision", ["7", "8"]),
+            ("x-erpx-context-assignment", ["grant-a", "grant-b"]),
+            ("x-erpx-context-assignment-version", ["3", "4"]),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri(REVOKE)
+                .header(header::HOST, "acme.example.test")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "assignment-key-1")
+                .header(name, values[0])
+                .header(name, values[1])
+                .body(Body::from("{\"expectedVersion\":1,\"reason\":\"Withdraw\"}"))
+                .unwrap();
+            let (status, _, body) = call(request).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert_eq!(body, MALFORMED, "{name}");
+        }
+
+        let (status, _, _) = call(request(
+            "POST",
+            REVOKE,
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "assignment-key-1"),
+                ("x-erpx-workspace-branch", "main"),
+                ("x-erpx-workspace-department", "sales"),
+                ("x-erpx-context-company", "co-1"),
+                ("x-erpx-context-revision", "7"),
+                ("x-erpx-context-assignment", "grant-a"),
+                ("x-erpx-context-assignment-version", "3"),
+            ],
+            "{\"expectedVersion\":1,\"reason\":\"Withdraw\"}",
+        ))
+        .await;
+        assert_eq!(status, StatusCode::OK);
     }
 
     #[tokio::test]
@@ -746,6 +821,26 @@ mod tests {
             vec!["revoke|platform.example.test|assignment-1|2|Withdraw|platform-revoke-key-1",]
         );
 
+        let (status, _, _) = call_router(
+            router.clone(),
+            platform_request(
+                "POST",
+                PREVOKE,
+                &[
+                    ("origin", "https://platform.example.test"),
+                    ("content-type", "application/json"),
+                    ("idempotency-key", "platform-revoke-key-1"),
+                    ("x-erpx-workspace-branch", "main"),
+                    ("x-erpx-workspace-department", "sales"),
+                    ("x-erpx-platform-assignment", "grant-a"),
+                ],
+                REVOKE_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
         let (status, headers, body) =
             call_router(router, platform_request("GET", PREVOKE, &[], "")).await;
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
@@ -860,6 +955,29 @@ mod tests {
         let (status, _, body) = call_router(router.clone(), oversized).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body, MALFORMED);
+
+        for (name, values) in [
+            ("x-erpx-workspace-department", ["sales", "people"]),
+            ("x-erpx-workspace-department", ["sales", "sales"]),
+            ("x-erpx-workspace-branch", ["main", "north"]),
+            ("x-erpx-context-revision", ["7", "8"]),
+            ("x-erpx-platform-assignment", ["grant-a", "grant-b"]),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri(PREVOKE)
+                .header(header::HOST, "platform.example.test")
+                .header("origin", "https://platform.example.test")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "platform-revoke-key-1")
+                .header(name, values[0])
+                .header(name, values[1])
+                .body(Body::from(REVOKE_BODY))
+                .unwrap();
+            let (status, _, body) = call_router(router.clone(), request).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+            assert_eq!(body, MALFORMED, "{name}");
+        }
 
         assert!(seen.lock().unwrap().is_empty());
 

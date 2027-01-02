@@ -7,9 +7,9 @@ import type {WorkContext} from "@erpx/identity-access-server/public/authorizatio
 import type {AttachmentOperation} from "@erpx/files-server/public/attachments/types";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {readPurchasedAccesses, checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {commerceFinanceSourceReadLocks} from "@erpx/commerce-server/public/finance-record-sources";
-import {maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/adapters/finance-record-sources";
+import {maintenanceFinanceSourceReadLocks} from "@erpx/maintenance-server/public/finance-record-sources";
 import {inventoryFinanceSourceReadLocks} from "@erpx/inventory-server/public/finance-record-sources";
 import {iamMutationGuards} from "@erpx/identity-access-server/public/iam-store";
 import {assertionPlan} from "@erpx/workflow-server/public/command-assertions";

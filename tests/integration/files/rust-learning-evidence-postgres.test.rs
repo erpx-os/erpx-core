@@ -10,10 +10,15 @@ use erpx_learning_server::public::learning::{
     LearningEvidenceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, MigrationTrack, load_migrations, migrate_database,
+    DatabasePool, MigrationTrack, PgTransactionError, PgWorkFuture, load_migrations,
+    migrate_database,
 };
-use erpx_platform_shared_server::public::{CompanyId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use sqlx::PgConnection;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -217,6 +222,128 @@ async fn require_current_detects_late_set_tampering() {
             .err()
             .unwrap();
         assert_eq!(error.code, "ATTACHMENT_BINDING_CHANGED");
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn foreign_course_authority_gains_no_evidence_binding_or_attachment_content() {
+    use erpx_files_server::public::attachment_content::{
+        AttachmentContentAuthority, ContentFacts, ContentVariant, PgContentPorts, ReadCanonical,
+        ReadContent, read_attachment_content, read_canonical_attachment_content,
+    };
+    use erpx_files_server::public::canonical_original::OriginalByteStore;
+
+    struct ForeignCourseAuthority(Arc<AtomicUsize>);
+    impl AttachmentContentAuthority for ForeignCourseAuthority {
+        fn authorize<'a>(
+            &'a self,
+            _: &'a mut PgConnection,
+            _: &'a ContentFacts,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    struct CountingStore(Arc<AtomicUsize>);
+    impl OriginalByteStore for CountingStore {
+        async fn read_verified(
+            &self,
+            _: &str,
+            size: usize,
+            _: &str,
+            _: usize,
+        ) -> Result<Vec<u8>, BusinessError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; size])
+        }
+    }
+
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) \
+             VALUES('foreign','company','foreign','Foreign',NULL,'foreign',NULL,'active',1);\
+             INSERT INTO learning_courses(id,company_id,title,description,provider,duration_minutes,status,created_by,version,created_at,updated_at) \
+             VALUES('course-foreign','foreign','Foreign Safety','Foreign course','Provider',30,'published','fixture',1,0,0);\
+             INSERT INTO learning_assignments(id,company_id,branch_id,department_id,course_id,course_version,learner_id,due_date,status,created_by,version,created_at,updated_at) \
+             VALUES('assignment-foreign','foreign','foreign',NULL,'course-foreign',1,'foreign-learner','2026-12-01','assigned','fixture',3,0,0);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        let mut foreign = PgLearningEvidence::new(
+            CompanyId::new("foreign").unwrap(),
+            "foreign-learner".into(),
+            None,
+            None,
+            TimestampMillis::new(NOW),
+        );
+        let error = foreign
+            .prepare(&mut tx, request("completion"))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "ATTACHMENT_SET_NOT_FOUND");
+        let state: (String, String) = sqlx::query_as(
+            "SELECT s.state,l.state FROM attachment_sets s \
+             JOIN attachment_links l ON l.set_id=s.id WHERE s.id='set-completion'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(state, ("draft".into(), "draft".into()));
+        tx.rollback().await.unwrap();
+
+        let authority_calls = Arc::new(AtomicUsize::new(0));
+        let store_calls = Arc::new(AtomicUsize::new(0));
+        let ports = PgContentPorts::new(ForeignCourseAuthority(authority_calls.clone()));
+        let store = CountingStore(store_calls.clone());
+        let mut tx = pool.raw().begin().await.unwrap();
+        let error = read_attachment_content(
+            &mut *tx,
+            &ports,
+            &store,
+            ReadContent {
+                company_id: "foreign",
+                user_id: "foreign-learner",
+                link_id: "link-completion",
+                variant: ContentVariant::Original,
+                now: NOW,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "ATTACHMENT_LINK_NOT_FOUND"));
+        let error = read_canonical_attachment_content(
+            &mut *tx,
+            &ports,
+            &store,
+            ReadCanonical {
+                company_id: "foreign",
+                user_id: "foreign-learner",
+                attachment_id: "attachment-1",
+                variant: ContentVariant::Original,
+                now: NOW,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, PgTransactionError::Business(ref error) if error.code == "NOT_FOUND"));
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store_calls.load(Ordering::SeqCst), 0);
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM attachment_access_events WHERE attachment_id='attachment-1'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(audit, 0);
         tx.rollback().await.unwrap();
     })
     .await;

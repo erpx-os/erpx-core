@@ -1,36 +1,3 @@
-//! Production `ExpenseCommandPort` for the native R3 expenses ingress.
-//!
-//! One serializable Holding unit per command: the sealed actor is
-//! resolved by composition, [`PgExpenseCommand`] owns the People rows
-//! plus the command receipt/audit/outbox ledger, and the retained
-//! `application::expense` use cases own per-branch ordering (policy,
-//! replay, optimistic versions, stage plans). Staff and spending
-//! route are People-owned and bridged here on the caller's
-//! connection; Workflow approval, Files evidence and Finance
-//! settlement stay composition ports behind factories, exactly as
-//! the leave backend binds its cross ports
-//! (`native_r3_leave_requests::backend`). The default constructor
-//! binds the fail-closed `No*` ports, so an unbound command port
-//! fails every cross-owner write with its exact
-//! `EXPENSE_*_PORT_UNAVAILABLE` code instead of fabricating
-//! effects. The production mount binds the real bridges behind
-//! the same factories:
-//! - approval open/prepare/apply/close — composition forwards
-//!   1:1 to the Workflow owner writes (`open_owner_approval`,
-//!   `prepare_owner_decision_override` /
-//!   `prepare_owner_decision_with_evidence`,
-//!   `close_owner_approvals`); view/payers stay owner-local
-//!   reads in `bridges`/`cross_ports`.
-//! - evidence facts/binding/removal/promotion — owner-local
-//!   facts over the Files attachment rows plus the real Pg
-//!   remove/promote ports in `bridges`.
-//! - settlement payable/post/confirm/reverse — composition
-//!   forwards 1:1 to the Finance-owned settlement fns on the
-//!   caller's unit; the Finance journal/invoice writes stay
-//!   with the finance owner.
-//! Remaining gap: pooled-step non-override decision evidence
-//! (see `bridges`) is the one branch still failing closed on
-//! the mounted path.
 
 use super::application::{ExpenseCommandPort, OwnerFuture};
 use super::domain::{Decision, ExpenseActor, ExpensePath, invalid, not_found};
@@ -38,7 +5,7 @@ use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use super::postgres::renumber;
 use crate::adapters::expense::PgExpenseCommand;
 use crate::adapters::expense_ports::PgExpenseDepartmentPort;
-use crate::adapters::expense_route::{SpendingKind, expense_route};
+use crate::adapters::expense_route::{ExpenseRouteRequest, SpendingKind, expense_route};
 use crate::adapters::native_read_sql as rd;
 use crate::adapters::staff_facts::staff_people;
 use crate::application::expense as app;
@@ -215,12 +182,14 @@ impl app::ExpenseRoutePort for PgExpenseCommandRoute {
             let route = expense_route(
                 connection,
                 &mut department,
-                company_id,
-                claimant_user_id,
-                prepared_by,
-                false,
-                kind,
-                TimestampMillis::new(now_ms()),
+                ExpenseRouteRequest {
+                    company_id,
+                    user_id: claimant_user_id,
+                    excluded: prepared_by,
+                    department_only: false,
+                    kind,
+                    now: TimestampMillis::new(now_ms()),
+                },
             )
             .await
             .map_err(|error| match error {
@@ -417,9 +386,9 @@ where
         let value = match path {
             ExpensePath::Root => write_json(
                 app::save_expense(
-                    &workforce,
+                    workforce,
                     None,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut staff,
@@ -429,9 +398,9 @@ where
             )?,
             ExpensePath::Detail(id) => write_json(
                 app::save_expense(
-                    &workforce,
+                    workforce,
                     Some(id),
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut staff,
@@ -440,10 +409,10 @@ where
                 .await?,
             )?,
             ExpensePath::Submit(id) => {
-                let body = with_field(&body, "action", "submit");
+                let body = with_field(body, "action", "submit");
                 write_json(
                     app::submit_expense(
-                        &workforce,
+                        workforce,
                         id,
                         &body,
                         &command_key,
@@ -459,9 +428,9 @@ where
             }
             ExpensePath::Accounting(id) => write_json(
                 app::save_expense_accounting(
-                    &workforce,
+                    workforce,
                     id,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut approval_port,
@@ -471,9 +440,9 @@ where
             )?,
             ExpensePath::Payments(id) => write_json(
                 app::prepare_expense_payment(
-                    &workforce,
+                    workforce,
                     id,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut approval_port,
@@ -483,10 +452,10 @@ where
             )?,
             ExpensePath::PaymentSave(expense_id, draft_id) => write_json(
                 app::save_expense_payment(
-                    &workforce,
+                    workforce,
                     expense_id,
                     draft_id,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut approval_port,
@@ -498,10 +467,10 @@ where
             )?,
             ExpensePath::PaymentCancel(expense_id, draft_id) => write_json(
                 app::cancel_expense_payment(
-                    &workforce,
+                    workforce,
                     expense_id,
                     draft_id,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut approval_port,
@@ -520,9 +489,9 @@ where
                 }
                 write_json(
                     app::confirm_expense_payment(
-                        &workforce,
+                        workforce,
                         draft_id,
-                        &body,
+                        body,
                         &command_key,
                         &mut repo,
                         &mut approval_port,
@@ -535,10 +504,10 @@ where
                 )?
             }
             ExpensePath::PaymentSlipRevoke(expense_id, draft_id, attachment_id) => {
-                let body = with_field(&body, "attachmentId", attachment_id);
+                let body = with_field(body, "attachmentId", attachment_id);
                 write_json(
                     app::remove_payment_slip(
-                        &workforce,
+                        workforce,
                         expense_id,
                         draft_id,
                         &body,
@@ -553,9 +522,9 @@ where
             }
             ExpensePath::Decision(id, super::domain::Decision::Approve) => write_json(
                 app::decide_expense(
-                    &workforce,
+                    workforce,
                     id,
-                    &body,
+                    body,
                     &command_key,
                     true,
                     &mut repo,
@@ -566,9 +535,9 @@ where
             )?,
             ExpensePath::Decision(id, super::domain::Decision::Reject) => write_json(
                 app::decide_expense(
-                    &workforce,
+                    workforce,
                     id,
-                    &body,
+                    body,
                     &command_key,
                     false,
                     &mut repo,
@@ -578,10 +547,10 @@ where
                 .await?,
             )?,
             ExpensePath::Decision(id, super::domain::Decision::Cancel) => {
-                let body = with_field(&body, "action", "cancel");
+                let body = with_field(body, "action", "cancel");
                 write_json(
                     app::cancel_expense(
-                        &workforce,
+                        workforce,
                         id,
                         &body,
                         &command_key,
@@ -594,9 +563,9 @@ where
             }
             ExpensePath::Reverse(id) => write_json(
                 app::reverse_expense(
-                    &workforce,
+                    workforce,
                     id,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut settlement_port,
@@ -606,9 +575,9 @@ where
             )?,
             ExpensePath::Post(id) => write_json(
                 app::post_expense(
-                    &workforce,
+                    workforce,
                     id,
-                    &body,
+                    body,
                     &command_key,
                     &mut repo,
                     &mut evidence_port,
@@ -618,10 +587,10 @@ where
                 .await?,
             )?,
             ExpensePath::AttachmentRevoke(id, attachment_id) => {
-                let body = with_field(&body, "attachmentId", attachment_id);
+                let body = with_field(body, "attachmentId", attachment_id);
                 write_json(
                     app::remove_expense_attachment(
-                        &workforce,
+                        workforce,
                         id,
                         &body,
                         &command_key,

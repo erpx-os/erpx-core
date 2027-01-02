@@ -248,7 +248,9 @@ impl PreparedServicePartsPosting {
         if values.iter().any(|value| value.is_empty())
             || values
                 .iter()
-                .try_fold(0usize, |total, value| total.checked_add(value.len()))
+                .try_fold(0usize, |total, value| {
+                    total.checked_add(value.chars().count())
+                })
                 .is_none_or(|bytes| bytes > 2 * 1024 * 1024)
         {
             return Err(invalid());

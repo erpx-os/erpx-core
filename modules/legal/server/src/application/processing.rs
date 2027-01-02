@@ -61,7 +61,7 @@ pub async fn queue_legal_processing<Ports: LegalProcessingCommandPorts>(
         return Err(scope_error().into());
     }
     let snapshot = &prepared.authority.actor_snapshot_json;
-    if snapshot.len() > PROCESSING_ACTOR_LIMIT
+    if snapshot.chars().count() > PROCESSING_ACTOR_LIMIT
         || !serde_json::from_str::<serde_json::Value>(snapshot).is_ok_and(|value| value.is_object())
     {
         return Err(BusinessError::invalid(

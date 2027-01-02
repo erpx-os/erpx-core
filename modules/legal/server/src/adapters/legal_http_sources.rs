@@ -189,7 +189,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -354,8 +354,7 @@ async fn command(
     let target_ok = state
         .service
         .targets
-        .get(&(host.to_owned(), holding_slug.clone()))
-        .is_some();
+        .contains_key(&(host.to_owned(), holding_slug.clone()));
     if !target_ok {
         return error_response(BusinessError::new(
             FailureKind::NotFound,
@@ -375,7 +374,7 @@ async fn command(
     };
     state
         .service
-        .command(&host, &holding_slug, &headers, &body)
+        .command(host, &holding_slug, &headers, &body)
         .await
 }
 

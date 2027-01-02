@@ -4,8 +4,8 @@ use super::application::{
     PostingReferencesRead, PostingReferencesReadFuture, StockHistoryRead, StockHistoryReadFuture,
 };
 use super::domain::{
-    PostingReferencesFacts, PostingRow, StockHistoryFacts, POSTING_REFERENCES_SQL,
-    STOCK_HISTORY_SQL, project,
+    POSTING_REFERENCES_SQL, PostingReferencesFacts, PostingRow, STOCK_HISTORY_SQL,
+    StockHistoryFacts, project,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -97,11 +97,21 @@ impl PostingReferencesRead for PgLane28Read {
                         .map(|row| {
                             Ok(PostingRow {
                                 id: row.try_get::<String, _>("id").map_err(|_| unavailable())?,
-                                order_id: row.try_get::<String, _>("order_id").map_err(|_| unavailable())?,
-                                journal_id: row.try_get::<String, _>("journal_id").map_err(|_| unavailable())?,
-                                amount_minor: row.try_get::<i64, _>("amount_minor").map_err(|_| unavailable())?,
-                                image: row.try_get::<String, _>("image").map_err(|_| unavailable())?,
-                                proven: row.try_get::<bool, _>("proven").map_err(|_| unavailable())?,
+                                order_id: row
+                                    .try_get::<String, _>("order_id")
+                                    .map_err(|_| unavailable())?,
+                                journal_id: row
+                                    .try_get::<String, _>("journal_id")
+                                    .map_err(|_| unavailable())?,
+                                amount_minor: row
+                                    .try_get::<i64, _>("amount_minor")
+                                    .map_err(|_| unavailable())?,
+                                image: row
+                                    .try_get::<String, _>("image")
+                                    .map_err(|_| unavailable())?,
+                                proven: row
+                                    .try_get::<bool, _>("proven")
+                                    .map_err(|_| unavailable())?,
                             })
                         })
                         .collect::<Result<Vec<_>, Error>>()?;

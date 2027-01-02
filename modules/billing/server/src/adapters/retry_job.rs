@@ -16,6 +16,21 @@ use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
+const REQUEUE_JOB_SQL: &str = "UPDATE billing_jobs SET state='pending',next_at=$2,last_error=NULL \
+    WHERE id=$1 AND holding_id=$3 AND state IN ('pending','attention')";
+const RETRY_INBOX_SQL: &str = "UPDATE stripe_inbox SET next_at=$2,last_error=NULL WHERE id=$1 AND state='pending' \
+    AND payload_json::jsonb #>> '{data,object,customer}'=(\
+      SELECT customer_id FROM billing_accounts WHERE holding_id=$3\
+    ) RETURNING id";
+
+fn retryable(state: &str) -> bool {
+    matches!(state, "pending" | "attention")
+}
+
+fn command_lock_key(key: &str) -> String {
+    format!("billing-command:{key}")
+}
+
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "JOB_MISSING", "Job not found.")
 }
@@ -73,7 +88,7 @@ async fn run(
         return Err(unavailable().into());
     }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(command.key.as_str())
+        .bind(command_lock_key(command.key.as_str()))
         .execute(&mut *connection)
         .await?;
     let receipt =
@@ -101,7 +116,7 @@ async fn run(
         return Err(account_required().into());
     }
     let job = sqlx::query(
-        "SELECT id,last_error FROM billing_jobs WHERE id=$1 AND holding_id=$2 FOR UPDATE",
+        "SELECT id,state,last_error FROM billing_jobs WHERE id=$1 AND holding_id=$2 FOR UPDATE",
     )
     .bind(&command.job_id)
     .bind(target.as_str())
@@ -109,33 +124,36 @@ async fn run(
     .await?;
     let mut job_id: Option<String> = None;
     if let Some(job) = job {
+        let state: String = job.try_get("state")?;
+        if !retryable(&state) {
+            return Err(missing().into());
+        }
         let last_error: Option<String> = job.try_get("last_error")?;
         if last_error.as_deref() == Some("IDEMPOTENCY_WINDOW_EXPIRED") {
             return Err(reconciliation_required().into());
         }
         job_id = Some(job.try_get("id")?);
     } else {
-        let updated = sqlx::query(
-            "UPDATE stripe_inbox SET next_at=$2 WHERE id=$1 AND state='pending' \
-             AND payload_json::jsonb #>> '{data,object,customer}'=(\
-               SELECT customer_id FROM billing_accounts WHERE holding_id=$3\
-             ) RETURNING id",
-        )
-        .bind(&command.job_id)
-        .bind(now.get())
-        .bind(target.as_str())
-        .fetch_optional(&mut *connection)
-        .await?;
+        let updated = sqlx::query(RETRY_INBOX_SQL)
+            .bind(&command.job_id)
+            .bind(now.get())
+            .bind(target.as_str())
+            .fetch_optional(&mut *connection)
+            .await?;
         if updated.is_none() {
             return Err(missing().into());
         }
     }
     if let Some(job_id) = job_id {
-        sqlx::query("UPDATE billing_jobs SET state='pending',next_at=$2 WHERE id=$1")
+        let requeued = sqlx::query(REQUEUE_JOB_SQL)
             .bind(&job_id)
             .bind(now.get())
+            .bind(target.as_str())
             .execute(&mut *connection)
             .await?;
+        if requeued.rows_affected() != 1 {
+            return Err(missing().into());
+        }
     }
     sqlx::query("UPDATE billing_accounts SET version=version+1 WHERE holding_id=$1")
         .bind(target.as_str())
@@ -195,4 +213,33 @@ pub fn retry_job_command(
 
 pub fn retry_job_id(value: &str) -> Result<erpx_platform_shared_server::public::RecordId, BusinessError> {
     erpx_platform_shared_server::public::RecordId::new(value).map_err(|_| request_invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retryable_states_are_pending_and_attention_only() {
+        assert!(retryable("pending"));
+        assert!(retryable("attention"));
+        assert!(!retryable("done"));
+        assert!(!retryable("running"));
+        assert!(!retryable(""));
+    }
+
+    #[test]
+    fn requeue_sql_is_holding_and_state_fenced() {
+        assert!(REQUEUE_JOB_SQL.contains("UPDATE billing_jobs SET state='pending',next_at=$2,last_error=NULL WHERE id=$1"));
+        assert!(REQUEUE_JOB_SQL.contains("holding_id=$3 AND state IN ('pending','attention')"));
+        assert!(RETRY_INBOX_SQL.contains("UPDATE stripe_inbox SET next_at=$2,last_error=NULL WHERE id=$1 AND state='pending'"));
+        assert!(!REQUEUE_JOB_SQL.contains("attempts"));
+        assert!(!RETRY_INBOX_SQL.contains("attempts"));
+    }
+
+    #[test]
+    fn command_lock_key_uses_billing_command_namespace() {
+        assert_eq!(command_lock_key("billing:retry:1"), "billing-command:billing:retry:1");
+        assert_ne!(command_lock_key("billing:acme"), "billing:acme");
+    }
 }

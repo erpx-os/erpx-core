@@ -92,13 +92,13 @@ pub fn numeric_overflow() -> BusinessError {
 
 /// Company identities are bounded text without control characters.
 pub fn valid_company(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 /// Holding slugs are the registered lowercase identifiers.
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -132,5 +132,14 @@ mod tests {
         let projection = crate::adapters::owner_projection_head::employee_requests_projection();
         assert!(pending_requests_sql().starts_with(projection));
         assert_eq!(projection.len(), 431);
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(valid_company(&"ก".repeat(200)));
+        assert!(valid_company(&"😀".repeat(200)));
+        assert!(!valid_company(&"😀".repeat(201)));
+        assert!(valid_slug(&"a".repeat(128)));
+        assert!(!valid_slug(&"a".repeat(129)));
     }
 }

@@ -2,8 +2,16 @@
 //! authorized SERIALIZABLE units; HTTP input never supplies storage authority.
 use crate::{
     field_attachment_intake::FieldAttachmentIntakeAuthority,
-    field_attachment_intake_http::{FieldIntakeTarget, HttpState, ingress, response},
+    field_attachment_intake_http::{
+        FieldIntakeTarget, HttpState, SelectionResolver, ingress, isolated_identity_matches,
+        proof_keys_cover, response,
+    },
+    files_system_scan::IsolatedFilesProof,
     http_scope::BusinessScopeSlugs,
+    runtime_database::{
+        ISOLATED_FILES_DATABASE, ISOLATED_FILES_ROLE, IsolatedDatabaseBinding, RuntimeDatabase,
+        require_trusted_files_database,
+    },
 };
 use axum::{
     Router,
@@ -15,20 +23,28 @@ use axum::{
 use erpx_files_server::public::field_visit_intake::{
     FieldIntakeAuthority, FieldIntakeScope, IntakeOwner,
 };
-use erpx_files_server::public::{attachment_scan::LocalSanitizationStore, field_visit_upload::*};
+use erpx_files_server::public::{
+    attachment_scan::{AttachmentScanScope, LocalSanitizationStore},
+    field_visit_upload::*,
+};
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_identity_access_server::public::{
     AccountPolicy,
     account_holding_bindings::ConfiguredHoldingRegistry,
     effective_authority::{
         HoldingWorkSourcePreparation, SelectedIngressFuture, SelectedTransportCallbacks,
-        SelectedWorkIngress, WorkAuthorizationRequest,
+        SelectedTypedRequest, SelectedWorkIngress, WorkAuthorizationRequest,
     },
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
-use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+};
 use sqlx::{PgConnection, PgPool};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 type Error = PgTransactionError<BusinessError>;
 pub struct FieldUploadTarget<C> {
     pub intake: Arc<FieldIntakeTarget<C>>,
@@ -36,9 +52,22 @@ pub struct FieldUploadTarget<C> {
     pub writer: LocalFieldQuarantineWriter,
     pub store: LocalSanitizationStore,
 }
+pub(crate) struct IsolatedFieldUploadTarget<C> {
+    pub(crate) upload: FieldUploadTarget<C>,
+    pub(crate) holding_pool: PgPool,
+    pub(crate) binding: IsolatedDatabaseBinding,
+    pub(crate) proofs: BTreeMap<CompanyId, Arc<IsolatedFilesProof>>,
+}
+struct IsolatedUploadGuard {
+    holding_pool: PgPool,
+    binding: IsolatedDatabaseBinding,
+    proofs: BTreeMap<CompanyId, Arc<IsolatedFilesProof>>,
+    files_binding: String,
+}
 struct UploadState<C> {
     ingress: HttpState<C>,
     targets: BTreeMap<(String, String), Arc<FieldUploadTarget<C>>>,
+    isolated: BTreeMap<(String, String), Arc<IsolatedUploadGuard>>,
     profile: UploadProfile,
 }
 fn unavailable() -> BusinessError {
@@ -57,7 +86,74 @@ pub fn field_upload_router<C: Clock + Send + Sync + 'static>(
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<FieldUploadTarget<C>>,
 ) -> Result<Router, BusinessError> {
-    upload_router(policy, registry, scopes, targets, UploadProfile::Visit)
+    upload_router(
+        policy,
+        registry,
+        scopes,
+        targets,
+        UploadProfile::Visit,
+        Vec::new(),
+    )
+}
+pub(crate) fn field_upload_router_isolated<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    registry: Arc<ConfiguredHoldingRegistry>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<IsolatedFieldUploadTarget<C>>,
+    owners: &[&RuntimeDatabase],
+) -> Result<Router, BusinessError> {
+    if targets.is_empty() || owners.is_empty() {
+        return Err(unavailable());
+    }
+    let mut uploads = Vec::with_capacity(targets.len());
+    let mut guards = Vec::with_capacity(targets.len());
+    for target in targets {
+        let t = &target.upload.intake;
+        let registration = policy
+            .audience(&t.host)
+            .and_then(|a| registry.expected_for_audience(&a).ok())
+            .filter(|h| h.slug == t.holding_slug && h.holding_id == t.holding)
+            .ok_or_else(unavailable)?;
+        require_trusted_files_database(Some(&target.binding), owners)
+            .map_err(|_| unavailable())?;
+        if registration.files_binding.is_empty() || target.proofs.is_empty() {
+            return Err(unavailable());
+        }
+        let proof_companies = target.proofs.keys().cloned().collect::<BTreeSet<CompanyId>>();
+        if !proof_keys_cover(t.companies.as_ref(), &proof_companies) {
+            return Err(unavailable());
+        }
+        for (company, proof) in &target.proofs {
+            if proof.holding_id() != &t.holding || proof.company_id() != company {
+                return Err(unavailable());
+            }
+            let proof_scope = AttachmentScanScope {
+                holding_id: proof.holding_id().clone(),
+                company_id: proof.company_id().clone(),
+            };
+            proof
+                .require_matches(&target.binding, &proof_scope, &registration.files_binding)
+                .map_err(|_| unavailable())?;
+        }
+        guards.push((
+            (t.host.clone(), t.holding_slug.clone()),
+            Arc::new(IsolatedUploadGuard {
+                holding_pool: target.holding_pool.clone(),
+                binding: target.binding.clone(),
+                proofs: target.proofs.clone(),
+                files_binding: registration.files_binding.clone(),
+            }),
+        ));
+        uploads.push(target.upload);
+    }
+    upload_router(
+        policy,
+        registry,
+        scopes,
+        uploads,
+        UploadProfile::Visit,
+        guards,
+    )
 }
 // Trusted composition chooses the owner; request labels never select authority.
 #[derive(Clone)]
@@ -180,6 +276,7 @@ fn finance_owner_upload_router<C: Clock + Send + Sync + 'static>(
             }
             _ => return Err(unavailable()),
         },
+        Vec::new(),
     )
 }
 fn upload_router<C: Clock + Send + Sync + 'static>(
@@ -188,6 +285,7 @@ fn upload_router<C: Clock + Send + Sync + 'static>(
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<FieldUploadTarget<C>>,
     profile: UploadProfile,
+    isolated: Vec<((String, String), Arc<IsolatedUploadGuard>)>,
 ) -> Result<Router, BusinessError> {
     policy.validate()?;
     let mut map = BTreeMap::new();
@@ -204,10 +302,23 @@ fn upload_router<C: Clock + Send + Sync + 'static>(
         target.writer.require_available()?;
         target.store.require_available()?;
         let key = (t.host.clone(), t.holding_slug.clone());
-        intake.insert(key.clone(), t.clone());
-        if map.insert(key, Arc::new(target)).is_some() {
+        let target = Arc::new(target);
+        if map.insert(key.clone(), Arc::clone(&target)).is_some() {
             return Err(unavailable());
         }
+        intake.insert(key, target.intake.clone());
+    }
+    let mut isolated_map = BTreeMap::new();
+    for (key, guard) in isolated {
+        if isolated_map.insert(key, guard).is_some() {
+            return Err(unavailable());
+        }
+    }
+    if !isolated_map.is_empty()
+        && (!matches!(profile, UploadProfile::Visit)
+            || isolated_map.keys().collect::<Vec<_>>() != map.keys().collect::<Vec<_>>())
+    {
+        return Err(unavailable());
     }
     let base = format!("/api/v1/holdings/{{holding_slug}}/{}", profile.prefix());
     let router = Router::new();
@@ -255,6 +366,7 @@ fn upload_router<C: Clock + Send + Sync + 'static>(
                 targets: intake,
             },
             targets: map,
+            isolated: isolated_map,
             profile,
         })))
 }
@@ -482,6 +594,35 @@ impl Action {
         }
         false
     }
+    fn gated(&self) -> bool {
+        #[cfg(feature = "finance-field-write")]
+        if matches!(
+            self,
+            Self::BindBody { .. }
+                | Self::Bind { .. }
+                | Self::WithdrawBody { .. }
+                | Self::Withdraw { .. }
+                | Self::SetBody { .. }
+                | Self::SetCreate { .. }
+                | Self::SetQuery { .. }
+                | Self::SetList { .. }
+        ) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::Denial { .. }
+                | Self::ReserveBody { .. }
+                | Self::PrepareBody { .. }
+                | Self::Reserve { .. }
+                | Self::Prepare { .. }
+                | Self::Complete { .. }
+                | Self::Status { .. }
+                | Self::Content { .. }
+                | Self::ContentQuery { .. }
+                | Self::Finish { .. }
+        )
+    }
     fn write(&self) -> bool {
         #[cfg(feature = "finance-field-write")]
         if matches!(
@@ -528,7 +669,7 @@ fn checked(
     })
 }
 #[cfg(feature = "finance-field-write")]
-pub(crate) async fn withdraw_finance_file_in_unit<A: FieldIntakeAuthority>(
+async fn withdraw_finance_file_in_unit<A: FieldIntakeAuthority>(
     c: &mut PgConnection,
     authority: &A,
     actor: &AuthorizedWorkContext,
@@ -553,7 +694,7 @@ pub(crate) async fn withdraw_finance_file_in_unit<A: FieldIntakeAuthority>(
     ).await
 }
 
-pub(crate) async fn read_owner_file_status_in_unit<A: FieldIntakeAuthority>(
+async fn read_owner_file_status_in_unit<A: FieldIntakeAuthority>(
     c: &mut PgConnection,
     authority: &A,
     actor: &AuthorizedWorkContext,
@@ -570,30 +711,126 @@ pub(crate) async fn read_owner_file_status_in_unit<A: FieldIntakeAuthority>(
 fn completion(value: FieldUploadCompletion) -> serde_json::Value {
     serde_json::json!({"uploadIntentId":value.upload_intent_id,"attachmentLinkId":value.attachment_link_id,"sourceId":value.source_id,"state":value.source_state,"status":"scan_pending"})
 }
-fn target<C>(
-    s: &UploadState<C>,
-    headers: &HeaderMap,
-    slug: &str,
-) -> Result<Arc<FieldUploadTarget<C>>, BusinessError> {
-    let host = erpx_identity_access_server::public::account_inbound_http::unique_request_header(
-        headers, "host",
-    )?
-    .ok_or_else(unavailable)?;
+fn binding<'a, C>(
+    s: &'a UploadState<C>,
+    intake: &Arc<FieldIntakeTarget<C>>,
+) -> Result<&'a FieldUploadTarget<C>, BusinessError> {
     s.targets
-        .get(&(host.into(), slug.into()))
-        .cloned()
+        .values()
+        .find(|t| Arc::ptr_eq(&t.intake, intake))
+        .map(|t| &**t)
         .ok_or_else(unavailable)
+}
+async fn require_isolated_upload(
+    c: &mut PgConnection,
+    guard: &IsolatedUploadGuard,
+    holding: &HoldingId,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    use sqlx::Row as _;
+    let row = sqlx::query("SELECT current_database()::text AS database,current_user::text AS role")
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|_| unavailable())?;
+    let database: String = row.try_get("database").map_err(|_| unavailable())?;
+    let role: String = row.try_get("role").map_err(|_| unavailable())?;
+    let proof = guard.proofs.get(company).ok_or_else(unavailable)?;
+    if !isolated_identity_matches(proof.database(), proof.role(), &database, &role) {
+        return Err(unavailable());
+    }
+    let scope = AttachmentScanScope {
+        holding_id: holding.clone(),
+        company_id: company.clone(),
+    };
+    proof.require_matches(&guard.binding, &scope, &guard.files_binding)
+}
+async fn require_holding_company_authority(
+    pool: &PgPool,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    let mut connection = pool.acquire().await.map_err(|_| unavailable())?;
+    let assigned = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE company_id=$1)",
+    )
+    .bind(company.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    let roles = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM iam_roles WHERE company_id=$1 AND status='active')",
+    )
+    .bind(company.as_str())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| unavailable())?;
+    if assigned && roles {
+        Ok(())
+    } else {
+        Err(unavailable())
+    }
+}
+#[allow(dead_code)]
+async fn require_not_isolated_files_connection(
+    c: &mut PgConnection,
+) -> Result<(), BusinessError> {
+    use sqlx::Row as _;
+    let row = sqlx::query("SELECT current_database()::text AS database,current_user::text AS role")
+        .fetch_one(&mut *c)
+        .await
+        .map_err(|_| unavailable())?;
+    let database: String = row.try_get("database").map_err(|_| unavailable())?;
+    let role: String = row.try_get("role").map_err(|_| unavailable())?;
+    if isolated_identity_matches(
+        ISOLATED_FILES_DATABASE,
+        ISOLATED_FILES_ROLE,
+        &database,
+        &role,
+    ) {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+async fn require_isolated_pool(
+    pool: &PgPool,
+    guard: &IsolatedUploadGuard,
+) -> Result<(), BusinessError> {
+    use sqlx::Row as _;
+    let mut connection = pool.acquire().await.map_err(|_| unavailable())?;
+    let row = sqlx::query("SELECT current_database()::text AS database,current_user::text AS role")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+    let database: String = row.try_get("database").map_err(|_| unavailable())?;
+    let role: String = row.try_get("role").map_err(|_| unavailable())?;
+    let expected = guard.binding.expected_identity();
+    if isolated_identity_matches(&expected.0, &expected.1, &database, &role) {
+        Ok(())
+    } else {
+        Err(unavailable())
+    }
 }
 async fn execute<C: Clock + Send + Sync + 'static>(
     s: &UploadState<C>,
     headers: &HeaderMap,
     slug: &str,
     action: Action,
-) -> Result<Output, Error> {
+) -> Result<(Arc<FieldIntakeTarget<C>>, Output), Error> {
     let write = action.write();
-    let (intake, host, proof, selection) = ingress(&s.ingress, headers, slug.into(), write)?;
+    let (intake, host, proof, mut selection) = ingress(&s.ingress, headers, slug.into(), write)?;
     let ingress_target = intake.clone();
     let action_target = intake.clone();
+    let isolated_guard = s
+        .isolated
+        .get(&(
+            action_target.host.clone(),
+            action_target.holding_slug.clone(),
+        ))
+        .cloned();
+    if let Some(guard) = isolated_guard.as_deref() {
+        let request = selection()?;
+        require_holding_company_authority(&guard.holding_pool, &request.company_id).await?;
+        selection = Box::new(move || Ok::<_, BusinessError>(request)) as SelectionResolver;
+    }
     let profile = s.profile.clone();
     let s_profile = s.profile.clone();
     let callbacks = SelectedTransportCallbacks::<_, Action, BusinessError, _>::new::<Output>(
@@ -707,9 +944,15 @@ async fn execute<C: Clock + Send + Sync + 'static>(
         move |c, actor, action: Action| {
             let t = action_target.clone();
             let profile = profile.clone();
+            let guard = isolated_guard.clone();
             Box::pin(async move {
                 t.require_company(actor)?;
                 let company = actor.selection().workspace().company_id.clone();
+                if action.gated() {
+                    if let Some(guard) = guard.as_deref() {
+                        require_isolated_upload(&mut *c, guard, &t.holding, &company).await?;
+                    }
+                }
                 let now = t.clock.now().get();
                 let authority = match &profile {
                     UploadProfile::Visit => {
@@ -976,7 +1219,8 @@ async fn execute<C: Clock + Send + Sync + 'static>(
         .into(),
         api: true,
     };
-    if matches!(s.profile, UploadProfile::Visit) {
+    let validated = intake.clone();
+    let value = if matches!(s.profile, UploadProfile::Visit) {
         let SelectedTransportCallbacks {
             ingress,
             read_denied,
@@ -985,17 +1229,19 @@ async fn execute<C: Clock + Send + Sync + 'static>(
         intake
             .authorizer
             .execute_with_selected_typed_transport_ingress_deferred(
-                &host,
-                proof,
-                selection,
-                access,
-                crate::field_attachment::FieldAttachmentReadSources,
+                SelectedTypedRequest {
+                    host: &host,
+                    proof,
+                    input: selection,
+                    access,
+                    preparation: crate::field_attachment::FieldAttachmentReadSources,
+                },
                 ingress,
                 read_denied,
                 move |c, actor, input, _fence| action(c, actor, input),
             )
             .await?
-            .map_err(Into::into)
+            .map_err(PgTransactionError::Business)?
     } else {
         intake
             .authorizer
@@ -1007,8 +1253,9 @@ async fn execute<C: Clock + Send + Sync + 'static>(
                 callbacks,
             )
             .await?
-            .map_err(Into::into)
-    }
+            .map_err(PgTransactionError::Business)?
+    };
+    Ok((validated, value))
 }
 fn json_output(value: Result<Output, Error>, created: bool) -> Response {
     response(
@@ -1048,7 +1295,8 @@ async fn create_set<C: Clock + Send + Sync + 'static>(
                 key,
             },
         )
-        .await,
+        .await
+        .map(|(_, o)| o),
         true,
     )
 }
@@ -1083,7 +1331,7 @@ async fn bind_journal<C: Clock + Send + Sync + 'static>(
     )
     .await
     {
-        Ok(Output::JournalBound(value)) => {
+        Ok((_, Output::JournalBound(value))) => {
             let mut response = axum::Json(value).into_response();
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
@@ -1126,11 +1374,13 @@ async fn withdraw<C: Clock + Send + Sync + 'static>(
     )
     .await;
     match result {
-        Ok(Output::Json(_)) => json_output(
-            execute(&s, &parts.headers, &slug, Action::Status { id }).await,
+        Ok((_, Output::Json(_))) => json_output(
+            execute(&s, &parts.headers, &slug, Action::Status { id })
+                .await
+                .map(|(_, o)| o),
             false,
         ),
-        error => json_output(error, false),
+        error => json_output(error.map(|(_, o)| o), false),
     }
 }
 #[cfg(feature = "finance-field-write")]
@@ -1141,7 +1391,9 @@ async fn sets<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     json_output(
-        execute(&s, &headers, &slug, Action::SetQuery { raw }).await,
+        execute(&s, &headers, &slug, Action::SetQuery { raw })
+            .await
+            .map(|(_, o)| o),
         false,
     )
 }
@@ -1175,6 +1427,7 @@ async fn reserve<C: Clock + Send + Sync + 'static>(
             },
         )
         .await
+        .map(|(_, o)| o)
     }
     .await;
     json_output(result, true)
@@ -1185,7 +1438,9 @@ async fn status<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     json_output(
-        execute(&s, &headers, &slug, Action::Status { id }).await,
+        execute(&s, &headers, &slug, Action::Status { id })
+            .await
+            .map(|(_, o)| o),
         false,
     )
 }
@@ -1196,7 +1451,6 @@ async fn upload<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     let (parts, body) = request.into_parts();
     let result = async {
-        let target = target(&s, &parts.headers, &slug)?;
         let media =
             erpx_identity_access_server::public::account_inbound_http::unique_request_header(
                 &parts.headers,
@@ -1204,7 +1458,7 @@ async fn upload<C: Clock + Send + Sync + 'static>(
             )?
             .map(str::to_owned)
             .ok_or_else(invalid);
-        match execute(
+        let (validated, prepared) = execute(
             &s,
             &parts.headers,
             &slug,
@@ -1214,19 +1468,26 @@ async fn upload<C: Clock + Send + Sync + 'static>(
                 media,
             },
         )
-        .await?
-        {
+        .await?;
+        match prepared {
             Output::Prepared(FieldUploadPreparation::Replay(value)) => Ok(Output::Json(checked(
                 completion(value),
                 crate::field_attachment_intake_contracts::checked_field_file_upload,
             )?)),
             Output::Prepared(FieldUploadPreparation::Pending { publication, pin }) => {
+                let binding = binding(&s, &validated)?;
+                if let Some(guard) = s.isolated.get(&(
+                    binding.intake.host.clone(),
+                    binding.intake.holding_slug.clone(),
+                )) {
+                    require_isolated_pool(&binding.pool, guard).await?;
+                }
                 let receipt = publish_pinned_field_upload(
-                    &target.writer,
-                    &target.pool,
+                    &binding.writer,
+                    &binding.pool,
                     &pin,
                     publication,
-                    target.intake.clock.as_ref(),
+                    binding.intake.clock.as_ref(),
                 )
                 .await?;
                 execute(
@@ -1240,6 +1501,7 @@ async fn upload<C: Clock + Send + Sync + 'static>(
                     },
                 )
                 .await
+                .map(|(_, o)| o)
             }
             _ => Err(unavailable().into()),
         }
@@ -1258,8 +1520,7 @@ async fn content<C: Clock + Send + Sync + 'static>(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
-        let target = target(&s, &headers, &slug)?;
-        let witness = match execute(
+        let (validated, prepared) = execute(
             &s,
             &headers,
             &slug,
@@ -1268,12 +1529,13 @@ async fn content<C: Clock + Send + Sync + 'static>(
                 query: query.clone(),
             },
         )
-        .await?
-        {
-            Output::Witness(v) => v,
-            _ => return Err(unavailable().into()),
-        };
-        let bytes = read_field_content_bytes(&target.store, witness).await?;
+        .await?;
+        let witness = match prepared {
+            Output::Witness(v) => Ok::<FieldContentWitness, Error>(v),
+            _ => Err(unavailable().into()),
+        }?;
+        let binding = binding(&s, &validated)?;
+        let bytes = read_field_content_bytes(&binding.store, witness).await?;
         execute(
             &s,
             &headers,
@@ -1283,6 +1545,7 @@ async fn content<C: Clock + Send + Sync + 'static>(
             },
         )
         .await
+        .map(|(_, o)| o)
     }
     .await;
     match result {
@@ -1361,7 +1624,7 @@ async fn content<C: Clock + Send + Sync + 'static>(
 
 /// Exact owner bindings for the shared browser route. The configured Company
 /// maps are derived from the same validated targets as the dedicated routes.
-#[cfg(feature = "existing-business")]
+#[cfg(feature = "private-field-api")]
 pub(crate) struct WithdrawalOwnerBindings<C> {
     pub(crate) holding: erpx_platform_shared_server::public::HoldingId,
     pub(crate) legacy_generic: bool,
@@ -1378,7 +1641,7 @@ pub(crate) struct WithdrawalOwnerBindings<C> {
     pub(crate) clock: Arc<C>,
 }
 
-#[cfg(feature = "existing-business")]
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> crate::files::WithdrawalOwners
     for WithdrawalOwnerBindings<C>
 {
@@ -1473,6 +1736,7 @@ impl<C: Clock + Send + Sync + 'static> crate::files::WithdrawalOwners
                 WithdrawLinkRoute::FinancePayment => {
                     let config = self.payment.get(company).ok_or_else(unavailable)?;
                     self.policy.require_create()?;
+                    require_not_isolated_files_connection(&mut *c).await?;
                     let authority = crate::finance_service_receipt_files::FinancePaymentIntakeAuthority::for_read(actor, config, clock);
                     withdraw_finance_file_in_unit(
                         c, &authority, actor, link_id, key, reason, clock,
@@ -1491,6 +1755,7 @@ impl<C: Clock + Send + Sync + 'static> crate::files::WithdrawalOwners
                 WithdrawLinkRoute::FinanceJournal => {
                     let config = self.journal.get(company).ok_or_else(unavailable)?;
                     self.policy.require_create()?;
+                    require_not_isolated_files_connection(&mut *c).await?;
                     let authority = crate::finance_field_journal_files::FinanceFieldJournalIntakeAuthority::for_read(actor, config, clock);
                     withdraw_finance_file_in_unit(
                         c, &authority, actor, link_id, key, reason, clock,
@@ -1515,5 +1780,118 @@ impl<C: Clock + Send + Sync + 'static> crate::files::WithdrawalOwners
                 context: Value::Null,
             })
         })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn isolated_identity_requires_exact_database_and_role() {
+        assert!(isolated_identity_matches(
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+        ));
+        assert!(!isolated_identity_matches(
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+            "erpx_dev_h001_write",
+            "erpx_dev_files_app",
+        ));
+        assert!(!isolated_identity_matches(
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+            "erpx_dev_files",
+            "erpx_dev_h001_write_app",
+        ));
+        assert!(!isolated_identity_matches(
+            "erpx_dev_files",
+            "erpx_dev_files_app",
+            "",
+            ""
+        ));
+    }
+    #[test]
+    fn proof_keys_cover_requires_exact_company_set() {
+        let c1 = CompanyId::new("c001").unwrap();
+        let c2 = CompanyId::new("c002").unwrap();
+        let both: BTreeSet<CompanyId> = [c1.clone(), c2.clone()].into_iter().collect();
+        let one: BTreeSet<CompanyId> = [c1].into_iter().collect();
+        let empty = BTreeSet::new();
+        assert!(proof_keys_cover(Some(&both), &both));
+        assert!(!proof_keys_cover(Some(&both), &one));
+        assert!(!proof_keys_cover(Some(&one), &both));
+        assert!(!proof_keys_cover(Some(&both), &empty));
+        assert!(!proof_keys_cover(None, &empty));
+        assert!(!proof_keys_cover(None, &one));
+    }
+    #[test]
+    fn isolated_gate_covers_reads_and_writes() {
+        assert!(
+            Action::Reserve {
+                id: "x".to_owned(),
+                input: Arc::<[u8]>::from(&[][..]),
+                key: Ok("k".to_owned()),
+            }
+            .write()
+        );
+        assert!(
+            Action::Prepare {
+                id: "x".to_owned(),
+                bytes: Arc::<[u8]>::from(&[][..]),
+                media: "text/plain".to_owned(),
+            }
+            .write()
+        );
+        assert!(
+            Action::PrepareBody {
+                id: "x".to_owned(),
+                body: DeferredBody::new(axum::body::Body::empty()),
+                media: Ok("text/plain".to_owned()),
+            }
+            .write()
+        );
+        assert!(!Action::Status { id: "x".to_owned() }.write());
+        assert!(
+            !Action::Content {
+                id: "x".to_owned(),
+                variant: FieldContentVariant::Original,
+            }
+            .write()
+        );
+        assert!(
+            !Action::Denial {
+                id: "x".to_owned(),
+                variant: FieldContentVariant::Preview,
+                reason: "denied".to_owned(),
+            }
+            .write()
+        );
+        assert!(
+            Action::Denial {
+                id: "x".to_owned(),
+                variant: FieldContentVariant::Preview,
+                reason: "denied".to_owned(),
+            }
+            .gated()
+        );
+        assert!(
+            Action::Status { id: "x".to_owned() }.gated()
+        );
+        assert!(
+            Action::Content {
+                id: "x".to_owned(),
+                variant: FieldContentVariant::Original,
+            }
+            .gated()
+        );
+        assert!(
+            Action::ContentQuery {
+                id: "x".to_owned(),
+                query: None,
+            }
+            .gated()
+        );
     }
 }

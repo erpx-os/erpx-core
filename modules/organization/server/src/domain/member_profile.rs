@@ -36,7 +36,7 @@ impl MemberProfileSaveInput {
             Some(serde_json::Value::String(value)) => value.trim().to_owned(),
             _ => return Err(request_invalid()),
         };
-        if bio.encode_utf16().count() > MAX_BIO {
+        if bio.chars().count() > MAX_BIO {
             return Err(request_invalid());
         }
         let links_value = raw.get("links").and_then(|value| value.as_array());
@@ -52,14 +52,14 @@ impl MemberProfileSaveInput {
                 Some(serde_json::Value::String(value)) => value.trim().to_owned(),
                 _ => return Err(request_invalid()),
             };
-            if label.is_empty() || label.encode_utf16().count() > MAX_LABEL {
+            if label.is_empty() || label.chars().count() > MAX_LABEL {
                 return Err(request_invalid());
             }
             let url = match item.get("url") {
                 Some(serde_json::Value::String(value)) => value.trim().to_owned(),
                 _ => return Err(request_invalid()),
             };
-            if url.is_empty() || url.encode_utf16().count() > MAX_URL || !https_url(&url) {
+            if url.is_empty() || url.chars().count() > MAX_URL || !https_url(&url) {
                 return Err(request_invalid());
             }
             if item.as_object().is_some_and(|object| object.len() != 2) {
@@ -146,7 +146,7 @@ pub fn require_current(
     if actor.user_id.is_empty()
         || actor.company_id.as_str().is_empty()
         || actor.assignment_id.is_empty()
-        || actor.work_context.len() != 64
+        || actor.work_context.chars().count() != 64
         || !actor
             .work_context
             .bytes()
@@ -246,6 +246,54 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(
             MemberProfileSaveInput::parse(&json!({"bio":"","links":many,"version":0})).is_err()
+        );
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(
+            MemberProfileSaveInput::parse(
+                &json!({"bio": "😀".repeat(MAX_BIO), "links": [], "version": 0})
+            )
+            .is_ok()
+        );
+        assert!(
+            MemberProfileSaveInput::parse(
+                &json!({"bio": "😀".repeat(MAX_BIO + 1), "links": [], "version": 0})
+            )
+            .is_err()
+        );
+        assert!(
+            MemberProfileSaveInput::parse(&json!({
+                "bio": "",
+                "links": [{"label": "😀".repeat(MAX_LABEL), "url": "https://example.com"}],
+                "version": 0
+            }))
+            .is_ok()
+        );
+        assert!(
+            MemberProfileSaveInput::parse(&json!({
+                "bio": "",
+                "links": [{"label": "😀".repeat(MAX_LABEL + 1), "url": "https://example.com"}],
+                "version": 0
+            }))
+            .is_err()
+        );
+        assert!(
+            MemberProfileSaveInput::parse(&json!({
+                "bio": "",
+                "links": [{"label": "Site", "url": format!("https://example.com/{}", "😀".repeat(MAX_URL))}],
+                "version": 0
+            }))
+            .is_err()
+        );
+        assert!(
+            MemberProfileSaveInput::parse(&json!({
+                "bio": "",
+                "links": [{"label": "Site", "url": format!("https://example.com/{}", "😀".repeat(MAX_URL - 20))}],
+                "version": 0
+            }))
+            .is_ok()
         );
     }
 

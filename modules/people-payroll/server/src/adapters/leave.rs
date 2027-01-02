@@ -9,12 +9,14 @@
 use crate::application::leave::{
     LeaveCancelWrite, LeaveCancellationInsert, LeaveCancellationWrite, LeaveCommandFuture,
     LeaveCommandRepository, LeaveDecisionWrite, LeaveEmployeeInsert, LeaveInsert, LeaveLedgerEntry,
-    LeaveUpdate, StoredLeaveReceipt,
+    LeaveReservationWrite, LeaveUpdate, StoredLeaveReceipt,
 };
 use crate::domain::leave::{
-    LeaveAccrualDue, LeaveAccrualWrite, LeaveBalance, LeaveBalanceWrite,
-    LeaveEvidenceManifestWrite, LeaveEvidencePolicyRule, LeaveRequestRow, idempotency_conflict,
-    request_invalid,
+    LEAVE_APPROVE_OPERATION, LEAVE_CANCELLATION_APPROVE_OPERATION, LEAVE_CANCELLATION_OPERATION,
+    LEAVE_CANCELLATION_REJECT_OPERATION, LEAVE_CREATE_OPERATION, LEAVE_REJECT_OPERATION,
+    LEAVE_SAVE_OPERATION, LEAVE_SUBMIT_OPERATION, LeaveAccrualDue, LeaveAccrualWrite,
+    LeaveBalance, LeaveBalanceWrite, LeaveEvidenceManifestWrite, LeaveEvidencePolicyRule,
+    LeaveRequestRow, idempotency_conflict, request_invalid,
 };
 use crate::domain::workforce::WorkforceCommandActor;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -43,6 +45,33 @@ fn write_error(error: sqlx::Error) -> Error {
     } else {
         error.into()
     }
+}
+
+fn receipt_scope_matches(
+    operation: &str,
+    actor_id: &str,
+    authority_json: Option<&str>,
+    user_id: &str,
+    company_id: &str,
+) -> bool {
+    matches!(
+        operation,
+        LEAVE_CREATE_OPERATION
+            | LEAVE_SAVE_OPERATION
+            | LEAVE_SUBMIT_OPERATION
+            | LEAVE_APPROVE_OPERATION
+            | LEAVE_REJECT_OPERATION
+            | LEAVE_CANCELLATION_OPERATION
+            | LEAVE_CANCELLATION_APPROVE_OPERATION
+            | LEAVE_CANCELLATION_REJECT_OPERATION
+    ) && actor_id == user_id
+        && authority_json.is_some_and(|raw| {
+            let Ok(authority) = serde_json::from_str::<Value>(raw) else {
+                return false;
+            };
+            authority.get("companyId").and_then(Value::as_str) == Some(company_id)
+                && authority.get("userId").and_then(Value::as_str) == Some(user_id)
+        })
 }
 
 pub struct PgLeaveCommand<'c> {
@@ -223,7 +252,8 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT operation,actor_id,authority_json,request_hash,result_json \
+                 FROM command_receipts WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -231,6 +261,18 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let operation = row.try_get::<String, _>("operation")?;
+            let actor_id = row.try_get::<String, _>("actor_id")?;
+            let authority_json = row.try_get::<Option<String>, _>("authority_json")?;
+            if !receipt_scope_matches(
+                &operation,
+                &actor_id,
+                authority_json.as_deref(),
+                &self.user_id,
+                self.company.as_str(),
+            ) {
+                return Err(idempotency_conflict().into());
+            }
             let request_hash = row.try_get::<String, _>("request_hash")?;
             let result = match row.try_get::<Option<String>, _>("result_json")? {
                 None => None,
@@ -660,16 +702,34 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
         &'a mut self,
         policy_version_id: &'a str,
         leave_type_id: &'a str,
+        company_id: &'a str,
+        engagement_id: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
     ) -> LeaveCommandFuture<'a, Option<LeaveEvidencePolicyRule>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT evidence_min_units::float8 evidence_min_units,evidence_purpose,evidence_min_count,\
-                 evidence_due_stage,evidence_grace_days,evidence_note,evidence_privacy \
-                 FROM leave_policy_rules WHERE policy_version_id=$1 AND leave_type_id=$2",
+                "SELECT r.evidence_min_units::float8 evidence_min_units,r.evidence_purpose,r.evidence_min_count,\
+                 r.evidence_due_stage,r.evidence_grace_days,r.evidence_note,r.evidence_privacy,\
+                 p.allow_negative,t.tracked \
+                 FROM leave_policy_rules r \
+                 JOIN leave_policy_versions p ON p.id=r.policy_version_id AND p.company_id=$3 \
+                 AND p.status='active' AND p.effective_from<=$5 \
+                 AND (p.effective_to IS NULL OR p.effective_to>=$6) \
+                 JOIN leave_types t ON t.id=r.leave_type_id AND t.company_id=$3 AND t.active=true \
+                 AND t.effective_from<=$5 AND (t.effective_to IS NULL OR t.effective_to>=$6) \
+                 WHERE r.policy_version_id=$1 AND r.leave_type_id=$2 \
+                 AND EXISTS(SELECT 1 FROM leave_policy_assignments a \
+                 WHERE a.policy_version_id=p.id AND a.company_id=$3 AND a.engagement_id=$4 \
+                 AND a.effective_from<=$5 AND (a.effective_to IS NULL OR a.effective_to>=$6))",
             )
             .bind(policy_version_id)
             .bind(leave_type_id)
+            .bind(company_id)
+            .bind(engagement_id)
+            .bind(start_date)
+            .bind(end_date)
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else {
@@ -683,6 +743,8 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
                 evidence_grace_days: i64::from(row.try_get::<i32, _>("evidence_grace_days")?),
                 evidence_note: row.try_get("evidence_note")?,
                 evidence_privacy: row.try_get("evidence_privacy")?,
+                allow_negative: row.try_get("allow_negative")?,
+                tracked: row.try_get("tracked")?,
             }))
         })
     }
@@ -761,6 +823,38 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
                 .await
                 .map_err(write_error)?
                 .rows_affected())
+        })
+    }
+
+    fn insert_reservation<'a>(
+        &'a mut self,
+        command: &'a LeaveReservationWrite<'a>,
+    ) -> LeaveCommandFuture<'a, u64, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            Ok(sqlx::query(
+                "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,\
+                 request_id,kind,units,effective_date,entitlement_year,command_key,note,\
+                 created_by,created_at) \
+                 SELECT $1,$2,$3,$4,$5,'reservation',$6,$7,$8,$9,$10,$11,$12 \
+                 WHERE EXISTS(SELECT 1 FROM leave_types WHERE id=$4 AND company_id=$2 AND tracked=true)",
+            )
+            .bind(command.id)
+            .bind(command.company_id)
+            .bind(command.engagement_id)
+            .bind(command.leave_type_id)
+            .bind(command.request_id)
+            .bind(command.units)
+            .bind(command.effective_date)
+            .bind(command.entitlement_year)
+            .bind(command.command_key)
+            .bind(command.note)
+            .bind(command.actor)
+            .bind(command.now)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected())
         })
     }
 
@@ -929,5 +1023,76 @@ impl<'c> PgLeaveReader<'c> {
             used: row.try_get("used")?,
             accrued: row.try_get("accrued")?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authority(company: &str, user: &str) -> String {
+        serde_json::json!({"companyId": company, "userId": user}).to_string()
+    }
+
+    #[test]
+    fn receipt_scope_matches_valid_replay() {
+        let stored = authority("company-1", "user-1");
+        assert!(receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+        assert!(receipt_scope_matches(
+            LEAVE_SUBMIT_OPERATION,
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+    }
+
+    #[test]
+    fn receipt_scope_rejects_cross_user_replay() {
+        let stored = authority("company-1", "user-2");
+        assert!(!receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-2",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+    }
+
+    #[test]
+    fn receipt_scope_rejects_cross_company_replay() {
+        let stored = authority("company-2", "user-1");
+        assert!(!receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+    }
+
+    #[test]
+    fn receipt_scope_rejects_cross_operation_replay() {
+        let stored = authority("company-1", "user-1");
+        assert!(!receipt_scope_matches(
+            "people.directory.create",
+            "user-1",
+            Some(&stored),
+            "user-1",
+            "company-1",
+        ));
+        assert!(!receipt_scope_matches(
+            LEAVE_CREATE_OPERATION,
+            "user-1",
+            None,
+            "user-1",
+            "company-1",
+        ));
     }
 }

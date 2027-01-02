@@ -177,17 +177,14 @@ async fn read<C: Clock + Send + Sync + 'static>(
         }
         let scope = state.scopes.slugs(request.headers());
         let (branch, department) = scope.as_ref().cloned().unwrap_or_default();
-        let captured = CapturedHoldingMutation::capture(request.headers(), branch, department);
-        let company = target.service.company_id().clone();
+        let resolved = target
+            .service
+            .configuration()
+            .resolve_read(request.headers(), branch, department)?;
         let query = query(&request);
         target
             .service
-            .workspace(
-                &host,
-                inbound.into_proof(),
-                move || captured.resolve_read(company),
-                query,
-            )
+            .workspace(&host, inbound.into_proof(), move || Ok(resolved), query)
             .await
     }
     .await;
@@ -268,17 +265,20 @@ async fn preview<C: Clock + Send + Sync + 'static>(
         }
         let scope = state.scopes.slugs(request.headers());
         let (branch, department) = scope.as_ref().cloned().unwrap_or_default();
-        let captured = CapturedHoldingMutation::capture(request.headers(), branch, department);
+        let headers = request.headers().clone();
         let body = json_body(request).await?;
         let proof = inbound.into_proof();
-        let company = target.service.company_id().clone();
+        let resolved = target
+            .service
+            .configuration()
+            .resolve_read(&headers, branch, department)?;
         let prepare_value = body.clone();
         target
             .service
             .preview(
                 &host,
                 proof,
-                move || captured.resolve_read(company),
+                move || Ok(resolved),
                 move || {
                     Ok((
                         CommandKey::new("preview-command-key")

@@ -5,16 +5,19 @@ pub(crate) mod native_command_http;
 pub(crate) mod native_command_postgres;
 pub(crate) mod notification_statement;
 pub(crate) mod notification_statement_http;
+pub(crate) mod notification_templates;
 pub(crate) mod social_source_policy;
 pub(crate) mod task_source_origin;
 pub(crate) mod web_push_preferences;
 pub(crate) mod wf1a7;
 pub(crate) mod wf1a7_http;
 pub(crate) mod work_task_social_classifier;
+pub(crate) mod work_task_social_scope;
 
 pub(crate) mod field_service_notifications;
 pub(crate) mod service_count_flow_notification;
 
+pub(crate) mod collaboration_plan_execute;
 pub(crate) mod collaboration_work;
 
 pub(crate) mod collaboration_work_pg;
@@ -22,6 +25,8 @@ pub(crate) mod collaboration_work_pg;
 pub(crate) mod collaboration_work_wire;
 
 pub(crate) mod handbook;
+
+pub(crate) mod handbook_pg;
 
 pub(crate) mod handbook_http;
 
@@ -151,6 +156,8 @@ pub(crate) mod supplier_bill_match_notification;
 
 pub(crate) mod staff_facts;
 pub(crate) mod staff_http;
+pub(crate) mod staff_notification_scope;
+pub(crate) mod staff_notifications;
 pub(crate) mod support_notification;
 
 pub(crate) mod roster_position_notifications;

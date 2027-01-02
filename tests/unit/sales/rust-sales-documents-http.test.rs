@@ -380,7 +380,7 @@ async fn command_plan_returns_only_registered_owner_reads() {
         post(
             "/api/v1/holdings/acme/sales/command-plan",
             "acme.example.test",
-            &format!("{{\"kind\":\"{RD_PRICE_LIST_ACTIVE}\",\"values\":[\"company\"]}}"),
+            &format!("{{\"kind\":\"{RD_PRICE_LIST_ACTIVE}\",\"values\":[\"company\",\"\",\"\",\"\",\"\",\"\",500]}}"),
         ),
     )
     .await;
@@ -400,7 +400,7 @@ async fn command_plan_returns_only_registered_owner_reads() {
         post(
             "/api/v1/holdings/acme/sales/command-plan",
             "acme.example.test",
-            &format!("{{\"kind\":\"{RD_PRICE_LIST_ITEMS_ACTIVE}\",\"values\":[\"company\"]}}"),
+            &format!("{{\"kind\":\"{RD_PRICE_LIST_ITEMS_ACTIVE}\",\"values\":[\"company\",null,\"\",0,500]}}"),
         ),
     )
     .await;
@@ -456,7 +456,7 @@ async fn command_plan_returns_only_registered_owner_reads() {
         post(
             "/api/v1/holdings/acme/sales/command-plan?x=1",
             "acme.example.test",
-            &format!("{{\"kind\":\"{RD_PRICE_LIST_ACTIVE}\",\"values\":[\"company\"]}}"),
+            &format!("{{\"kind\":\"{RD_PRICE_LIST_ACTIVE}\",\"values\":[\"company\",\"\",\"\",\"\",\"\",\"\",500]}}"),
         ),
     )
     .await;
@@ -466,7 +466,7 @@ async fn command_plan_returns_only_registered_owner_reads() {
         post(
             "/api/v1/holdings/acme/sales/command-plan",
             "foreign.example.test",
-            &format!("{{\"kind\":\"{RD_PRICE_LIST_ACTIVE}\",\"values\":[\"company\"]}}"),
+            &format!("{{\"kind\":\"{RD_PRICE_LIST_ACTIVE}\",\"values\":[\"company\",\"\",\"\",\"\",\"\",\"\",500]}}"),
         ),
     )
     .await;

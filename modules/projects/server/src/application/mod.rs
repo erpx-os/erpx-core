@@ -9,3 +9,4 @@ pub(crate) mod project_actuals;
 pub(crate) mod project_attachment;
 pub(crate) mod project_members;
 pub(crate) mod project_read;
+pub(crate) mod project_task_creation;

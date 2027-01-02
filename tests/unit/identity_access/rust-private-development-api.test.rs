@@ -1,7 +1,17 @@
 use erpx_platform_composition::private_development_api::DevelopmentApiConfiguration;
 fn document() -> serde_json::Value {
-    let database = |token: &str| serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token});
-    serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":database("00000000000000000000000000000000"),"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":database("11111111111111111111111111111111")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":database("22222222222222222222222222222222")}]})
+    let control = serde_json::json!({"url":"postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_00000000000000000000000000000000","leaseToken":"00000000000000000000000000000000"});
+    let direct = |holding: &str| serde_json::json!({"url":format!("postgres://erpx_dev_{holding}_write_app:synthetic@127.0.0.1:5432/erpx_dev_{holding}_write"),"direct":true});
+    serde_json::json!({"version":1,"mode":"development","transport":"direct-loopback","listen":"127.0.0.1:43117","accountHost":"account.example.test","requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,"control":control,"holdings":[{"holdingId":"h001","slug":"acme","host":"acme.example.test","writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":direct("h001")},{"holdingId":"h002","slug":"northstar","host":"northstar.example.test","writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":direct("h002")}]})
+}
+fn leased(token: &str) -> serde_json::Value {
+    serde_json::json!({"url":format!("postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_{token}"),"leaseToken":token})
+}
+fn multi_leased() -> serde_json::Value {
+    let mut d = document();
+    d["holdings"][0]["database"] = leased("11111111111111111111111111111111");
+    d["holdings"][1]["database"] = leased("22222222222222222222222222222222");
+    d
 }
 fn parses(value: &serde_json::Value) -> bool {
     DevelopmentApiConfiguration::parse(&value.to_string()).is_ok()
@@ -35,14 +45,11 @@ fn production_document() -> serde_json::Value {
         .as_object_mut()
         .unwrap()
         .remove("leaseToken");
-    document["holdings"][0]["database"]
-        .as_object_mut()
-        .unwrap()
-        .remove("leaseToken");
-    document["holdings"][1]["database"]
-        .as_object_mut()
-        .unwrap()
-        .remove("leaseToken");
+    for holding in document["holdings"].as_array_mut().unwrap() {
+        let database = holding["database"].as_object_mut().unwrap();
+        database.remove("leaseToken");
+        database.remove("direct");
+    }
     document
 }
 #[test]
@@ -563,7 +570,7 @@ fn contributor_profile_requires_three_exact_origins_and_canonical_holding_slugs(
     third["writeBinding"] = "HOLDING_H003_DB".into();
     third["readBinding"] = "HOLDING_H003_READ_DB".into();
     third["filesBinding"] = "HOLDING_H003_FILES".into();
-    third["database"] = serde_json::json!({"url":"postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_dev_rust_33333333333333333333333333333333","leaseToken":"33333333333333333333333333333333"});
+    third["database"] = serde_json::json!({"url":"postgres://erpx_dev_h003_write_app:synthetic@127.0.0.1:5432/erpx_dev_h003_write","direct":true});
     d["holdings"].as_array_mut().unwrap().push(third);
     assert!(parses(&d));
     for (field, value) in [("host", "acme.erpx.localhost:3444"), ("slug", "other")] {
@@ -611,4 +618,213 @@ fn direct_development_databases_are_exact_and_never_mix_with_leases() {
     let mut conflict = valid.clone();
     conflict["control"]["leaseToken"] = "00000000000000000000000000000000".into();
     assert!(!parses(&conflict), "direct and lease selections cannot mix");
+}
+
+#[test]
+fn leased_slots_parse_single_and_multi() {
+    assert!(parses(&document()), "single leased control slot");
+    assert!(parses(&multi_leased()), "three leased slots parse scoped");
+    let mut mixed = document();
+    mixed["holdings"][0]["database"] = leased("11111111111111111111111111111111");
+    assert!(parses(&mixed), "two leased slots plus direct holding parse");
+    let mut full = multi_leased();
+    full["controlRead"] = leased("33333333333333333333333333333333");
+    full["holdings"][0]["readDatabase"] = leased("44444444444444444444444444444444");
+    assert!(parses(&full), "control read and holding read leased slots parse");
+    fn direct_control(value: &mut serde_json::Value) {
+        value["control"] = serde_json::json!({
+            "url": "postgres://erpx_dev_control_app:synthetic@127.0.0.1:5432/erpx_dev_control",
+            "direct": true
+        });
+    }
+    let mut sole_holding = document();
+    direct_control(&mut sole_holding);
+    sole_holding["holdings"][1]["database"] = leased("22222222222222222222222222222222");
+    assert!(parses(&sole_holding), "sole leased second holding slot");
+    let mut sole_control_read = document();
+    direct_control(&mut sole_control_read);
+    sole_control_read["controlRead"] = leased("33333333333333333333333333333333");
+    assert!(parses(&sole_control_read), "sole leased control read slot");
+    let mut sole_read = document();
+    direct_control(&mut sole_read);
+    sole_read["holdings"][0]["readDatabase"] = leased("44444444444444444444444444444444");
+    assert!(parses(&sole_read), "sole leased holding read slot");
+    let mut sole_projection = document();
+    direct_control(&mut sole_projection);
+    sole_projection["holdings"][0]["projectionDatabase"] =
+        leased("55555555555555555555555555555555");
+    assert!(parses(&sole_projection), "sole leased projection slot");
+    let mut wrong_direct = document();
+    wrong_direct["holdings"][0]["database"]["url"] =
+        "postgres://erpx_dev_h002_write_app:synthetic@127.0.0.1:5432/erpx_dev_h002_write".into();
+    assert!(!parses(&wrong_direct), "wrong direct holding url");
+}
+
+#[test]
+fn leased_swapped_metadata_is_rejected() {
+    let mut url_swap = multi_leased();
+    url_swap["holdings"][0]["database"]["url"] =
+        url_swap["holdings"][1]["database"]["url"].clone();
+    assert!(!parses(&url_swap), "holding url-only swap");
+    let mut token_swap = multi_leased();
+    token_swap["holdings"][0]["database"]["leaseToken"] =
+        token_swap["holdings"][1]["database"]["leaseToken"].clone();
+    assert!(!parses(&token_swap), "holding token-only swap");
+    let mut control_url = multi_leased();
+    control_url["holdings"][0]["database"]["url"] = control_url["control"]["url"].clone();
+    assert!(!parses(&control_url), "control url in holding slot");
+    let mut control_token = multi_leased();
+    control_token["holdings"][0]["database"]["leaseToken"] =
+        control_token["control"]["leaseToken"].clone();
+    assert!(!parses(&control_token), "control token in holding slot");
+    let mut duplicate = multi_leased();
+    duplicate["holdings"][1]["database"] = duplicate["holdings"][0]["database"].clone();
+    assert!(!parses(&duplicate), "duplicate leased holding database");
+    let mut control_clone = multi_leased();
+    control_clone["holdings"][0]["database"] = control_clone["control"].clone();
+    assert!(!parses(&control_clone), "control cloned into holding slot");
+    let mut full_swap = multi_leased();
+    let first = full_swap["holdings"][0]["database"].clone();
+    full_swap["holdings"][0]["database"] = full_swap["holdings"][1]["database"].clone();
+    full_swap["holdings"][1]["database"] = first;
+    assert!(parses(&full_swap), "full swap binds by slot position");
+}
+
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+#[path = "../../../platform/composition/src/private_development_api/portal_evidence.rs"]
+mod portal_evidence;
+
+#[cfg(feature = "existing-business")]
+#[tokio::test]
+async fn portal_evidence_wrap_selects_preview_original_and_rejects_invalid_before_handler() {
+    use axum::{
+        Router,
+        extract::{Path, State},
+        http::{HeaderMap, Method, Request, StatusCode, header},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tower::ServiceExt;
+    const CONTENT: &str =
+        "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/content";
+    const PATH: &str = "/api/customer-portal/acme/attachments/attachment-links/link-1/content";
+    async fn preview_hit(
+        Path((slug, link_id)): Path<(String, String)>,
+        State(hits): State<Arc<AtomicUsize>>,
+    ) -> Response {
+        hits.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(slug, "acme");
+        assert_eq!(link_id, "link-1");
+        "preview-marker".into_response()
+    }
+    async fn unrelated_hit() -> &'static str {
+        "unrelated-marker"
+    }
+    async fn evidence_hit(
+        Path((slug, link_id)): Path<(String, String)>,
+        State(hits): State<Arc<AtomicUsize>>,
+        headers: HeaderMap,
+    ) -> Response {
+        hits.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(slug, "acme");
+        assert_eq!(link_id, "link-1");
+        if headers.contains_key("x-fixture-auth") {
+            "evidence-marker".into_response()
+        } else {
+            (StatusCode::UNAUTHORIZED, "evidence-denied").into_response()
+        }
+    }
+    async fn text(response: Response) -> String {
+        String::from_utf8(
+            axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+    async fn send(app: &Router, method: Method, uri: &str, auth: bool) -> Response {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if auth {
+            builder = builder.header("x-fixture-auth", "fixture");
+        }
+        app.clone()
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+    let preview_hits = Arc::new(AtomicUsize::new(0));
+    let evidence_hits = Arc::new(AtomicUsize::new(0));
+    let preview = Router::new()
+        .route(CONTENT, get(preview_hit))
+        .route("/unrelated", get(unrelated_hit))
+        .with_state(preview_hits.clone());
+    let evidence = get(evidence_hit).with_state(evidence_hits.clone());
+    let app = portal_evidence::wrap(preview, evidence);
+    for uri in [
+        PATH.to_owned(),
+        format!("{PATH}?"),
+        format!("{PATH}?variant=preview"),
+    ] {
+        let response = send(&app, Method::GET, &uri, false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(text(response).await, "preview-marker", "{uri}");
+    }
+    assert_eq!(preview_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(evidence_hits.load(Ordering::SeqCst), 0);
+    let response = send(&app, Method::GET, &format!("{PATH}?variant=original"), true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(text(response).await, "evidence-marker");
+    let response = send(&app, Method::GET, &format!("{PATH}?variant=original"), false).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(text(response).await, "evidence-denied");
+    assert_eq!(
+        preview_hits.load(Ordering::SeqCst),
+        3,
+        "auth denial must not fall back to preview"
+    );
+    assert_eq!(evidence_hits.load(Ordering::SeqCst), 2);
+    for uri in [
+        format!("{PATH}?variant=original&variant=preview"),
+        format!("{PATH}?variant=original&extra=1"),
+        format!("{PATH}?variant=bogus"),
+        format!("{PATH}?extra=1"),
+    ] {
+        let response = send(&app, Method::GET, &uri, true).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL].to_str().unwrap(),
+            "private, no-store",
+            "{uri}"
+        );
+        assert!(text(response).await.contains("VALIDATION_FAILED"), "{uri}");
+    }
+    assert_eq!(
+        preview_hits.load(Ordering::SeqCst),
+        3,
+        "invalid selector rejected before handler"
+    );
+    assert_eq!(
+        evidence_hits.load(Ordering::SeqCst),
+        2,
+        "invalid selector rejected before handler"
+    );
+    for uri in ["/unrelated".to_owned(), "/unrelated?variant=bogus".to_owned()] {
+        let response = send(&app, Method::GET, &uri, false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(text(response).await, "unrelated-marker", "{uri}");
+    }
+    let response = send(&app, Method::HEAD, PATH, false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(&app, Method::HEAD, &format!("{PATH}?variant=original"), true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(&app, Method::HEAD, &format!("{PATH}?variant=bogus"), false).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(preview_hits.load(Ordering::SeqCst), 4);
+    assert_eq!(evidence_hits.load(Ordering::SeqCst), 3);
 }

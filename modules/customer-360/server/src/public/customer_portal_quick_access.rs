@@ -13,6 +13,6 @@ pub use crate::application::portal_quick_access::{
     PortalQuickAccessVerifyRequest, portal_quick_access_get, portal_quick_access_post,
 };
 pub use crate::domain::portal_quick_access::{
-    PortalItemWire, QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessPreferenceWire, valid_body,
-    valid_reply,
+    PortalItemWire, QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessHeaders,
+    QuickAccessPreferenceWire, valid_body, valid_reply,
 };

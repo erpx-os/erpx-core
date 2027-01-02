@@ -94,6 +94,7 @@ const MODULE_REGISTRY_IDS: &[&str] = &[
     "collaboration",
     "pms",
     "manage_erpx",
+    "catalogue",
 ];
 
 /// `isPilotModule(moduleId)` from the TS hospitality-rollout helper.
@@ -125,11 +126,10 @@ fn capability_section_ids() -> &'static [String] {
             for module in modules {
                 if let Some(sections) = module.get("sections").and_then(Value::as_array) {
                     for section in sections {
-                        if section.get("capability").and_then(Value::as_bool) == Some(true) {
-                            if let Some(id) = section.get("id").and_then(Value::as_str) {
+                        if section.get("capability").and_then(Value::as_bool) == Some(true)
+                            && let Some(id) = section.get("id").and_then(Value::as_str) {
                                 ids.push(id.to_owned());
                             }
-                        }
                     }
                 }
             }
@@ -1307,7 +1307,7 @@ mod tests {
         let all = enabled_production_modules_with(true, &[]);
         assert_eq!(all.len(), MODULE_REGISTRY_IDS.len());
         assert_eq!(all.first().map(String::as_str), Some("brand"));
-        assert_eq!(all.last().map(String::as_str), Some("manage_erpx"));
+        assert_eq!(all.last().map(String::as_str), Some("catalogue"));
         // Non-engineering: release filter, dedup, first-occurrence order.
         assert_eq!(
             enabled_production_modules_with(

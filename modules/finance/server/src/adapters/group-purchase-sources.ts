@@ -4,7 +4,7 @@ import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/t
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import {checkPurchasedCapability} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 
 export const groupCompanyPurchases = (companies: readonly string[]) => [...new Set(companies.filter(company=>typeof company==="string"&&company.length>0))].map(companyId => ({companyId,capability:"finance.accounting",purpose:"history" as const}));
 export async function requireGroupCompanyHistory(database: SqlDatabase, companyId: string) {

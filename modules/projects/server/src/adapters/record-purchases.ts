@@ -7,7 +7,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import type {WorkItem} from "@erpx/work-projection-ui/lib/work-item";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 
 import {projectPurchaseControls} from "@erpx/projects-server/adapters/purchases";
 import {projectTaskPurchaseAccess} from "@erpx/projects-server/adapters/task-purchases";

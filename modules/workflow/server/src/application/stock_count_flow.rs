@@ -299,3 +299,75 @@ mod assignment_normalization_tests {
         );
     }
 }
+#[cfg(test)]
+mod resolve_completion_tests {
+    use super::*;
+    use crate::domain::stock_count_flow::{
+        StockCountParticipant, StockCountStep, StockCountStepFacts,
+    };
+    fn person(id: &str) -> StockCountParticipant {
+        StockCountParticipant {
+            user_id: id.into(),
+            name: id.into(),
+            team_name: "Company".into(),
+        }
+    }
+    fn fact(step: StockCountStep, ids: &[&str], selected: &str) -> StockCountStepFacts {
+        StockCountStepFacts {
+            step,
+            candidates: ids.iter().map(|&id| person(id)).collect(),
+            selected: Some(selected.into()),
+            actor_role_allowed: true,
+        }
+    }
+    fn view(status: &str, actor: &str) -> StockCountFlowView {
+        resolve_stock_count_flow(
+            StockCountFlowRecord {
+                company_id: "company".into(),
+                count_id: "count-1".into(),
+                branch_id: "branch".into(),
+                status: status.into(),
+                version: 3,
+                creator: "maker".into(),
+                preparer: "maker".into(),
+                approved_by: Some("poster".into()),
+            },
+            1,
+            1,
+            [
+                fact(StockCountStep::Draft, &["maker"], "maker"),
+                fact(
+                    StockCountStep::Submitted,
+                    &["poster", "reviewer"],
+                    "reviewer",
+                ),
+                fact(StockCountStep::Approved, &["poster", "reviewer"], "poster"),
+            ],
+            actor,
+            true,
+            true,
+        )
+    }
+    #[test]
+    fn completion_uses_owning_outcome_and_blocks_duplicate_submission() {
+        let posted = view("posted", "poster");
+        assert_eq!(posted.current, None);
+        assert_eq!(posted.blocker, None);
+        assert!(!posted.can_act);
+        let cancelled = view("cancelled", "maker");
+        assert_eq!(cancelled.current, None);
+        assert!(!cancelled.can_act);
+        let approved = view("approved", "poster");
+        assert_eq!(approved.current, Some(StockCountStep::Approved));
+        assert!(approved.can_act);
+        assert!(!view("approved", "reviewer").can_act);
+        let submitted = view("submitted", "reviewer");
+        assert_eq!(submitted.current, Some(StockCountStep::Submitted));
+        assert!(submitted.can_act);
+        assert!(!view("submitted", "maker").can_act);
+        assert!(!view("draft", "reviewer").can_act);
+        let rejected = view("rejected", "maker");
+        assert_eq!(rejected.current, Some(StockCountStep::Draft));
+        assert!(rejected.can_act);
+    }
+}

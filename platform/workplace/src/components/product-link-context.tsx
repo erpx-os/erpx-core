@@ -2,6 +2,7 @@
 import { createContext, useContext, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import {usePathname} from 'next/navigation';
 import Link from "next/link";
+import { workspacePathParts } from "@erpx/work-projection-ui/lib/destination-registry";
 import type { ProductHostKey } from "@erpx/commercial-server/public/rules/product-registry";
 import type { ProductNavigationScope } from "@erpx/work-projection-ui/lib/product-navigation";
 import { WorkspaceUiNavigation } from "@erpx/platform-workplace/components/ui-navigation";
@@ -37,6 +38,13 @@ export function useProductPathname(){
   const pathname=usePathname(),scope=useContext(Context),mounted=useSyncExternalStore(subscribeHydration,clientHydrated,serverHydrated);
   return !mounted&&scope.initialPathname?scope.initialPathname:pathname;
 }
+export function useWorkspacePathname() {
+  const visiblePath = useProductPathname();
+  const { holdingSlug } = useProductNavigationScope();
+  const parts = workspacePathParts(visiblePath, holdingSlug);
+  return parts ? `${parts.base}/${parts.path}` : visiblePath;
+}
+
 const subscribeHydration=()=>()=>{},clientHydrated=()=>true,serverHydrated=()=>false;
 
 /** The server supplies the configured Apps entry, including SSO across hosts.

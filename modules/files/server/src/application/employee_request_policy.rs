@@ -22,9 +22,8 @@ use crate::domain::employee_request_policy::{
     EmployeeRequestActor, EmployeeRequestFacts, EmployeeRequestScope, Operation,
     employee_request_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the employee-request detail reads, mirroring the
 /// TypeScript `employeeRequest(actor, id)` /
@@ -70,18 +69,18 @@ pub fn employee_request_query(
 /// the actor may add evidence with this purpose. Neither method
 /// returns a missing-row outcome: the detail variant throws instead
 /// of returning null, and the ports mirror that.
-pub trait EmployeeRequestFactsPort: Sync {
-    fn read_employee_request<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a EmployeeRequestQuery,
-    ) -> PgWorkFuture<'a, EmployeeRequestFacts, BusinessError>;
+pub type EmployeeRequestFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn require_employee_request_upload<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait EmployeeRequestFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_employee_request<'a>(
+        &'a mut self,
         query: &'a EmployeeRequestQuery,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+    ) -> EmployeeRequestFactsReadFuture<'a, EmployeeRequestFacts, E>;
+    fn require_employee_request_upload<'a>(
+        &'a mut self,
+        query: &'a EmployeeRequestQuery,
+    ) -> EmployeeRequestFactsReadFuture<'a, (), E>;
 }
 
 /// Authorize one employee-request attachment target, mirroring the
@@ -94,25 +93,26 @@ pub trait EmployeeRequestFactsPort: Sync {
 /// propagate unchanged, and on allow the proven row projects onto
 /// the Files scope.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_employee_request_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_employee_request_attachment_target<E, F>(
+    facts: &mut F,
     actor: &EmployeeRequestActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<EmployeeRequestScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<EmployeeRequestScope>, E>
 where
-    F: EmployeeRequestFactsPort,
+    E: From<BusinessError>,
+    F: EmployeeRequestFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let query = employee_request_query(actor, target_id, purpose_key);
-    let row = facts.read_employee_request(c, &query).await?;
+    let row = facts.read_employee_request(&query).await?;
     if !operation.is_read() {
-        facts.require_employee_request_upload(c, &query).await?;
+        facts.require_employee_request_upload(&query).await?;
     }
     Ok(Some(employee_request_scope(operation, &row)))
 }
@@ -124,6 +124,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::employee_request_policy::{EmployeeRequestFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use erpx_platform_shared_server::public::FailureKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -228,15 +231,13 @@ mod tests {
             let stub = Stub::new();
 
             // Outside the family: falls through without any read.
-            let scope = authorize_employee_request_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_employee_request_attachment_target(&mut stub.bind_employee_request_facts(&mut connection),
                 &actor(),
                 "leave_request",
                 "medical_certificate",
                 "request-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -252,15 +253,13 @@ mod tests {
                 )),
                 ..Stub::new()
             };
-            let scope = authorize_employee_request_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_employee_request_attachment_target(&mut stub.bind_employee_request_facts(&mut connection),
                 &actor(),
                 "employee_request",
                 "request_evidence",
                 "request-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -271,15 +270,13 @@ mod tests {
 
             // Writes run the gate after the row read; its denial
             // propagates unchanged.
-            let error = authorize_employee_request_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_employee_request_attachment_target(&mut stub.bind_employee_request_facts(&mut connection),
                 &actor(),
                 "employee_request",
                 "it_request_evidence",
                 "request-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap_err();
             match error {
@@ -295,15 +292,13 @@ mod tests {
 
             // Happy write: gate passes, scope is editable.
             let stub = Stub::new();
-            let scope = authorize_employee_request_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_employee_request_attachment_target(&mut stub.bind_employee_request_facts(&mut connection),
                 &actor(),
                 "employee_request",
                 "it_request_evidence",
                 "request-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap()
             .unwrap();

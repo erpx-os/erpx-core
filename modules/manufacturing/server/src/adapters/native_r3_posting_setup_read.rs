@@ -11,7 +11,7 @@ use crate::domain::native_r3_posting_setup::PostingSetupActor;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use serde_json::Value;
-use sqlx::{types::Json, PgConnection, Row as SqlRow};
+use sqlx::{PgConnection, Row as SqlRow, types::Json};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -74,7 +74,10 @@ impl<'a> PgPostingSetupRead<'a> {
 impl PostingSetupRepository for PgPostingSetupRead<'_> {
     type Error = Error;
 
-    fn rows<'a>(&'a mut self, company: &'a CompanyId) -> PostingSetupFuture<'a, Value, Self::Error> {
+    fn rows<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+    ) -> PostingSetupFuture<'a, Value, Self::Error> {
         Box::pin(async move { PgPostingSetupRead::rows(self, company).await })
     }
 }
@@ -88,7 +91,12 @@ pub async fn posting_setup_read_in_unit(
     now: TimestampMillis,
 ) -> Result<Value, Error> {
     let mut repository = PgPostingSetupRead::new(connection);
-    crate::application::native_r3_posting_setup::manufacturing_posting_setup(actor, &mut repository, now).await
+    crate::application::native_r3_posting_setup::manufacturing_posting_setup(
+        actor,
+        &mut repository,
+        now,
+    )
+    .await
 }
 
 #[cfg(test)]

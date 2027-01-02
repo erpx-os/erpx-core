@@ -221,12 +221,39 @@ async fn edit_as(
     draft: JournalDraft,
     reason: &str,
 ) -> Result<(), Error> {
+    edit_journal(
+        pool,
+        key,
+        "journal-writer-root",
+        expected,
+        fail_retain,
+        user_id,
+        draft,
+        reason,
+    )
+    .await
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The retained edit fixture varies actor, draft and evidence."
+)]
+async fn edit_journal(
+    pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+    key: &str,
+    journal_id: &str,
+    expected: i64,
+    fail_retain: bool,
+    user_id: &str,
+    draft: JournalDraft,
+    reason: &str,
+) -> Result<(), Error> {
     let key = key.to_owned();
+    let id = journal_id.to_owned();
     let user_id = user_id.to_owned();
     let reason = reason.to_owned();
-    PgUnitOfWork::new(pool.clone()).run(TransactionOptions::default(),move|c|{let key=key.clone();let user_id=user_id.clone();let reason=reason.clone();let draft=draft.clone();Box::pin(async move{
- let mut actor=source::review::actor();actor.user_id=UserId::new(user_id).unwrap();let id="journal-writer-root";let input=CommandJson::from_serializable(&serde_json::json!({"expectedVersion":expected,"reason":reason,"memo":draft.memo}))?;
- let request=WorkflowRequest{key:key.clone(),operation:"finance.manual-draft.edit".into(),record_id:id.into(),input};let mut auth=Authority{actor:actor.clone(),command:source::command(id,&key),policy:source::review::Policy::default()};let mut effects=Effects{actor:actor.clone(),draft,id:id.into(),expected,reason,captured:None,plan:None,applied:None,fail_retain};let mut ids=source::review::Ids;PgCommandLedger::new(actor.company_id,c,&mut auth,&source::review::FixedClock,&mut ids).execute(&request,&mut effects).await?;Ok(())
+    PgUnitOfWork::new(pool.clone()).run(TransactionOptions::default(),move|c|{let key=key.clone();let id=id.clone();let user_id=user_id.clone();let reason=reason.clone();let draft=draft.clone();Box::pin(async move{
+ let mut actor=source::review::actor();actor.user_id=UserId::new(user_id).unwrap();let input=CommandJson::from_serializable(&serde_json::json!({"expectedVersion":expected,"reason":reason,"memo":draft.memo}))?;
+ let request=WorkflowRequest{key:key.clone(),operation:"finance.manual-draft.edit".into(),record_id:id.clone(),input};let mut auth=Authority{actor:actor.clone(),command:source::command(&id,&key),policy:source::review::Policy::default()};let mut effects=Effects{actor:actor.clone(),draft,id,expected,reason,captured:None,plan:None,applied:None,fail_retain};let mut ids=source::review::Ids;PgCommandLedger::new(actor.company_id,c,&mut auth,&source::review::FixedClock,&mut ids).execute(&request,&mut effects).await?;Ok(())
  })}).await
 }
 #[tokio::test]
@@ -295,4 +322,47 @@ async fn dimensioned_edit_retains_both_versions_and_posts_through_independent_na
         source::denied(edit_as(&pool,"dimensioned-stale",3,false,"editor",dimensioned_draft("81.01", serde_json::json!({"project":"P1"})),"Stale correction after posting").await,"MANUAL_DRAFT_CHANGED");
         assert_eq!(source::counts(&pool,"dimensioned-stale").await,(0,0,0));
     }).await;
+}
+
+#[tokio::test]
+async fn cross_company_same_journal_id_edit_is_denied_and_leaves_foreign_journal_unchanged() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping manual_draft_edit_postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        source::review::setup(&pool, false).await;
+        sqlx::raw_sql(
+            "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at)VALUES('foreign-chart','other-company','Foreign Primary','THB','maker',0,0);\
+             INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at)VALUES('foreign-period','other-company','January','2026-01-01','2026-01-31',0);\
+             INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at)VALUES('foreign-cash','other-company','foreign-chart','100','Cash','asset',0,0),('foreign-sales','other-company','foreign-chart','400','Sales','revenue',0,0);\
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,memo,is_opening,status,created_by,created_at,updated_at)VALUES('journal-foreign-root','other-company','foreign-chart','foreign-period','J-foreign-root','2026-01-01','THB',1000000,'manual','Foreign journal',0,'draft','preparer',0,0);\
+             INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal)VALUES('journal-foreign-root-0','journal-foreign-root','foreign-cash',10000,0,10000,0,0),('journal-foreign-root-1','journal-foreign-root','foreign-sales',0,10000,0,10000,1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let before:(serde_json::Value,serde_json::Value,i64)=sqlx::query_as("SELECT (SELECT to_jsonb(j) FROM finance_journals j WHERE id='journal-foreign-root'),(SELECT jsonb_agg(to_jsonb(l) ORDER BY ordinal,id) FROM finance_journal_lines l WHERE journal_id='journal-foreign-root'),(SELECT count(*) FROM finance_journals WHERE id='journal-foreign-root' AND company_id='other-company')").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(before.2, 1);
+        source::denied(
+            edit_journal(
+                &pool,
+                "cross-company-edit",
+                "journal-foreign-root",
+                1,
+                false,
+                "reviewer",
+                draft("Foreign edit"),
+                "Cross-company edit attempt",
+            )
+            .await,
+            "MANUAL_DRAFT_PROVENANCE_INVALID",
+        );
+        assert_eq!(source::counts(&pool, "cross-company-edit").await, (0, 0, 0));
+        let after:(serde_json::Value,serde_json::Value,i64)=sqlx::query_as("SELECT (SELECT to_jsonb(j) FROM finance_journals j WHERE id='journal-foreign-root'),(SELECT jsonb_agg(to_jsonb(l) ORDER BY ordinal,id) FROM finance_journal_lines l WHERE journal_id='journal-foreign-root'),(SELECT count(*) FROM finance_journals WHERE id='journal-foreign-root' AND company_id='other-company')").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(before, after);
+        let retained:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM finance_manual_draft_editions WHERE journal_id='journal-foreign-root'),(SELECT count(*) FROM finance_manual_draft_receipt_links WHERE journal_id='journal-foreign-root'),(SELECT count(*) FROM finance_journals WHERE id='journal-foreign-root' AND company_id='company')").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(retained, (0, 0, 0));
+    })
+    .await;
 }

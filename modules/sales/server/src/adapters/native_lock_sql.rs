@@ -12,7 +12,9 @@ use std::sync::OnceLock;
 /// Owner lock-plan contract shared byte-for-byte with `sales-lock-plans.json`.
 pub const SALES_LOCK_PLANS_JSON: &str = include_str!("sales-lock-plans.json");
 
+#[cfg(test)]
 pub const SALES_LOCK_PACKAGE_OBLIGATIONS: &str = "sales_lock_package_obligations";
+#[cfg(test)]
 pub const SALES_LOCK_PRICE_LIST_SOURCES: &str = "sales_lock_price_list_sources";
 
 static PLANS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
@@ -30,6 +32,7 @@ pub fn lock_plan(kind: &str) -> Option<&'static str> {
 }
 
 /// Whether a discriminator is an owner lock kind (never a read or guard kind).
+#[cfg(test)]
 pub fn is_lock(kind: &str) -> bool {
     lock_plan(kind).is_some()
 }

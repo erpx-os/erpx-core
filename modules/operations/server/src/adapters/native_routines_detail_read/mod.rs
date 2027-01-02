@@ -9,3 +9,4 @@ pub use http::{
     TemplateDetailTarget,
 };
 pub use postgres::{PgTemplateDetailRead, read_template_schedules};
+pub use postgres::{DEFAULT_SCOPE, TEMPLATE_DETAIL_SQL, render_detail_sql};

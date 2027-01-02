@@ -18,7 +18,7 @@ pub type InvitationFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> 
 #[derive(Clone, Debug)]
 pub struct InvitationReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
@@ -87,7 +87,8 @@ fn replay(
     {
         return Err(idempotency_conflict());
     }
-    serde_json::from_str(&snapshot.result_json).map_err(|_| source_changed())
+    let result_json = snapshot.result_json.ok_or_else(source_changed)?;
+    serde_json::from_str(&result_json).map_err(|_| source_changed())
 }
 
 /// Issue or resend one invitation for an approved binding.
@@ -103,6 +104,8 @@ pub async fn issue_invitation<R: InvitationRepository>(
     now: i64,
 ) -> Result<Value, R::Error> {
     CommandKey::new(key.to_owned())?;
+    actor.require_sales(now)?;
+    actor.require_read(now)?;
     let operation = command.action.operation();
     let digest = repository.digest(&command_digest_input(&command)).await?;
     if let Some(snapshot) = repository.receipt(key).await? {
@@ -147,4 +150,111 @@ pub async fn invitation_history<R: InvitationRepository>(
     binding_id: &str,
 ) -> Result<InvitationHistory, R::Error> {
     repository.history(binding_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::portal_invitations::{InvitationAction, receipt};
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CompanyId, HoldingId, RecordId, UserId,
+    };
+
+    struct Fake {
+        calls: usize,
+    }
+
+    impl InvitationRepository for Fake {
+        type Error = BusinessError;
+
+        fn binding<'a>(
+            &'a mut self,
+            _actor: &'a AccessActor,
+            _binding_id: &'a str,
+        ) -> InvitationFuture<'a, Option<InvitationBinding>, Self::Error> {
+            self.calls += 1;
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn active<'a>(
+            &'a mut self,
+            _binding_id: &'a str,
+        ) -> InvitationFuture<'a, Option<ActiveInvitation>, Self::Error> {
+            self.calls += 1;
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn digest<'a>(&'a mut self, _value: &'a str) -> InvitationFuture<'a, String, Self::Error> {
+            self.calls += 1;
+            Box::pin(async move { Ok("0".repeat(64)) })
+        }
+
+        fn receipt<'a>(
+            &'a mut self,
+            _key: &'a str,
+        ) -> InvitationFuture<'a, Option<InvitationReceiptSnapshot>, Self::Error> {
+            self.calls += 1;
+            Box::pin(async move { Ok(None) })
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn create<'a>(
+            &'a mut self,
+            _actor: &'a AccessActor,
+            _key: &'a str,
+            _operation: &'a str,
+            _request_hash: &'a str,
+            plan: &'a InvitationPlan,
+            binding_id: &'a str,
+            expected_version: i64,
+        ) -> InvitationFuture<'a, InvitationReceipt, Self::Error> {
+            self.calls += 1;
+            Box::pin(async move { Ok(receipt(plan, binding_id, expected_version)) })
+        }
+
+        fn history<'a>(
+            &'a mut self,
+            _binding_id: &'a str,
+        ) -> InvitationFuture<'a, InvitationHistory, Self::Error> {
+            self.calls += 1;
+            Box::pin(async move { Ok(InvitationHistory::default()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_requires_sales_authority_before_any_repository_call() {
+        let actor = AccessActor {
+            user_id: UserId::new("manager").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: Some(RecordId::new("branch").unwrap()),
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            role: Some("sales_manager".into()),
+            authority_revision: Some(7),
+            assignment_version: Some(3),
+            permissions: vec!["commerce.read".into(), "commerce.approve".into()],
+            expires_at: 1_800_000_060_000,
+        };
+        let command = InvitationCommand {
+            action: InvitationAction::Invite,
+            expected_version: 2,
+            reason: "Issue the approved customer invitation.".into(),
+        };
+        let mut fake = Fake { calls: 0 };
+        let error = issue_invitation(
+            &mut fake,
+            &actor,
+            "binding-1",
+            "invite-key-1",
+            command,
+            "vector-secret-2026",
+            "acme",
+            1_800_000_000_000,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_ACCESS_PERMISSION_REQUIRED");
+        assert_eq!(fake.calls, 0);
+    }
 }

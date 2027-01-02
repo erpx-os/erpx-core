@@ -11,8 +11,8 @@
 //! report, posting) stay with the owner-write registry and composition; this
 //! adapter never opens a transaction and never writes.
 use crate::application::production_order_command::{
-    AttachmentSetRow, ProductionOrderFuture, ProductionOrderRepository, RoutingOperation,
-    ScopedOrder, SpecificationLine,
+    AttachmentSetRow, ProductionOrderFuture, ProductionOrderRepository, ReservationRow,
+    RoutingOperation, ScopedOrder, SpecificationLine,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId};
@@ -26,6 +26,8 @@ pub const SCOPED_ORDER_SQL: &str = "SELECT o.id,o.status,o.version,o.specificati
 
 /// `RD_ORDER_SPECIFICATION_LINES` with `$n` binds.
 pub const SPECIFICATION_LINES_SQL: &str = "SELECT l.product_id,l.quantity_milli FROM manufacturing_specification_lines l JOIN commerce_products p ON p.id=l.product_id WHERE l.specification_id=$1 ORDER BY l.ordinal";
+
+pub const ORDER_RESERVATIONS_SQL: &str = "SELECT expires_at,consumed_milli,released_milli FROM manufacturing_material_reservations WHERE order_id=$1";
 
 /// `RD_REPORT_ACTOR_VERSION` with `$n` binds.
 pub const REPORT_ACTOR_SQL: &str = "SELECT actor_id FROM manufacturing_order_events WHERE order_id=$1 AND action='report' AND version=$2";
@@ -74,7 +76,10 @@ impl<'a> PgProductionOrderRead<'a> {
         }
     }
 
-    async fn spec_lines(&mut self, specification_id: Option<&str>) -> Result<Vec<SpecificationLine>, Error> {
+    async fn spec_lines(
+        &mut self,
+        specification_id: Option<&str>,
+    ) -> Result<Vec<SpecificationLine>, Error> {
         let Some(specification_id) = specification_id else {
             return Ok(Vec::new());
         };
@@ -92,7 +97,27 @@ impl<'a> PgProductionOrderRead<'a> {
             .collect()
     }
 
-    async fn report_actor(&mut self, order_id: &str, expected_version: i64) -> Result<Option<String>, Error> {
+    async fn reservations(&mut self, order_id: &str) -> Result<Vec<ReservationRow>, Error> {
+        let rows = sqlx::query(ORDER_RESERVATIONS_SQL)
+            .bind(order_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(ReservationRow {
+                    expires_at: row.try_get("expires_at")?,
+                    consumed_milli: row.try_get("consumed_milli")?,
+                    released_milli: row.try_get("released_milli")?,
+                })
+            })
+            .collect()
+    }
+
+    async fn report_actor(
+        &mut self,
+        order_id: &str,
+        expected_version: i64,
+    ) -> Result<Option<String>, Error> {
         let actor = sqlx::query_scalar(REPORT_ACTOR_SQL)
             .bind(order_id)
             .bind(expected_version)
@@ -128,11 +153,12 @@ impl<'a> PgProductionOrderRead<'a> {
         company: &CompanyId,
         attachment_set_ids: &[String],
     ) -> Result<Vec<AttachmentSetRow>, Error> {
-        let ids_json = serde_json::to_string(attachment_set_ids)
-            .map_err(|_| BusinessError::invalid(
+        let ids_json = serde_json::to_string(attachment_set_ids).map_err(|_| {
+            BusinessError::invalid(
                 "MANUFACTURING_ORDER_REQUEST_INVALID",
                 "Review the production order command details.",
-            ))?;
+            )
+        })?;
         let rows = sqlx::query(ATTACHMENT_SETS_SQL)
             .bind(company.as_str())
             .bind(ids_json)
@@ -159,7 +185,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         company: &'a CompanyId,
         branch_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Option<ScopedOrder>, Error> {
-        Box::pin(async move { PgProductionOrderRead::scoped_order(self, order_id, company, branch_id).await })
+        Box::pin(async move {
+            PgProductionOrderRead::scoped_order(self, order_id, company, branch_id).await
+        })
     }
 
     fn order_specification_lines<'a>(
@@ -169,12 +197,21 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         Box::pin(async move { PgProductionOrderRead::spec_lines(self, specification_id).await })
     }
 
+    fn order_reservations<'a>(
+        &'a mut self,
+        order_id: &'a str,
+    ) -> ProductionOrderFuture<'a, Vec<ReservationRow>, Error> {
+        Box::pin(async move { PgProductionOrderRead::reservations(self, order_id).await })
+    }
+
     fn current_report_actor<'a>(
         &'a mut self,
         order_id: &'a str,
         expected_version: i64,
     ) -> ProductionOrderFuture<'a, Option<String>, Error> {
-        Box::pin(async move { PgProductionOrderRead::report_actor(self, order_id, expected_version).await })
+        Box::pin(async move {
+            PgProductionOrderRead::report_actor(self, order_id, expected_version).await
+        })
     }
 
     fn operation<'a>(
@@ -182,7 +219,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         operation_id: &'a str,
         specification_id: Option<&'a str>,
     ) -> ProductionOrderFuture<'a, Option<RoutingOperation>, Error> {
-        Box::pin(async move { PgProductionOrderRead::operation(self, operation_id, specification_id).await })
+        Box::pin(async move {
+            PgProductionOrderRead::operation(self, operation_id, specification_id).await
+        })
     }
 
     fn attachment_sets<'a>(
@@ -190,9 +229,9 @@ impl ProductionOrderRepository for PgProductionOrderRead<'_> {
         company: &'a CompanyId,
         attachment_set_ids: &'a [String],
     ) -> ProductionOrderFuture<'a, Vec<AttachmentSetRow>, Error> {
-        Box::pin(
-            async move { PgProductionOrderRead::attachment_sets(self, company, attachment_set_ids).await },
-        )
+        Box::pin(async move {
+            PgProductionOrderRead::attachment_sets(self, company, attachment_set_ids).await
+        })
     }
 }
 
@@ -219,7 +258,10 @@ mod tests {
             SPECIFICATION_LINES_SQL,
             crate::public::native_command::PLAN_ORDER_SPECIFICATION_LINES
                 .sql
-                .replace("SELECT l.*,p.tracking_mode", "SELECT l.product_id,l.quantity_milli")
+                .replace(
+                    "SELECT l.*,p.tracking_mode",
+                    "SELECT l.product_id,l.quantity_milli"
+                )
                 .replace("l.specification_id=?", "l.specification_id=$1")
         );
         assert_eq!(

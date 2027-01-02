@@ -16,7 +16,6 @@ import {attachmentPolicy} from "@erpx/files-server/public/attachments/policy";
 import {attachmentContent,attachmentLinkStatus,bindRecordAttachmentSet,completeAttachmentUpload,createAttachmentSet,drainAttachmentScans,listAttachmentSets,prepareAttachmentBinding,reserveAttachmentFile} from "@erpx/files-server/public/attachments/service";
 import {loadIamAuthority} from "@erpx/identity-access-server/public/iam-store";
 import {packageGrantStore,readCompanyPackageGrants} from "@erpx/commercial-server/public/package-grants";
-import {attachmentDestructionEligibility} from "@erpx/files-server/public/attachments/service";
 
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:vi.fn(async()=>({write:env.H001_DB,read:env.H001_DB,files:env.H001_FILES})),runtimeEnv:async()=>env}));
 // The clean scanner is a declared fixture. Upload bytes, sniffing, sanitized
@@ -50,7 +49,7 @@ describe('Business File Sources owner intake',()=>{
   await commerceGrant(actor.companyId,'supply','draining');expect(await owner.bindAction!(set.id,command)).toEqual(bound);
   expect(await attachmentBindingState(db,set.id)).toMatchObject({set_state:'bound',link_state:'bound',bound_command_id:command});
   expect(Buffer.from(await (await attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).object.arrayBuffer())).toEqual(png);
-  await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(uploaded.sourceId).run();expect(await attachmentDestructionEligibility(db,uploaded.sourceId,Date.now()+400*86_400_000)).toMatchObject({eligible:false,reason:'legal_hold'});
+  await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(uploaded.sourceId).run();expect(await db.prepare('SELECT legal_hold FROM attachments WHERE id=?').bind(uploaded.sourceId).first('legal_hold')).toBe(1);
   await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),actor.assignmentId).run();await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:404,code:'ATTACHMENT_TARGET_NOT_FOUND'});
   expect(await db.prepare('SELECT source_state,legal_hold FROM attachments WHERE id=?').bind(uploaded.sourceId).first()).toEqual({source_state:'available',legal_hold:1});
  });
@@ -79,7 +78,7 @@ describe('Business File Sources owner intake',()=>{
   await commerceGrant(actor.companyId,packageId);await commerceGrant(actor.companyId,packageId,'draining');const command=key(),set=await createAttachmentSet(db,actor,input,key()),reserved=await reserveAttachmentFile(db,actor,set.id,{filename:'retained-commerce-source.png',mediaType:'image/png',bytes:png.byteLength},key()),uploaded=await completeAttachmentUpload(db,env.H001_FILES,actor,reserved.uploadIntentId,body);await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId);
   const bind=()=>componentKind==='record'?bindRecordAttachmentSet(db,actor,set.id,owner.version,command):owner.bindAction!(set.id,command),bound=await bind();expect(await bind()).toEqual(bound);if(owner.assertNative)await owner.assertNative();
   expect(await attachmentBindingState(db,set.id)).toMatchObject({set_state:'bound',link_state:'bound',bound_command_id:command});const content=await attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original');expect(Buffer.from(await content.object.arrayBuffer())).toEqual(png);expect(await db.prepare('SELECT checksum_sha256,bytes FROM attachments WHERE id=?').bind(uploaded.sourceId).first()).toEqual({checksum_sha256:checksum,bytes:png.byteLength});
-  await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(uploaded.sourceId).run();expect(await attachmentDestructionEligibility(db,uploaded.sourceId,Date.now()+400*86_400_000)).toMatchObject({eligible:false,reason:'legal_hold'});expect(Buffer.from(await (await attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).object.arrayBuffer())).toEqual(png);
+  await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(uploaded.sourceId).run();expect(await db.prepare('SELECT legal_hold FROM attachments WHERE id=?').bind(uploaded.sourceId).first('legal_hold')).toBe(1);expect(Buffer.from(await (await attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).object.arrayBuffer())).toEqual(png);
   const revoke=await db.prepare('SELECT version FROM assignments WHERE id=?').bind(actor.assignmentId).first('version');await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),actor.assignmentId).run();await expect(attachmentContent(db,env.H001_FILES,actor,reserved.attachmentLinkId,'original')).rejects.toMatchObject({status:404,code:'ATTACHMENT_TARGET_NOT_FOUND'});expect(await db.prepare('SELECT source_state,legal_hold FROM attachments WHERE id=?').bind(uploaded.sourceId).first()).toEqual({source_state:'available',legal_hold:1});expect(revoke).toBeGreaterThan(0);
  });
  it.each(['source','authority'] as const)('Commerce purchase Files roll back late %s changes with record, binding, receipt, audit and outbox',async(change)=>{

@@ -14,8 +14,10 @@
 //! `files`, `reports` and `billing` stay behind composition-supplied ports
 //! and fail closed when a port is absent instead of inventing facts.
 //! The TS `holding_owner` authority gate has no context header in the
-//! owner-router pattern, so composition must bind this router only behind
-//! that gate; the router asserts registered target, Company and user scope.
+//! owner-router pattern, so each owner-gated handler enforces it through
+//! the backend authority read (`ensure_holding_owner` over the active
+//! holding-scoped `holding_owner` assignment) before any read or write;
+//! `feedback` stays open to any authenticated actor, as in TS.
 //! Wave 3 executes the manage-owned writes and reads owner-locally
 //! (branch-capacity guard, branch/department inserts, team-capacity /
 //! branch-active / existing-member reads, invitation insert, assignment
@@ -47,7 +49,10 @@ pub mod postgres;
 pub use application::{
     BetaBillingLinkPort, BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend,
     BetaCatchallFuture, BetaFilesPort, BetaFilesPortFuture, BetaInvitationIamPort,
-    BetaInvitationMailPort, BetaInvitationMaterial, BetaReportsPort, BetaReportsPortFuture,
+    BetaInvitationMailPort, BetaInvitationMaterial, BetaInvitationRequest, BetaReportsPort,
+    BetaReportsPortFuture,
 };
 pub use http::{BetaCatchallTarget, beta_catchall_router};
-pub use postgres::PgBetaCatchallBackend;
+pub use postgres::{
+    PgBetaBillingStatus, PgBetaCatchallBackend, PgBetaReports, PgBetaStorage,
+};

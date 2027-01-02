@@ -18,6 +18,12 @@ pub async fn database(
 ) -> serde_json::Value {
     config::database(pool).await
 }
+pub async fn scoped(
+    pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+    slot: &str,
+) -> serde_json::Value {
+    config::scoped(pool, slot).await
+}
 pub async fn document(system: &account::System) -> serde_json::Value {
     config::document(&system.control, &system.holdings).await
 }

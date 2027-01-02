@@ -96,13 +96,13 @@ impl SentNoticeRead for PgSentNoticeRead {
         let event_key = event_key.to_owned();
         Box::pin(async move {
             let sql = render_sql(SQL_NOTICE_DELIVERY_COUNT);
-            let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            let n: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                 .bind(company.as_str())
                 .bind(event_key.as_str())
                 .fetch_one(pool.raw())
                 .await
                 .map_err(|_| unavailable())?;
-            Ok(Some(n))
+            Ok(Some(i64::from(n)))
         })
     }
 }
@@ -177,14 +177,14 @@ impl PushSettingsRead for PgPushSettingsRead {
         let session = session.to_owned();
         Box::pin(async move {
             let sql = render_sql(SQL_PUSH_SESSION_COUNT);
-            let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            let n: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
                 .bind(company.as_str())
                 .bind(user.as_str())
                 .bind(session.as_str())
                 .fetch_one(pool.raw())
                 .await
                 .map_err(|_| unavailable())?;
-            Ok(Some(n))
+            Ok(Some(i64::from(n)))
         })
     }
 

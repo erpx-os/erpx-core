@@ -426,6 +426,12 @@ mod tests {
              ('a-boss','boss-user','finance_approver','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
              ('a-foreign','boss-user','finance_approver','[]','other-co',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
              ('a-expired','boss-user','finance_approver','[]','company',NULL,0,10,NULL,1,'holding',NULL,NULL,'manual',NULL);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) VALUES \
+             ('up-1','expense_claim','exp-1','receipt','receipt.pdf','application/pdf',12,'stage-1','ready','boss-user',9999999999999,0,0),\
+             ('up-2','expense_claim','exp-1','receipt','note.pdf','application/pdf',9,'stage-2','ready','boss-user',9999999999999,0,0),\
+             ('up-3','expense_claim','exp-1','receipt','gone.pdf','application/pdf',9,'stage-3','ready','boss-user',9999999999999,0,0),\
+             ('up-4','expense_claim','exp-2','receipt','other.pdf','application/pdf',9,'stage-4','ready','boss-user',9999999999999,0,0),\
+             ('up-5','expense_payment','exp-1','payment_slip','slip.pdf','application/pdf',9,'stage-5','ready','boss-user',9999999999999,0,0);\
              INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES \
              ('r-1','up-1','expense_claim','exp-1','receipt','obj-1',3,'receipt.pdf','application/pdf',12,'abc123','boss-user',0,'company','application/pdf','available',0,0),\
              ('r-2','up-2','expense_claim','exp-1','receipt','obj-2',1,'note.pdf','application/pdf',9,'def456','boss-user',0,'company','application/pdf','available',0,0),\
@@ -478,13 +484,14 @@ mod tests {
             // No hr person seeded: the retained catch reads null.
             assert_eq!(reads.person_json, None);
 
-            // Foreign-company / expired / missing assignments and
-            // an unknown record read empty on every arm.
+            // Foreign-company / expired / missing assignments read
+            // empty; an unknown record empties receipts only (the
+            // assignments arm binds company + assignment, never
+            // the record, retained).
             for (company, assignment, record) in [
                 ("other-co", "a-boss", "exp-1"),
                 ("company", "a-foreign", "exp-1"),
                 ("company", "a-expired", "exp-1"),
-                ("company", "a-boss", "exp-missing"),
             ] {
                 let reads = read_pooled(
                     &mut transaction,
@@ -497,10 +504,24 @@ mod tests {
                 .await
                 .unwrap();
                 assert_eq!(reads.assignments_json, "[]", "{company}/{assignment}");
-                if record == "exp-missing" {
-                    assert_eq!(reads.receipts_json, "[]");
-                }
             }
+            let reads = read_pooled(
+                &mut transaction,
+                "company",
+                "a-boss",
+                "exp-missing",
+                "boss-user",
+                now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                reads.assignments_json,
+                "[{\"id\":\"a-boss\",\"role\":\"finance_approver\",\"scope_kind\":\"holding\",\
+                 \"scope_node_id\":null,\"valid_from\":0,\"valid_until\":9000000000000}]"
+                    .replace(' ', "")
+            );
+            assert_eq!(reads.receipts_json, "[]");
             transaction.rollback().await.unwrap();
         })
         .await;

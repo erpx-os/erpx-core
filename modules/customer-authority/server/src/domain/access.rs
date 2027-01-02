@@ -244,7 +244,7 @@ pub struct ValidatedChange {
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
-    value.len() <= max && !value.chars().any(char::is_control)
+    value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
 pub fn normalize_reason(value: &str) -> Result<String, BusinessError> {
@@ -267,7 +267,7 @@ pub fn normalize_email(value: &str) -> Result<String, BusinessError> {
         && domain.contains('.')
         && !domain.starts_with('.')
         && !domain.ends_with('.')
-        && email.len() <= MAX_EMAIL
+        && email.chars().count() <= MAX_EMAIL
         && !email.chars().any(char::is_whitespace)
         && !email.chars().any(char::is_control);
     if !valid {
@@ -719,4 +719,21 @@ pub fn change_plan(
         event_id: format!("customer-access-event-{key}"),
         now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_count_unicode_scalars() {
+        assert!(valid_text(&"😀".repeat(MAX_REASON), MAX_REASON));
+        assert!(!valid_text(&"ก".repeat(MAX_REASON + 1), MAX_REASON));
+        assert!(normalize_reason(&"ก".repeat(MAX_REASON)).is_ok());
+        assert!(normalize_reason(&"ก".repeat(MAX_REASON + 1)).is_err());
+        let email = format!("{}@example.com", "ก".repeat(MAX_EMAIL - 12));
+        assert!(normalize_email(&email).is_ok());
+        let too_long = format!("{}@example.com", "ก".repeat(MAX_EMAIL - 11));
+        assert!(normalize_email(&too_long).is_err());
+    }
 }

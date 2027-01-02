@@ -1613,7 +1613,7 @@ pub fn legal_guard_plan_bind_count(kind: &str) -> Option<usize> {
 fn valid_read_value(value: &Value) -> bool {
     match value {
         Value::Null => true,
-        Value::String(value) => !value.is_empty() && value.len() <= 200,
+        Value::String(value) => !value.is_empty() && value.chars().count() <= 200,
         Value::Number(value) => value.as_i64().is_some_and(|value| value >= 0),
         _ => false,
     }
@@ -1683,7 +1683,7 @@ pub fn plan_legal_guard(
     values: &[Value],
 ) -> Result<LegalGuardStatement, BusinessError> {
     let sql = legal_guard_plan_sql(kind).ok_or_else(invalid)?;
-    if sql.len() > 20_000 || is_write_sql(sql) {
+    if sql.chars().count() > 20_000 || is_write_sql(sql) {
         return Err(invalid());
     }
     if values.len() != sql.matches('?').count() || !values.iter().all(valid_read_value) {
@@ -1883,7 +1883,7 @@ pub(crate) fn artifact_version() -> &'static str {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len
+    s.chars().count() == len
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -1965,7 +1965,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 }
 
 pub(crate) fn validate_eng_scheduled(scheduled: &str, artifact: &str, subject: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -2088,7 +2088,7 @@ fn plan_eng(
 
 fn is_release_stamp(value: &str) -> bool {
     value.strip_prefix("release-").is_some_and(|hex| {
-        hex.len() == 64
+        hex.chars().count() == 64
             && hex
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -2102,7 +2102,7 @@ pub(crate) fn validate_built_scheduled(scheduled: &str, artifact: &str, subject:
     if !is_release_stamp(artifact) {
         return false;
     }
-    if scheduled.is_empty() || scheduled.len() > 32768 {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 {
         return false;
     }
     if scheduled.contains(';')
@@ -2586,12 +2586,12 @@ fn valid_id_list_text(value: &Value) -> bool {
     let Some(value) = value.as_str() else {
         return false;
     };
-    if value.is_empty() || value.len() > 1_048_576 {
+    if value.is_empty() || value.chars().count() > 1_048_576 {
         return false;
     }
     value
         .split(',')
-        .all(|token| !token.is_empty() && token.len() <= 200)
+        .all(|token| !token.is_empty() && token.chars().count() <= 200)
 }
 
 /// Plan one registered Legal read. Only the allow-listed kind and its exact
@@ -2604,7 +2604,7 @@ pub fn plan_legal_read(kind: &str, values: &[Value]) -> Result<LegalReadStatemen
             }
             values[0]
                 .as_str()
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(invalid)?;
             values[1]
                 .as_i64()
@@ -2715,7 +2715,7 @@ pub fn legal_write_plan_bind_count(kind: &str) -> Option<usize> {
 fn valid_write_value(value: &Value) -> bool {
     match value {
         Value::Null => true,
-        Value::String(value) => !value.is_empty() && value.len() <= 4000,
+        Value::String(value) => !value.is_empty() && value.chars().count() <= 4000,
         Value::Number(value) => value.as_i64().is_some_and(|value| value >= 0),
         _ => false,
     }

@@ -180,6 +180,42 @@ async fn composed_target(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn pinned_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    assignment_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (company_id, user_id, source_type, source_id, branch_id, assignment_id) = (
+        company_id.to_owned(),
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate = LearningInboxTargets::new(branch_id.as_deref(), None)
+                .assignment(assignment_id.as_deref());
+            if let Some(mode) = mode {
+                delegate = delegate.enforcement_mode(mode);
+            }
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
 fn visible(
     pool: DatabasePool,
     user_id: &str,
@@ -535,6 +571,207 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (1, 2));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_assignment_hides_same_deliveries_after_visible() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for (user_id, source_type, source_id) in [
+            ("user-1", "learning_assignment", "asg-1"),
+            ("user-3", "benefit_election", "el-2"),
+        ] {
+            assert!(
+                visible(pool.clone(), user_id, source_type, source_id)
+                    .await
+                    .is_some(),
+                "expected {source_type} visible before revocation"
+            );
+        }
+        for grant_id in ["grant-1", "grant-3"] {
+            let revoked =
+                sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=$1")
+                    .bind(grant_id)
+                    .execute(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(revoked.rows_affected(), 1);
+        }
+        for (user_id, source_type, source_id) in [
+            ("user-1", "learning_assignment", "asg-1"),
+            ("user-3", "benefit_election", "el-2"),
+        ] {
+            assert_eq!(
+                denied(
+                    &composed_target(pool.clone(), "co", user_id, source_type, source_id, None, None)
+                        .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "{source_type}"
+            );
+        }
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "learning_assignment",
+                    "asg-1",
+                    None,
+                    Some(PackageEnforcementMode::Enforced),
+                )
+                .await
+            ),
+            (
+                "LEARNING_ACCESS_CHANGED",
+                "Choose a current Learning assignment."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_grants(&pool, &["learn", "people", "people-benefits"]).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','learn_nomod','[]','co',0,9007199254740991,2,'holding'), \
+             ('grant-3x','user-3','no_access','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        for mode in [None, enforced] {
+            let target = pinned_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                "learning_assignment",
+                "asg-1",
+                None,
+                Some("grant-1"),
+                mode,
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-1 resolves the learning assignment");
+            assert_eq!(target.href.as_deref(), Some("/learning/asg-1"));
+            let target = pinned_target(
+                pool.clone(),
+                "co",
+                "user-3",
+                "benefit_election",
+                "el-2",
+                None,
+                Some("grant-3"),
+                mode,
+            )
+            .await
+            .unwrap()
+            .expect("pinned grant-3 resolves the election");
+            assert_eq!(target.href.as_deref(), Some("/benefits/el-2"));
+        }
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "learning_assignment",
+                    "asg-1",
+                    None,
+                    None,
+                )
+                .await
+            ),
+            ("MODULE_FORBIDDEN", "Your current role cannot access Learning.")
+        );
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "benefit_election",
+                    "el-2",
+                    None,
+                    None,
+                )
+                .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        for grant_id in ["grant-1", "grant-3"] {
+            let revoked =
+                sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=$1")
+                    .bind(grant_id)
+                    .execute(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(revoked.rows_affected(), 1);
+        }
+        for mode in [None, enforced] {
+            assert!(
+                pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "learning_assignment",
+                    "asg-1",
+                    None,
+                    Some("grant-1"),
+                    mode,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "revoked pinned grant-1 must not fall back"
+            );
+            assert!(
+                pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "benefit_election",
+                    "el-2",
+                    None,
+                    Some("grant-3"),
+                    mode,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+                "revoked pinned grant-3 must not fall back"
+            );
+        }
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "learning_assignment",
+                    "asg-1",
+                    None,
+                    None,
+                )
+                .await
+            ),
+            ("MODULE_FORBIDDEN", "Your current role cannot access Learning.")
+        );
     })
     .await;
 }

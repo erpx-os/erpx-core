@@ -77,7 +77,7 @@ fn source_authorization(action: DirectorySourceAdministrationAction) -> WorkAuth
 fn connection_authorization() -> WorkAuthorizationRequest {
     WorkAuthorizationRequest {
         permission: WorkPermissionRequirement::Exact("iam.directory.manage".into()),
-        module: Some("iam".into()),
+        module: Some("identity_access".into()),
         destination: "iam/connections".into(),
         api: true,
     }
@@ -636,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn directory_admin_connection_authorization_is_exact_manage_in_iam_module() {
+    fn directory_admin_connection_authorization_is_exact_manage_in_catalogue_module() {
         let request = connection_authorization();
         assert!(
             request
@@ -648,7 +648,7 @@ mod tests {
                 .permission
                 .is_satisfied_by(&BTreeSet::from(["iam.review".to_owned()]))
         );
-        assert_eq!(request.module.as_deref(), Some("iam"));
+        assert_eq!(request.module.as_deref(), Some("identity_access"));
         assert_eq!(request.destination, "iam/connections");
         assert!(request.api);
     }
@@ -660,5 +660,16 @@ mod tests {
         assert_eq!(retained_deadline(Some(123_456), 100_000), 123_456);
         assert_eq!(retained_deadline(None, 100_000), 400_000);
         assert_eq!(retained_deadline(None, i64::MAX), i64::MAX);
+    }
+
+    #[test]
+    fn directory_admin_connection_authorization_uses_the_catalogue_module() {
+        let source = include_str!("directory_admin_sources.rs");
+        let legacy_owned = concat!("Some(\"iam", "\".to_owned())");
+        assert!(!source.contains(legacy_owned));
+        let legacy_into = concat!("Some(\"iam", "\".into())");
+        assert!(!source.contains(legacy_into));
+        let catalogue = concat!("Some(\"identity", "_access\".into())");
+        assert!(source.contains(catalogue));
     }
 }

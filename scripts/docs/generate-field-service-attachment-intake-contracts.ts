@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
 if (args.length > 1 || args.some(value => value !== '--check')) throw new Error('FIELD_SERVICE_ATTACHMENT_INTAKE_CONTRACT_ARGUMENTS_INVALID');
-const command = [process.env.ERPX_CARGO_BIN ?? 'cargo', 'run', '--quiet', '--locked', '--package', 'erpx-platform-composition', '--example', 'export-field-service-attachment-intake-contracts', '--features', 'contracts'];
+const command = ['python3', resolve(root, 'scripts/local/workspace_build.py'), '--', process.env.ERPX_CARGO_BIN ?? 'cargo', 'run', '--quiet', '--locked', '--package', 'erpx-platform-composition', '--example', 'export-field-service-attachment-intake-contracts', '--features', 'contracts'];
 const source = Bun.spawnSync(command, { cwd: root, stdout: 'pipe', stderr: 'pipe' });
 if (source.exitCode !== 0) { process.stderr.write(source.stderr); throw new Error('FIELD_SERVICE_ATTACHMENT_INTAKE_CONTRACT_GENERATION_FAILED'); }
 const text = source.stdout.toString().trimEnd() + '\n';

@@ -16,9 +16,9 @@ export type UsageItem = {
   unit: "tokens" | "bytes";
   period: string;
   source: string;
-  pricingStatus: "byok" | "simulation" | "unpriced";
+  pricingStatus: "byok" | "local" | "simulation" | "unpriced";
   estimatedSatang: null;
-  fundingSource?: "erpx" | "byok" | "simulation" | "unknown";
+  fundingSource?: "erpx" | "byok" | "local" | "simulation" | "unknown";
   inputTokens?: number;
   outputTokens?: number;
   occurredAt?: number;

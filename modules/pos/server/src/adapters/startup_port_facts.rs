@@ -169,17 +169,13 @@ fn in_production() -> bool {
 /// fence, Commerce setup share, POS startup sources, Finance posting
 /// read share, then queued-authority and scheduled-feature locks.
 pub async fn acquire_workspace_leases(c: &mut PgConnection) -> Result<(), BusinessError> {
+    let mode = finance_facts_mode()?;
     let pos = pos_sources_sql()?;
-    lock_all(
-        c,
-        &[
-            WRITER_FENCE_SQL,
-            COMMERCE_SETUP_SHARE_SQL,
-            pos,
-            FINANCE_POSTING_READ_SQL,
-        ],
-    )
-    .await?;
+    let mut statements = vec![WRITER_FENCE_SQL, COMMERCE_SETUP_SHARE_SQL, pos];
+    if mode == FinanceFactsMode::LegacySharedDb {
+        statements.push(FINANCE_POSTING_READ_SQL);
+    }
+    lock_all(c, &statements).await?;
     lock_queued(c).await?;
     lock_scheduled(c, in_production()).await
 }
@@ -190,18 +186,18 @@ pub async fn acquire_workspace_leases(c: &mut PgConnection) -> Result<(), Busine
 /// Finance posting read share, then queued/scheduled locks. The
 /// Company bind only scopes the unused purchase lock tail in TS.
 pub async fn acquire_read_leases(c: &mut PgConnection) -> Result<(), BusinessError> {
+    let mode = finance_facts_mode()?;
     let pos = pos_sources_sql()?;
     lock_all(c, &[WRITER_FENCE_SQL]).await?;
-    lock_all(
-        c,
-        &[
-            COMMERCE_POSTING_SHARE_SQL,
-            pos,
-            INVENTORY_POSTING_SHARE_SQL,
-            FINANCE_POSTING_READ_SQL,
-        ],
-    )
-    .await?;
+    let mut statements = vec![
+        COMMERCE_POSTING_SHARE_SQL,
+        pos,
+        INVENTORY_POSTING_SHARE_SQL,
+    ];
+    if mode == FinanceFactsMode::LegacySharedDb {
+        statements.push(FINANCE_POSTING_READ_SQL);
+    }
+    lock_all(c, &statements).await?;
     lock_queued(c).await?;
     lock_scheduled(c, in_production()).await
 }
@@ -309,7 +305,7 @@ fn is_release_module(module: &str) -> bool {
 /// itself is owner machinery this mirror does not rebuild.
 fn attestation_present() -> bool {
     let run = std::env::var("ERPX_ENGINEERING_VERIFICATION_RUN").unwrap_or_default();
-    let hex12 = run.len() == 12 && run.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex12 = run.chars().count() == 12 && run.bytes().all(|b| b.is_ascii_hexdigit());
     let gateway = std::env::var("PORT").ok().as_deref() == Some("3104");
     let child = std::env::var("NODE_ENV").ok().as_deref() == Some("production")
         && std::env::var("ERPX_PRODUCT_ENVIRONMENT").ok().as_deref() == Some("development")
@@ -1139,10 +1135,10 @@ fn has_queued_permission(
     permission: &str,
     actor: &StartupWorkspaceActor,
 ) -> bool {
-    if let Some(scopes) = permitted_scopes(permission) {
-        if !scopes.contains(&scope_kind(actor)) {
-            return false;
-        }
+    if let Some(scopes) = permitted_scopes(permission)
+        && !scopes.contains(&scope_kind(actor))
+    {
+        return false;
     }
     current_permissions.iter().any(|held| held == permission)
 }
@@ -1303,28 +1299,26 @@ fn check_captured(
     let changed_iam = || queued_changed("The original queued IAM authority changed.");
     let captured = actor.iam.as_ref();
     let get = |field: &str| captured.and_then(|iam| iam_field(iam, field));
-    if let Some(value) = get("identityVersion").and_then(serde_json::Value::as_i64) {
-        if value != current.identity_version {
-            return Err(changed_iam());
-        }
+    if let Some(value) = get("identityVersion").and_then(serde_json::Value::as_i64)
+        && value != current.identity_version
+    {
+        return Err(changed_iam());
     }
-    if let Some(value) = get("roleRevision").and_then(serde_json::Value::as_i64) {
-        if value != current.role_revision {
-            return Err(changed_iam());
-        }
+    if let Some(value) = get("roleRevision").and_then(serde_json::Value::as_i64)
+        && value != current.role_revision
+    {
+        return Err(changed_iam());
     }
-    if let Some(value) = get("hrAppointmentVersion").and_then(serde_json::Value::as_i64) {
-        if Some(value) != current.hr_appointment_version {
-            return Err(changed_iam());
-        }
+    if let Some(value) = get("hrAppointmentVersion").and_then(serde_json::Value::as_i64)
+        && Some(value) != current.hr_appointment_version
+    {
+        return Err(changed_iam());
     }
-    if let Some(value) = get("emergencyUntil") {
-        let captured_until = value.as_i64();
-        if value.is_null() || captured_until.is_some() {
-            if captured_until != current.emergency_until {
-                return Err(changed_iam());
-            }
-        }
+    if let Some(value) = get("emergencyUntil")
+        && (value.is_null() || value.as_i64().is_some())
+        && value.as_i64() != current.emergency_until
+    {
+        return Err(changed_iam());
     }
     if !has_queued_permission(&current.permissions, permission, actor) {
         return Err(queued_changed(
@@ -1681,13 +1675,6 @@ pub const DOCUMENT_STATE_SQL: &str = r#"WITH scope AS(SELECT $1::text company_id
 /// (verified $n twin carried by composition).
 pub const SALES_HISTORY_SQL: &str = "WITH scope AS(SELECT $1::text company_id),fulfillments AS MATERIALIZED(SELECT actual.* FROM (SELECT f.id,f.invoice_id,o.company_id FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id WHERE o.kind='sales') actual WHERE actual.company_id=(SELECT company_id FROM scope)),invoices AS MATERIALIZED(SELECT invoice.* FROM finance_invoices invoice WHERE invoice.company_id=(SELECT company_id FROM scope) AND (EXISTS(SELECT 1 FROM fulfillments f WHERE f.invoice_id=invoice.id) OR invoice.source_type='commerce_fulfillment' AND EXISTS(SELECT 1 FROM fulfillments f WHERE f.id=invoice.source_id))),payments AS MATERIALIZED(SELECT p.* FROM finance_payments p WHERE p.company_id=(SELECT company_id FROM scope) AND EXISTS(SELECT 1 FROM finance_allocations a JOIN invoices i ON i.id=a.invoice_id WHERE a.payment_id=p.id AND a.company_id=p.company_id)),reversals AS MATERIALIZED(SELECT r.* FROM finance_payment_reversals r JOIN payments p ON p.id=r.payment_id),primary_journals AS MATERIALIZED(SELECT journal_id id FROM invoices WHERE journal_id IS NOT NULL UNION SELECT journal_id FROM payments WHERE journal_id IS NOT NULL UNION SELECT reversal_journal_id FROM reversals UNION SELECT fx_reversal_journal_id FROM reversals WHERE fx_reversal_journal_id IS NOT NULL),journals AS MATERIALIZED(SELECT id FROM primary_journals UNION SELECT b.secondary_journal_id FROM finance_book_postings b JOIN primary_journals p ON p.id=b.primary_journal_id WHERE b.company_id=(SELECT company_id FROM scope))\n SELECT 'invoice:'||i.id kind,to_jsonb(i)::text source FROM invoices i\n UNION ALL SELECT 'invoice-line:'||l.id,to_jsonb(l)::text FROM finance_invoice_line_versions l JOIN invoices i ON i.id=l.invoice_id AND i.company_id=l.company_id\n UNION ALL SELECT 'allocation:'||a.id,to_jsonb(a)::text FROM finance_allocations a JOIN invoices i ON i.id=a.invoice_id AND i.company_id=a.company_id\n UNION ALL SELECT 'payment:'||p.id,to_jsonb(p)::text FROM payments p\n UNION ALL SELECT 'reversal:'||r.id,to_jsonb(r)::text FROM reversals r\n UNION ALL SELECT 'receipt:'||r.id,to_jsonb(r)::text FROM finance_customer_receipts r JOIN payments p ON p.id=r.payment_id AND p.company_id=r.company_id\n UNION ALL SELECT 'journal:'||j.id,to_jsonb(j)::text FROM finance_journals j JOIN journals actual ON actual.id=j.id WHERE j.company_id=(SELECT company_id FROM scope)\n UNION ALL SELECT 'capture:'||c.id,to_jsonb(c)::text FROM finance_financial_events c JOIN journals actual ON actual.id=c.journal_id WHERE c.company_id=(SELECT company_id FROM scope)\n UNION ALL SELECT 'book:'||b.secondary_journal_id,to_jsonb(b)::text FROM finance_book_postings b JOIN primary_journals p ON p.id=b.primary_journal_id WHERE b.company_id=(SELECT company_id FROM scope)\n UNION ALL SELECT 'line:'||l.id,to_jsonb(l)::text FROM finance_journal_lines l JOIN journals actual ON actual.id=l.journal_id\n UNION ALL SELECT 'money:'||m.source_type||':'||m.source_id||':'||m.amount_kind,to_jsonb(m)::text FROM money_transaction_snapshots m WHERE m.company_id=(SELECT company_id FROM scope) AND (m.source_id IN(SELECT id FROM invoices) OR m.source_id IN(SELECT id FROM payments) OR m.source_id IN(SELECT id FROM journals))\n UNION ALL SELECT 'integrity',jsonb_build_object(\n 'fulfillmentInvoice',EXISTS(SELECT 1 FROM fulfillments f WHERE f.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices i WHERE i.id=f.invoice_id AND i.company_id=f.company_id AND i.kind='receivable')),\n 'invoiceLink',EXISTS(SELECT 1 FROM invoices i JOIN fulfillments f ON i.source_type='commerce_fulfillment' AND i.source_id=f.id WHERE f.invoice_id IS DISTINCT FROM i.id),\n 'invoiceJournal',EXISTS(SELECT 1 FROM invoices i WHERE i.journal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_journals j WHERE j.id=i.journal_id AND j.company_id=i.company_id)),\n 'invoiceLine',EXISTS(SELECT 1 FROM finance_invoice_line_versions l JOIN invoices i ON i.id=l.invoice_id WHERE l.company_id<>i.company_id),\n 'allocation',EXISTS(SELECT 1 FROM finance_allocations a JOIN invoices i ON i.id=a.invoice_id LEFT JOIN finance_payments p ON p.id=a.payment_id WHERE a.company_id<>i.company_id OR p.company_id IS DISTINCT FROM i.company_id),\n 'paymentJournal',EXISTS(SELECT 1 FROM payments p WHERE p.journal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_journals j WHERE j.id=p.journal_id AND j.company_id=p.company_id) OR p.fx_journal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_journals j WHERE j.id=p.fx_journal_id AND j.company_id=p.company_id)),\n 'reversalJournal',EXISTS(SELECT 1 FROM reversals r JOIN payments p ON p.id=r.payment_id WHERE NOT EXISTS(SELECT 1 FROM finance_journals j WHERE j.id=r.reversal_journal_id AND j.company_id=p.company_id) OR r.fx_reversal_journal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_journals j WHERE j.id=r.fx_reversal_journal_id AND j.company_id=p.company_id)),\n 'book',EXISTS(SELECT 1 FROM finance_book_postings b JOIN primary_journals p ON p.id=b.primary_journal_id WHERE b.company_id<>(SELECT company_id FROM scope) OR NOT EXISTS(SELECT 1 FROM finance_journals j WHERE j.id=b.secondary_journal_id AND j.company_id=b.company_id)),\n 'capture',EXISTS(SELECT 1 FROM finance_financial_events c JOIN journals actual ON actual.id=c.journal_id WHERE c.company_id<>(SELECT company_id FROM scope)))::text\n ORDER BY kind,source";
 
-struct EditionRow {
-    id: String,
-    version: i64,
-    status: String,
-    source: String,
-}
-
 struct FinanceRaw {
     charts: Vec<FinChart>,
     accounts: Vec<FinAccount>,
@@ -1700,9 +1687,153 @@ struct FinanceRaw {
     image: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FinanceFactsMode {
+    LegacySharedDb,
+    Isolated,
+}
+
+fn finance_facts_mode_from(value: Option<&str>) -> Result<FinanceFactsMode, BusinessError> {
+    match value {
+        None | Some("legacy-shared-db") => Ok(FinanceFactsMode::LegacySharedDb),
+        Some("isolated") => Ok(FinanceFactsMode::Isolated),
+        Some(_) => Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_FINANCE_FACTS_MODE_INVALID",
+            "The native POS startup reader is unavailable.",
+        )),
+    }
+}
+
+pub fn finance_facts_mode() -> Result<FinanceFactsMode, BusinessError> {
+    finance_facts_mode_from(
+        std::env::var("ERPX_POS_FINANCE_FACTS_MODE")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn finance_facts_unsupplied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_FINANCE_FACTS_UNSUPPLIED",
+        "The native POS startup reader is unavailable.",
+    )
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FinEditionFact {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FinanceStartupFacts {
+    pub company_id: String,
+    pub charts: Vec<FinChart>,
+    pub chart_sources: Vec<String>,
+    pub accounts: Vec<FinAccount>,
+    pub account_sources: Vec<String>,
+    pub editions: Vec<FinEditionFact>,
+    pub effective: serde_json::Value,
+    pub money: Vec<(String, String)>,
+    pub history: Vec<(String, String)>,
+}
+
+pub type FinanceFactsFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<FinanceStartupFacts, BusinessError>> + Send + 'a>>;
+
+pub trait FinanceStartupFactsPort {
+    fn finance_startup_facts<'a>(
+        &'a mut self,
+        company: &'a str,
+    ) -> FinanceFactsFuture<'a>;
+}
+
+fn validate_finance_facts(
+    facts: &FinanceStartupFacts,
+    company: &str,
+) -> Result<(), BusinessError> {
+    if facts.company_id != company
+        || facts.chart_sources.len() != facts.charts.len()
+        || facts.account_sources.len() != facts.accounts.len()
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+fn finance_raw_from_facts(
+    facts: FinanceStartupFacts,
+    company: &str,
+) -> Result<FinanceRaw, BusinessError> {
+    validate_finance_facts(&facts, company)?;
+    let references_image = format!(
+        "[{},{}]",
+        string_array(&facts.chart_sources),
+        string_array(&facts.account_sources)
+    );
+    let approved_id = facts
+        .effective
+        .get("approved_sales_defaults_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let defaults = facts
+        .editions
+        .iter()
+        .find(|row| approved_id.as_deref() == Some(row.id.as_str()) && row.status == "approved");
+    let expected = defaults.map(|row| (row.id.clone(), row.version));
+    let has_defaults = defaults.is_some();
+    let service_json = service_json(&facts.effective);
+    let defaults_blocked =
+        defaults.is_none() && facts.editions.iter().any(|row| row.status == "approved");
+    let edition_sources: Vec<String> = facts.editions.iter().map(|row| row.source.clone()).collect();
+    let retained_image = format!(
+        "[{},{}]",
+        string_array(&edition_sources),
+        kind_source_array(&facts.history)
+    );
+    let image = format!(
+        "[{},{},{},{}]",
+        json_str(&references_image),
+        string_array(&edition_sources),
+        kind_source_array(&facts.money),
+        kind_source_array(&facts.history)
+    );
+    Ok(FinanceRaw {
+        charts: facts.charts,
+        accounts: facts.accounts,
+        expected,
+        has_defaults,
+        history_invalid: integrity_invalid(&facts.history),
+        defaults_blocked,
+        service_json,
+        retained_image,
+        image,
+    })
+}
+
 /// TS `salesGoodsPostingFinanceState` in retained read order:
 /// references → editions+effective → money image → history image.
 async fn finance_raw(c: &mut PgConnection, company: &str) -> Result<FinanceRaw, BusinessError> {
+    match finance_facts_mode_from(
+        std::env::var("ERPX_POS_FINANCE_FACTS_MODE")
+            .ok()
+            .as_deref(),
+    )? {
+        FinanceFactsMode::Isolated => Err(finance_facts_unsupplied()),
+        FinanceFactsMode::LegacySharedDb => {
+            finance_raw_from_facts(finance_facts_from_sql(c, company).await?, company)
+        }
+    }
+}
+
+async fn finance_facts_from_sql(
+    c: &mut PgConnection,
+    company: &str,
+) -> Result<FinanceStartupFacts, BusinessError> {
     let chart_rows = sqlx::query(FIN_CHARTS_SQL)
         .bind(company)
         .fetch_all(&mut *c)
@@ -1739,19 +1870,14 @@ async fn finance_raw(c: &mut PgConnection, company: &str) -> Result<FinanceRaw, 
         });
         account_sources.push(text(row, "source")?);
     }
-    let references_image = format!(
-        "[{},{}]",
-        string_array(&chart_sources),
-        string_array(&account_sources)
-    );
     let edition_rows = sqlx::query(FIN_APPROVED_DEFAULTS_SQL)
         .bind(company)
         .fetch_all(&mut *c)
         .await
         .map_err(|_| unavailable())?;
-    let mut editions: Vec<EditionRow> = Vec::with_capacity(edition_rows.len());
+    let mut editions: Vec<FinEditionFact> = Vec::with_capacity(edition_rows.len());
     for row in &edition_rows {
-        editions.push(EditionRow {
+        editions.push(FinEditionFact {
             id: text(row, "id")?,
             version: integer(row, "version")?,
             status: text(row, "status")?,
@@ -1772,17 +1898,6 @@ async fn finance_raw(c: &mut PgConnection, company: &str) -> Result<FinanceRaw, 
             .map_err(|_| unavailable())?
             .map_or(serde_json::Value::Null, |row| row_value(&row)),
     };
-    let approved_id = effective
-        .get("approved_sales_defaults_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
-    let defaults = editions
-        .iter()
-        .find(|row| approved_id.as_deref() == Some(row.id.as_str()) && row.status == "approved");
-    let expected = defaults.map(|row| (row.id.clone(), row.version));
-    let service_json = service_json(&effective);
-    let defaults_blocked =
-        defaults.is_none() && editions.iter().any(|row| row.status == "approved");
     let money_rows = sqlx::query(FIN_SETTINGS_IMAGE_SQL)
         .bind(company)
         .bind(company)
@@ -1803,29 +1918,16 @@ async fn finance_raw(c: &mut PgConnection, company: &str) -> Result<FinanceRaw, 
     for row in &history_rows {
         history.push((text(row, "kind")?, text(row, "source")?));
     }
-    let edition_sources: Vec<String> = editions.iter().map(|row| row.source.clone()).collect();
-    let retained_image = format!(
-        "[{},{}]",
-        string_array(&edition_sources),
-        kind_source_array(&history)
-    );
-    let image = format!(
-        "[{},{},{},{}]",
-        json_str(&references_image),
-        string_array(&edition_sources),
-        kind_source_array(&money),
-        kind_source_array(&history)
-    );
-    Ok(FinanceRaw {
+    Ok(FinanceStartupFacts {
+        company_id: company.to_owned(),
         charts,
+        chart_sources,
         accounts,
-        expected,
-        has_defaults: defaults.is_some(),
-        history_invalid: integrity_invalid(&history),
-        defaults_blocked,
-        service_json,
-        retained_image,
-        image,
+        account_sources,
+        editions,
+        effective,
+        money,
+        history,
     })
 }
 
@@ -1985,6 +2087,79 @@ pub async fn commerce_finance_state(
         defaults_blocked: raw.defaults_blocked,
         image: raw.image,
     })
+}
+
+pub fn finance_retained_with_facts(
+    company: &str,
+    facts: FinanceStartupFacts,
+) -> Result<FinanceRetainedMirror, BusinessError> {
+    let raw = finance_raw_from_facts(facts, company)?;
+    let expected_json = raw.expected.map_or_else(
+        || "null".to_owned(),
+        |(id, version)| format!("{{\"id\":{},\"version\":{version}}}", json_str(&id)),
+    );
+    Ok(FinanceRetainedMirror {
+        history_invalid: raw.history_invalid,
+        retained_financial_image: raw.retained_image,
+        expected_sales_defaults_json: expected_json,
+        service_json: raw.service_json,
+    })
+}
+
+pub fn commerce_finance_state_with_facts(
+    company: &str,
+    facts: FinanceStartupFacts,
+) -> Result<CommerceFinanceMirror, BusinessError> {
+    let raw = finance_raw_from_facts(facts, company)?;
+    Ok(CommerceFinanceMirror {
+        charts: raw.charts,
+        accounts: raw.accounts,
+        expected_sales_defaults: raw.expected,
+        has_defaults: raw.has_defaults,
+        history_invalid: raw.history_invalid,
+        defaults_blocked: raw.defaults_blocked,
+        image: raw.image,
+    })
+}
+
+pub async fn commerce_sources_with_facts(
+    c: &mut PgConnection,
+    company: &str,
+    facts: FinanceStartupFacts,
+) -> Result<CommerceSourcesMirror, BusinessError> {
+    let finance = commerce_finance_state_with_facts(company, facts)?;
+    let documents = document_state(c, company).await?;
+    let production = pos_source_state(c, company).await?;
+    let stock = inventory_stock_state(c, company).await?;
+    Ok(CommerceSourcesMirror {
+        finance,
+        documents,
+        production,
+        stock,
+    })
+}
+
+pub async fn finance_retained_from_port<P: FinanceStartupFactsPort>(
+    port: &mut P,
+    company: &str,
+) -> Result<FinanceRetainedMirror, BusinessError> {
+    finance_retained_with_facts(company, port.finance_startup_facts(company).await?)
+}
+
+pub async fn commerce_finance_state_from_port<P: FinanceStartupFactsPort>(
+    port: &mut P,
+    company: &str,
+) -> Result<CommerceFinanceMirror, BusinessError> {
+    commerce_finance_state_with_facts(company, port.finance_startup_facts(company).await?)
+}
+
+pub async fn commerce_sources_from_port<P: FinanceStartupFactsPort>(
+    c: &mut PgConnection,
+    port: &mut P,
+    company: &str,
+) -> Result<CommerceSourcesMirror, BusinessError> {
+    let facts = port.finance_startup_facts(company).await?;
+    commerce_sources_with_facts(c, company, facts).await
 }
 
 /// Commerce four-owner sources on the caller's unit, in TS order.
@@ -2418,5 +2593,126 @@ mod tests {
         let source_plan = registry_sql(STARTUP_SOURCE_STATE).expect("catalogue kind");
         assert_eq!(source_plan.matches('?').count(), 13);
         assert_eq!(positional(source_plan).matches('$').count(), 13);
+    }
+
+    #[test]
+    fn finance_facts_mode_defaults_to_legacy_and_rejects_unknown() {
+        assert_eq!(
+            finance_facts_mode_from(None).expect("unset"),
+            FinanceFactsMode::LegacySharedDb
+        );
+        assert_eq!(
+            finance_facts_mode_from(Some("legacy-shared-db")).expect("legacy"),
+            FinanceFactsMode::LegacySharedDb
+        );
+        assert_eq!(
+            finance_facts_mode_from(Some("isolated")).expect("isolated"),
+            FinanceFactsMode::Isolated
+        );
+        let error = finance_facts_mode_from(Some("shared")).expect_err("unknown mode");
+        assert_eq!(error.code, "POS_FINANCE_FACTS_MODE_INVALID");
+    }
+
+    #[test]
+    fn supplied_facts_reduce_without_sql() {
+        let facts = FinanceStartupFacts {
+            company_id: "c1".into(),
+            charts: vec![FinChart {
+                id: "chart-1".into(),
+                name: "Main".into(),
+                base_currency: "THB".into(),
+                status: "active".into(),
+            }],
+            chart_sources: vec!["{\"id\":\"chart-1\"}".into()],
+            accounts: vec![],
+            account_sources: vec![],
+            editions: vec![FinEditionFact {
+                id: "defaults-1".into(),
+                version: 3,
+                status: "approved".into(),
+                source: "{\"id\":\"defaults-1\"}".into(),
+            }],
+            effective: serde_json::json!({
+                "approved_sales_defaults_id": "defaults-1",
+                "chart_id": "chart-1",
+                "currency": "THB"
+            }),
+            money: vec![],
+            history: vec![(
+                "integrity".into(),
+                "{\"allocation\":true}".into(),
+            )],
+        };
+        let mirrored =
+            commerce_finance_state_with_facts("c1", facts.clone()).expect("matching company");
+        assert_eq!(
+            mirrored.expected_sales_defaults,
+            Some(("defaults-1".to_owned(), 3))
+        );
+        assert!(mirrored.has_defaults);
+        assert!(!mirrored.defaults_blocked);
+        assert!(mirrored.history_invalid);
+        let retained = finance_retained_with_facts("c1", facts).expect("matching company");
+        assert_eq!(
+            retained.expected_sales_defaults_json,
+            "{\"id\":\"defaults-1\",\"version\":3}"
+        );
+        assert!(retained.history_invalid);
+        assert_eq!(
+            finance_facts_unsupplied().code,
+            "POS_FINANCE_FACTS_UNSUPPLIED"
+        );
+    }
+
+    #[test]
+    fn supplied_facts_reject_company_mismatch_and_unpaired_sources() {
+        fn facts() -> FinanceStartupFacts {
+            FinanceStartupFacts {
+                company_id: "c1".into(),
+                charts: vec![FinChart {
+                    id: "chart-1".into(),
+                    name: "Main".into(),
+                    base_currency: "THB".into(),
+                    status: "active".into(),
+                }],
+                chart_sources: vec!["{\"id\":\"chart-1\"}".into()],
+                accounts: vec![FinAccount {
+                    id: "acc-1".into(),
+                    chart_id: "chart-1".into(),
+                    code: "1000".into(),
+                    name: "Cash".into(),
+                    category: "asset".into(),
+                    currency: None,
+                    control_kind: "none".into(),
+                    status: "active".into(),
+                }],
+                account_sources: vec!["{\"id\":\"acc-1\"}".into()],
+                editions: vec![],
+                effective: serde_json::Value::Null,
+                money: vec![],
+                history: vec![],
+            }
+        }
+        let wrong_company = commerce_finance_state_with_facts("c2", facts())
+            .map(|_| ())
+            .expect_err("foreign company facts");
+        assert_eq!(wrong_company.code, "POS_STARTUP_FACTS_UNAVAILABLE");
+        let retained_wrong = finance_retained_with_facts("c2", facts())
+            .map(|_| ())
+            .expect_err("foreign company retained facts");
+        assert_eq!(retained_wrong.code, "POS_STARTUP_FACTS_UNAVAILABLE");
+        let mut unpaired_charts = facts();
+        unpaired_charts.chart_sources.pop();
+        let chart_error = commerce_finance_state_with_facts("c1", unpaired_charts)
+            .map(|_| ())
+            .expect_err("unpaired chart sources");
+        assert_eq!(chart_error.code, "POS_STARTUP_FACTS_UNAVAILABLE");
+        let mut unpaired_accounts = facts();
+        unpaired_accounts.account_sources.pop();
+        let account_error = commerce_finance_state_with_facts("c1", unpaired_accounts)
+            .map(|_| ())
+            .expect_err("unpaired account sources");
+        assert_eq!(account_error.code, "POS_STARTUP_FACTS_UNAVAILABLE");
+        assert!(commerce_finance_state_with_facts("c1", facts()).is_ok());
     }
 }

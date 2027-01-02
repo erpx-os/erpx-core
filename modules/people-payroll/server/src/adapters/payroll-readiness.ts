@@ -6,7 +6,7 @@ import { nativePeoplePayrollReadAll } from './native-people-payroll-read';
 import {activePayee} from './pp-read-tail-r53-native';
 import { payrollItemSourceRows } from './payroll-item-source-read';
 import { withPayrollPurchasedCommand, withPayrollPurchasedRead, withPayrollJobsPurchasedTransaction } from "@erpx/people-payroll-server/adapters/payroll-purchases";
-import { peoplePackageEnforcementMode, type PackageEnforcementMode } from "@erpx/commercial-server/adapters/development-package-enforcement";
+import { peoplePackageEnforcementMode, type PackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
 import type { CapabilityPurpose } from "@erpx/commercial-server/public/rules/packages";
 import "server-only";
 import { z } from "zod";

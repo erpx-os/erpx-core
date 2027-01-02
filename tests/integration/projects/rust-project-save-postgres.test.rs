@@ -88,7 +88,15 @@ async fn setup(pool: &DatabasePool) {
          ('project-foreign','foreign',NULL,NULL,'Foreign project','Foreign source','owner',1,10,10,'active');\
          INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) VALUES \
          ('project-owned','member','owner',10),\
-         ('project-owned','stale-member','owner',10);",
+         ('project-owned','stale-member','owner',10);\
+         INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
+         ('person-member-staff','member','company','Member','TH','active',1,'owner',0,0),\
+         ('person-second-staff','second','company','Second','TH','active',1,'owner',0,0),\
+         ('person-inactive-member','inactive-member','company','Inactive Member','TH','inactive',1,'owner',0,0);\
+         INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
+         ('engagement-member-staff','person-member-staff','company',NULL,NULL,'employee','salaried','active','2020-01-01',NULL,'Staff','THB',1,'owner',0,0),\
+         ('engagement-second-staff','person-second-staff','company',NULL,NULL,'employee','salaried','active','2020-01-01',NULL,'Staff','THB',1,'owner',0,0),\
+         ('engagement-inactive-member','person-inactive-member','company',NULL,NULL,'employee','salaried','ended','2020-01-01','2020-01-02','Staff','THB',1,'owner',0,0);",
     )
     .execute(pool.raw())
     .await
@@ -100,13 +108,23 @@ async fn create_on(
     key: &'static str,
     command: SaveProjectCommand,
 ) -> Result<(String, i64), PgTransactionError<BusinessError>> {
+    create_as(pool, key, command, "owner", "company").await
+}
+
+async fn create_as(
+    pool: DatabasePool,
+    key: &'static str,
+    command: SaveProjectCommand,
+    user: &'static str,
+    company: &'static str,
+) -> Result<(String, i64), PgTransactionError<BusinessError>> {
     PgUnitOfWork::new(pool)
         .run::<_, BusinessError, _>(
             TransactionOptions::default(),
             move |connection| {
                 let command = command.clone();
                 Box::pin(async move {
-                    let actor = actor("owner", "company");
+                    let actor = actor(user, company);
                     let mut repository = PgProjectSaveCommands::new(connection);
                     let receipt =
                         save_project(&actor, &mut repository, None, &command, key, NOW).await?;
@@ -373,6 +391,78 @@ async fn replay_returns_the_retained_receipt_and_conflicts_on_a_different_reques
 }
 
 #[tokio::test]
+async fn replay_is_bound_to_the_issued_project_actor_and_company() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let command = input("Customer delivery", &["member"], 1);
+        let first = create_as(
+            pool.clone(),
+            "command-replay-bound",
+            command.clone(),
+            "owner",
+            "company",
+        )
+        .await
+        .unwrap();
+        let alias = create_as(
+            pool.clone(),
+            "command-replay-bound",
+            command.clone(),
+            "alias-user",
+            "company",
+        )
+        .await
+        .unwrap();
+        assert_eq!(alias, first);
+
+        let member_error = create_as(
+            pool.clone(),
+            "command-replay-bound",
+            command.clone(),
+            "member",
+            "company",
+        )
+        .await
+        .map_err(business)
+        .unwrap_err();
+        assert_eq!(member_error.code, "PROJECT_OWNER_REQUIRED");
+
+        let stranger_error = create_as(
+            pool.clone(),
+            "command-replay-bound",
+            command.clone(),
+            "stranger",
+            "company",
+        )
+        .await
+        .map_err(business)
+        .unwrap_err();
+        assert_eq!(stranger_error.code, "PROJECT_NOT_FOUND");
+
+        let foreign_error = create_as(
+            pool.clone(),
+            "command-replay-bound",
+            command,
+            "owner",
+            "foreign",
+        )
+        .await
+        .map_err(business)
+        .unwrap_err();
+        assert_eq!(foreign_error.code, "PROJECT_NOT_FOUND");
+
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id='command-replay-bound'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audits, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn foreign_and_member_only_projects_stay_out_of_scope() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
@@ -385,7 +475,7 @@ async fn foreign_and_member_only_projects_stay_out_of_scope() {
                         &actor,
                         &mut repository,
                         Some("project-foreign"),
-                        &input("Foreign edit", &[], 1),
+                        &input("Foreign edit", &["member"], 1),
                         "command-foreign",
                         NOW,
                     )
@@ -397,12 +487,76 @@ async fn foreign_and_member_only_projects_stay_out_of_scope() {
             .map_err(business)
             .unwrap_err();
         assert_eq!(error.code, "PROJECT_NOT_FOUND");
-        let title: String =
-            sqlx::query_scalar("SELECT title FROM staff_projects WHERE id='project-foreign'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(title, "Foreign project");
+        let row: (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            String,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT company_id,title,description,owner_user_id,version,lifecycle_status,\
+             created_at,updated_at,branch_id,department_id FROM staff_projects \
+             WHERE id='project-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "foreign".to_owned(),
+                "Foreign project".to_owned(),
+                "Foreign source".to_owned(),
+                "owner".to_owned(),
+                1,
+                "active".to_owned(),
+                10,
+                10,
+                None,
+                None,
+            )
+        );
+        let own_company_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_projects \
+             WHERE id='project-foreign' AND company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(own_company_rows, 0);
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_project_members WHERE project_id='project-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(members, 0);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='command-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 0);
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id='command-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audits, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE command_id='command-foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
 
         // A member may read the project but may not rewrite its brief.
         let error = PgUnitOfWork::new(pool.clone())
@@ -544,6 +698,76 @@ async fn a_member_identity_alias_keeps_the_same_owner_and_membership_scope() {
                 .unwrap();
         // The retained revision cannot transfer ownership.
         assert_eq!(owner, "owner");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_inactive_member_is_rejected_without_writes() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let error = PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let mut actor = actor("owner", "company");
+                    actor.active_staff_users.insert("inactive-member".into());
+                    let mut repository = PgProjectSaveCommands::new(connection);
+                    save_project(
+                        &actor,
+                        &mut repository,
+                        None,
+                        &input(
+                            "Inactive member delivery",
+                            &["member", "inactive-member"],
+                            1,
+                        ),
+                        "command-inactive-member",
+                        NOW,
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .await
+            .map_err(business)
+            .unwrap_err();
+        assert_eq!(error.code, "STAFF_LINK_REQUIRED");
+        let projects: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_projects WHERE id='project-command-inactive-member'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(projects, 0);
+        let members: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_project_members \
+             WHERE project_id='project-command-inactive-member'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(members, 0);
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id='command-inactive-member'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 0);
+        let audits: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE command_id='command-inactive-member'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audits, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE command_id='command-inactive-member'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
     })
     .await;
 }

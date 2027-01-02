@@ -613,16 +613,29 @@ where
 /// decision_effects_6`, the landed accounting-profiles shape):
 /// the XID is not serialized for this statement family, so one
 /// statement is staged before the main kind executes.
+struct DecisionEvidenceRequest<'a> {
+    actor: &'a VatCommandActor,
+    command: &'a CommandKey,
+    record_id: &'a str,
+    operation: &'a str,
+    reviewed_version: i64,
+    input_json: &'a str,
+    now: i64,
+}
+
 async fn decision_evidence(
     c: &mut PgConnection,
-    actor: &VatCommandActor,
-    command: &CommandKey,
-    record_id: &str,
-    operation: &str,
-    reviewed_version: i64,
-    input_json: &str,
-    now: i64,
+    request: DecisionEvidenceRequest<'_>,
 ) -> Result<(), Error> {
+    let DecisionEvidenceRequest {
+        actor,
+        command,
+        record_id,
+        operation,
+        reviewed_version,
+        input_json,
+        now,
+    } = request;
     let effect_id: String = sqlx::query_scalar("SELECT gen_random_uuid()::text")
         .fetch_one(&mut *c)
         .await
@@ -659,7 +672,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -1392,18 +1405,32 @@ pub async fn prepare_vat_entry(
     .await
 }
 
+pub struct ReviewVatEntryRequest<'a> {
+    pub actor: &'a VatCommandActor,
+    pub facts: &'a VatCommandFacts,
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub action: &'a str,
+    pub input: &'a VatReviewInput,
+    pub now: i64,
+    pub ports: &'a VatPorts<'a>,
+}
+
 /// Review (approve/reject) one tax entry draft.
 pub async fn review_vat_entry(
     c: &mut PgConnection,
-    actor: &VatCommandActor,
-    facts: &VatCommandFacts,
-    command: &CommandKey,
-    id: &str,
-    action: &str,
-    input: &VatReviewInput,
-    now: i64,
-    ports: &VatPorts<'_>,
+    request: ReviewVatEntryRequest<'_>,
 ) -> Result<VatReviewResult, Error> {
+    let ReviewVatEntryRequest {
+        actor,
+        facts,
+        command,
+        id,
+        action,
+        input,
+        now,
+        ports,
+    } = request;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1491,13 +1518,15 @@ pub async fn review_vat_entry(
     }
     decision_evidence(
         c,
-        actor,
-        command,
-        id,
-        &operation,
-        prepared.expected_version,
-        &review_input_json(&prepared),
-        now,
+        DecisionEvidenceRequest {
+            actor,
+            command,
+            record_id: id,
+            operation: &operation,
+            reviewed_version: prepared.expected_version,
+            input_json: &review_input_json(&prepared),
+            now,
+        },
     )
     .await?;
     let status = if action == "approve" {
@@ -1575,18 +1604,31 @@ struct CorrectionMember {
     plan: VatEntryPlan,
 }
 
+pub struct PrepareVatCorrectionRequest<'a> {
+    pub actor: &'a VatCommandActor,
+    pub facts: &'a VatCommandFacts,
+    pub command: &'a CommandKey,
+    pub entry_id: &'a str,
+    pub input: &'a VatCorrectionInput,
+    pub now: i64,
+    pub ports: &'a VatPorts<'a>,
+}
+
 /// Prepare one VAT correction replacing the current approved
 /// entry (and its linked return entries together).
 pub async fn prepare_vat_correction(
     c: &mut PgConnection,
-    actor: &VatCommandActor,
-    facts: &VatCommandFacts,
-    command: &CommandKey,
-    entry_id: &str,
-    input: &VatCorrectionInput,
-    now: i64,
-    ports: &VatPorts<'_>,
+    request: PrepareVatCorrectionRequest<'_>,
 ) -> Result<VatCorrectionResult, Error> {
+    let PrepareVatCorrectionRequest {
+        actor,
+        facts,
+        command,
+        entry_id,
+        input,
+        now,
+        ports,
+    } = request;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1899,18 +1941,32 @@ pub async fn prepare_vat_correction(
     .await
 }
 
+pub struct ReviewVatCorrectionRequest<'a> {
+    pub actor: &'a VatCommandActor,
+    pub facts: &'a VatCommandFacts,
+    pub command: &'a CommandKey,
+    pub id: &'a str,
+    pub action: &'a str,
+    pub input: &'a VatReviewInput,
+    pub now: i64,
+    pub ports: &'a VatPorts<'a>,
+}
+
 /// Review (approve/reject) one VAT correction.
 pub async fn review_vat_correction(
     c: &mut PgConnection,
-    actor: &VatCommandActor,
-    facts: &VatCommandFacts,
-    command: &CommandKey,
-    id: &str,
-    action: &str,
-    input: &VatReviewInput,
-    now: i64,
-    ports: &VatPorts<'_>,
+    request: ReviewVatCorrectionRequest<'_>,
 ) -> Result<VatCorrectionResult, Error> {
+    let ReviewVatCorrectionRequest {
+        actor,
+        facts,
+        command,
+        id,
+        action,
+        input,
+        now,
+        ports,
+    } = request;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -2026,13 +2082,15 @@ pub async fn review_vat_correction(
     }
     decision_evidence(
         c,
-        actor,
-        command,
-        id,
-        &operation,
-        prepared.expected_version,
-        &review_input_json(&prepared),
-        now,
+        DecisionEvidenceRequest {
+            actor,
+            command,
+            record_id: id,
+            operation: &operation,
+            reviewed_version: prepared.expected_version,
+            input_json: &review_input_json(&prepared),
+            now,
+        },
     )
     .await?;
     let status = if action == "approve" {
@@ -2131,12 +2189,10 @@ async fn vat_reconciliation(
     effective_date: &str,
     end_date: &str,
 ) -> Result<VatReconciliationFacts, Error> {
-    let args = vec![
-        json!(actor.company_id),
+    let args = [json!(actor.company_id),
         json!(chart_id),
         json!(effective_date),
-        json!(end_date),
-    ];
+        json!(end_date)];
     let binds: Vec<Value> = args.iter().cloned().cycle().take(16).collect();
     let rows = json_rows(c, RD_TAX_REGISTER_RECONCILIATION_ROWS, &binds).await?;
     let missing_binds: Vec<Value> = args.iter().cloned().cycle().take(12).collect();
@@ -2190,12 +2246,10 @@ async fn reconciliation_guards_ok(
     end_date: &str,
     rows: &[Value],
 ) -> Result<(), Error> {
-    let args = vec![
-        json!(actor.company_id),
+    let args = [json!(actor.company_id),
         json!(chart_id),
         json!(effective_date),
-        json!(end_date),
-    ];
+        json!(end_date)];
     let evidence_binds: Vec<Value> = args
         .iter()
         .cloned()
@@ -2603,13 +2657,15 @@ pub async fn approve_vat_package(
     .await?;
     decision_evidence(
         c,
-        actor,
-        command,
-        id,
-        operation,
-        prepared.expected_version,
-        &review_input_json(&prepared),
-        now,
+        DecisionEvidenceRequest {
+            actor,
+            command,
+            record_id: id,
+            operation,
+            reviewed_version: prepared.expected_version,
+            input_json: &review_input_json(&prepared),
+            now,
+        },
     )
     .await?;
     let result = VatReviewResult {
@@ -3088,7 +3144,7 @@ mod tests {
     fn filing_timestamp_is_bangkok_midnight() {
         // 2026-09-30T00:00:00+07:00 == 2026-09-29T17:00:00Z.
         let days = days_from_civil(2026, 9, 30);
-        assert_eq!(days * 86_400_000 - 7 * 3_600_000, 1_791_202_800_000);
+        assert_eq!(days * 86_400_000 - 7 * 3_600_000, 1_790_701_200_000);
     }
 
     #[test]

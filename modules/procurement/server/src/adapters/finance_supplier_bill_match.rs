@@ -73,7 +73,7 @@ pub async fn load_procurement_supplier_bill_match(
     company_id: &str,
     invoice_id: &str,
 ) -> Result<Option<ProcurementSupplierBillMatch>, BusinessError> {
-    if company_id.is_empty() || invoice_id.is_empty() || invoice_id.len() > 200 {
+    if company_id.is_empty() || invoice_id.is_empty() || invoice_id.chars().count() > 200 {
         return Err(unavailable());
     }
     let row = sqlx::query(
@@ -152,27 +152,42 @@ pub async fn load_procurement_supplier_bill_match(
     }))
 }
 
+pub struct SupplierBillMatchPost<'a> {
+    pub company_id: &'a str,
+    pub match_id: &'a str,
+    pub expected_version: i64,
+    pub invoice_id: &'a str,
+    pub actor_id: &'a str,
+    pub command_id: &'a str,
+    pub now: i64,
+}
+
+pub struct SupplierBillMatchReturn<'a> {
+    pub company_id: &'a str,
+    pub match_id: &'a str,
+    pub expected_version: i64,
+    pub invoice_id: &'a str,
+    pub actor_id: &'a str,
+    pub command_id: &'a str,
+    pub now: i64,
+    pub reason: &'a str,
+}
+
 /// Advance an invoiced match to posted after Finance posts its payable.
 pub async fn stage_procurement_supplier_bill_match_post(
     c: &mut PgConnection,
-    company_id: &str,
-    match_id: &str,
-    expected_version: i64,
-    invoice_id: &str,
-    actor_id: &str,
-    command_id: &str,
-    now: i64,
+    input: &SupplierBillMatchPost<'_>,
 ) -> Result<(), BusinessError> {
-    let next = expected_version + 1;
+    let next = input.expected_version + 1;
     let updated = sqlx::query(
         "UPDATE procurement_bill_matches SET status='posted',version=version+1,updated_at=$1 \
          WHERE id=$2 AND company_id=$3 AND version=$4 AND status='invoiced' AND invoice_id=$5",
     )
-    .bind(now)
-    .bind(match_id)
-    .bind(company_id)
-    .bind(expected_version)
-    .bind(invoice_id)
+    .bind(input.now)
+    .bind(input.match_id)
+    .bind(input.company_id)
+    .bind(input.expected_version)
+    .bind(input.invoice_id)
     .execute(&mut *c)
     .await
     .map_err(|_| unavailable())?;
@@ -183,12 +198,12 @@ pub async fn stage_procurement_supplier_bill_match_post(
         "INSERT INTO procurement_bill_match_events(id,match_id,version,action,actor_id,reason,created_at) \
          VALUES($1,$2,$3,'posted',$4,$5,$6)",
     )
-    .bind(format!("bill-event-{command_id}"))
-    .bind(match_id)
+    .bind(format!("bill-event-{}", input.command_id))
+    .bind(input.match_id)
     .bind(next)
-    .bind(actor_id)
+    .bind(input.actor_id)
     .bind("Matched invoice and price variance posted to GL")
-    .bind(now)
+    .bind(input.now)
     .execute(&mut *c)
     .await
     .map_err(|_| unavailable())?;
@@ -199,27 +214,20 @@ pub async fn stage_procurement_supplier_bill_match_post(
 /// Receipt links are deactivated so the receipt can be matched again.
 pub async fn stage_procurement_supplier_bill_match_return(
     c: &mut PgConnection,
-    company_id: &str,
-    match_id: &str,
-    expected_version: i64,
-    invoice_id: &str,
-    actor_id: &str,
-    command_id: &str,
-    now: i64,
-    reason: &str,
+    input: &SupplierBillMatchReturn<'_>,
 ) -> Result<(), BusinessError> {
-    let next = expected_version + 1;
+    let next = input.expected_version + 1;
     let updated = sqlx::query(
         "UPDATE procurement_bill_matches SET status='returned',invoice_id=NULL,\
          version=version+1,updated_at=$1 \
          WHERE id=$2 AND company_id=$3 AND version=$4 AND invoice_id=$5 \
          AND status IN ('invoiced','posted')",
     )
-    .bind(now)
-    .bind(match_id)
-    .bind(company_id)
-    .bind(expected_version)
-    .bind(invoice_id)
+    .bind(input.now)
+    .bind(input.match_id)
+    .bind(input.company_id)
+    .bind(input.expected_version)
+    .bind(input.invoice_id)
     .execute(&mut *c)
     .await
     .map_err(|_| unavailable())?;
@@ -230,7 +238,7 @@ pub async fn stage_procurement_supplier_bill_match_return(
         "UPDATE procurement_bill_match_receipts SET active=FALSE \
          WHERE match_id=$1 AND active=TRUE",
     )
-    .bind(match_id)
+    .bind(input.match_id)
     .execute(&mut *c)
     .await
     .map_err(|_| unavailable())?;
@@ -238,12 +246,12 @@ pub async fn stage_procurement_supplier_bill_match_return(
         "INSERT INTO procurement_bill_match_events(id,match_id,version,action,actor_id,reason,created_at) \
          VALUES($1,$2,$3,'returned',$4,$5,$6)",
     )
-    .bind(format!("bill-event-{command_id}"))
-    .bind(match_id)
+    .bind(format!("bill-event-{}", input.command_id))
+    .bind(input.match_id)
     .bind(next)
-    .bind(actor_id)
-    .bind(reason)
-    .bind(now)
+    .bind(input.actor_id)
+    .bind(input.reason)
+    .bind(input.now)
     .execute(&mut *c)
     .await
     .map_err(|_| unavailable())?;

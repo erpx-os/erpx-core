@@ -18,7 +18,7 @@ use erpx_identity_access_server::public::{
     DeviceProof,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
-        WorkAuthorizationRequest,
+        SelectedTypedRequest, WorkAuthorizationRequest,
     },
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
@@ -1934,7 +1934,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
         let cached = Arc::new(tokio::sync::OnceCell::<Option<Vec<u8>>>::new());
         let ingress_config = config.clone();
         let result=self.authorizer.execute_with_selected_typed_transport_ingress_deferred(
-            host,proof,input,WorkAuthorizationRequest{permission:"records.write".into(),module:Some("field_service".into()),destination:"service/orders".into(),api:true},crate::field_attachment::FieldAttachmentReadSources,
+            SelectedTypedRequest{host,proof,input,access:WorkAuthorizationRequest{permission:"records.write".into(),module:Some("field_service".into()),destination:"service/orders".into(),api:true},preparation:crate::field_attachment::FieldAttachmentReadSources},
               move |selected:&erpx_identity_access_server::public::effective_authority::SelectedWorkIngress<'_>| -> erpx_identity_access_server::public::effective_authority::SelectedIngressFuture<String,BusinessError> {
                 let valid=selected.holding_id()==&ingress_config.holding && ingress_config.attachment_company_allowed(selected.company_id());let read_only=ingress_config.attachment!=Some(false);let body=body.clone();let cached=cached.clone();
                 Box::pin(async move {if !valid{return Err(denied())}let bytes=cached.get_or_init(||async{let body=body.lock().await.take()?;axum::body::to_bytes(body,2*1024*1024).await.ok().map(|b|b.to_vec())}).await.as_ref().ok_or_else(||BusinessError::new(FailureKind::InvalidInput,"VALIDATION_FAILED","A withdrawal reason is required."))?;let reason=crate::field_attachment::normalize_reason(bytes)?;if read_only{return Err(BusinessError::new(FailureKind::Unavailable,"ATTACHMENTS_READ_ONLY","Attachment intake is disabled during rollback. Existing clean bound evidence remains readable."))}Ok(reason)})
@@ -1982,7 +1982,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
         let clock = self.clock.clone();
         let body = Arc::new(tokio::sync::Mutex::new(Some(body)));
         let cached = Arc::new(tokio::sync::OnceCell::<Option<Vec<u8>>>::new());
-        let result=self.authorizer.execute_with_selected_typed_transport_ingress_deferred(host,proof,input,WorkAuthorizationRequest{permission:"records.read".into(),module:Some("field_service".into()),destination:"service/orders".into(),api:true},crate::field_attachment_bind::BindSources,
+        let result=self.authorizer.execute_with_selected_typed_transport_ingress_deferred(SelectedTypedRequest{host,proof,input,access:WorkAuthorizationRequest{permission:"records.read".into(),module:None,destination:"service/orders".into(),api:true},preparation:crate::field_attachment_bind::BindSources},
          move|selected:&erpx_identity_access_server::public::effective_authority::SelectedWorkIngress<'_>| -> erpx_identity_access_server::public::effective_authority::SelectedIngressFuture<i64,BusinessError>{let valid=selected.holding_id()==&ingress_config.holding&&ingress_config.attachment_company_allowed(selected.company_id());let read_only=ingress_config.attachment_bind!=Some(false);let body=body.clone();let cached=cached.clone();Box::pin(async move{if !valid{return Err(denied())}let bytes=cached.get_or_init(||async{let body=body.lock().await.take()?;axum::body::to_bytes(body,2*1024*1024).await.ok().map(|v|v.to_vec())}).await.as_ref().ok_or_else(||BusinessError::invalid("VALIDATION_FAILED","Invalid record document bind."))?;let version=crate::field_attachment_bind::normalize_version(bytes)?;if read_only{return Err(BusinessError::new(FailureKind::Unavailable,"ATTACHMENTS_READ_ONLY","Attachment intake is disabled during rollback. Existing clean bound evidence remains readable."))}Ok(version)})},
          |_version:&i64,error:BusinessError|Err(error),
          move|c,current,expected:i64,fence|{
@@ -2018,6 +2018,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
                  }
                }
                crate::field_attachment_link_routing::BindSetRoute::Field=>{
+                 if !current.modules().iter().any(|module|module=="field_service"){return Err(BusinessError::new(FailureKind::Forbidden,"MODULE_UNAVAILABLE","This module is unavailable for the current role.").into())}
                  let ctx=crate::field_attachment::AttachmentContext{actor:current,holding:&config.holding,company:&company,catalogue:&config.catalogue,clock:clock.as_ref()};
                  let result=crate::field_attachment_bind::bind(c,&ctx,fence,&id,&key,expected).await?;
                  routing.require_current(c).await?;
@@ -2036,7 +2037,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
                  if !current.modules().iter().any(|module|module=="projects"){
                    return Err(BusinessError::new(FailureKind::Forbidden,"MODULE_UNAVAILABLE","This module is unavailable for the current role.").into());
                  }
-                 let response=crate::projects::ProjectsService::<C>::bind_project_attachment_in_unit(c,current,&config.holding,configured_company,catalogue,clock.as_ref(),&id,expected,&key).await.map_err(|error|->Error{match error{PgTransactionError::Business(error)if error.kind==FailureKind::NotFound=>BusinessError::new(FailureKind::NotFound,"NOT_FOUND","Project not found in this scope.").into(),PgTransactionError::Business(error)if error.kind!=FailureKind::Unavailable=>error.into(),_=>unavailable().into()}})?;
+                 let response=crate::projects::ProjectsService::<C>::bind_project_attachment_in_unit(c,current,clock.as_ref(),crate::projects::BindProjectAttachmentInput{holding:&config.holding,company:configured_company,catalogue,set_id:&id,expected_version:expected,key:&key}).await.map_err(|error|->Error{match error{PgTransactionError::Business(error)if error.kind==FailureKind::NotFound=>BusinessError::new(FailureKind::NotFound,"NOT_FOUND","Project not found in this scope.").into(),PgTransactionError::Business(error)if error.kind!=FailureKind::Unavailable=>error.into(),_=>unavailable().into()}})?;
                  routing.require_current(c).await?;
                  let result:crate::generic_attachment_bind::GenericBindResult=serde_json::from_value(response.data).map_err(|_|unavailable())?;
                  if result.set_id!=id||expected.checked_add(1)!=Some(result.version)||result.manifest.is_empty()||result.manifest.len()>100{
@@ -2054,7 +2055,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
                  let mode=if matches!(routing.native_generic_owner(),Some(crate::field_attachment_link_routing::NativeGenericBindOwner::BrandPublication)|Some(crate::field_attachment_link_routing::NativeGenericBindOwner::GenericRecord)){PackageEnforcementMode::Disabled}else{pms_bind_purchase_mode()?};
                  let purchases=crate::generic_attachment_bind::PmsAttachmentPurchases{catalogue:&config.catalogue,mode};
                  let mut identifiers=BindIdentifiers;
-                 let outcome=crate::generic_attachment_bind::bind_ready_shared_generic_in_unit(c,current,clock.as_ref(),&mut identifiers,purchases,&id,&key,expected).await?;
+                 let outcome=crate::generic_attachment_bind::bind_ready_shared_generic_in_unit(crate::generic_attachment_bind::BindReadyShared { connection: c, current, clock: clock.as_ref(), identifiers: &mut identifiers, purchases, set_id: &id, key: &key, expected }).await?;
                  match outcome{
                    crate::generic_attachment_bind::SharedGenericBindOutcome::Applied(result)=>{
                      routing.require_current(c).await?;
@@ -2759,6 +2760,7 @@ impl<C: Clock + Send + Sync + 'static> FieldServiceReservationReadService<C> {
 
 /// Field source fences used by shared withdrawal, excluding the Commercial
 /// and Files fences that the shared dispatcher acquires in its own lock order.
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn lock_shared_withdraw_field_sources(c: &mut PgConnection) -> Result<(), Error> {
     erpx_finance_server::public::field_service_workspace::lock_service_workspace_customers(c)
         .await?;

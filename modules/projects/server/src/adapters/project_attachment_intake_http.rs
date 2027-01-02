@@ -181,7 +181,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -190,7 +190,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -353,7 +353,7 @@ async fn create_set(
         let input: ProjectAttachmentSetBody = json_body::<CREATE_LIMIT, _>(request).await?;
         if input.target_type != "project"
             || input.expected_target_version < 1
-            || input.target_id.len() > 180
+            || input.target_id.chars().count() > 180
             || RecordId::new(input.target_id.as_str()).is_err()
             || input
                 .component_ref
@@ -392,7 +392,7 @@ async fn reserve(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if set_id.len() > 180 {
+        if set_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(set_id.as_str()).map_err(|_| request_invalid())?;
@@ -409,7 +409,7 @@ async fn reserve(
         if input.filename.trim().is_empty()
             || input.filename.trim().encode_utf16().count() > 255
             || input.media_type.is_empty()
-            || input.media_type.len() > MAX_MEDIA_TYPE
+            || input.media_type.chars().count() > MAX_MEDIA_TYPE
             || !(1..=10 * 1024 * 1024).contains(&input.bytes)
             || input
                 .caption
@@ -450,7 +450,7 @@ async fn complete(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if upload_id.len() > 180 {
+        if upload_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;
@@ -465,7 +465,7 @@ async fn complete(
             .unwrap_or_default()
             .trim()
             .to_owned();
-        if content_type.is_empty() || content_type.len() > MAX_MEDIA_TYPE {
+        if content_type.is_empty() || content_type.chars().count() > MAX_MEDIA_TYPE {
             return Err(request_invalid());
         }
         let bytes = to_bytes(request.into_body(), UPLOAD_LIMIT)
@@ -508,7 +508,7 @@ async fn status(
     let result = async move {
         reject_query(&request)?;
         let target = target(&state, &headers, &slug)?;
-        if upload_id.len() > 180 {
+        if upload_id.chars().count() > 180 {
             return Err(request_invalid());
         }
         RecordId::new(upload_id.as_str()).map_err(|_| request_invalid())?;
@@ -872,6 +872,44 @@ mod tests {
                 "complete:upload-1:application/pdf:5:37",
                 "status:upload-1",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn media_bound_counts_unicode_scalars() {
+        let (seen, state) = fake_state(FakeMode::Ok);
+        for (count, accepted) in [(100usize, true), (101usize, false)] {
+            let body = serde_json::json!({
+                "filename": "plan.pdf",
+                "mediaType": "\u{1f600}".repeat(count),
+                "bytes": 5
+            })
+            .to_string();
+            let response = reserve(
+                State(state.clone()),
+                Path(("acme".to_owned(), "set-1".to_owned())),
+                request(
+                    "POST",
+                    &format!("{BASE}/attachment-sets/set-1/files"),
+                    &GOOD_HEADERS,
+                    body.as_bytes(),
+                ),
+            )
+            .await;
+            let (code, bytes) = result(response).await;
+            if accepted {
+                assert_eq!(code, StatusCode::CREATED);
+            } else {
+                assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(bytes.as_slice(), REQUEST_INVALID_BODY);
+            }
+        }
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [format!(
+                "reserve:set-1:create-key-0001:plan.pdf:{}:5",
+                "\u{1f600}".repeat(100)
+            )]
         );
     }
 

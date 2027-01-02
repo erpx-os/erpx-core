@@ -4,8 +4,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const arguments_ = process.argv.slice(2);
 if (arguments_.some(value => value !== "--check") || arguments_.length > 1) throw new Error("FINANCE_JOURNAL_READ_CONTRACT_ARGUMENTS_INVALID");
-const cargo = process.env.ERPX_CARGO_BIN ?? "cargo";
-const command = [cargo, "run", "--quiet", "--locked", "--package", "erpx-platform-composition", "--example", "export-finance-journal-read-contracts", "--features", "contracts"];
+const command = ["python3", resolve(root, "scripts/local/workspace_build.py"), "--", process.env.ERPX_CARGO_BIN ?? "cargo", "run", "--quiet", "--locked", "--package", "erpx-platform-composition", "--example", "export-finance-journal-read-contracts", "--features", "contracts"];
 const generated = Bun.spawnSync(command, { cwd: root, stdout: "pipe", stderr: "pipe" });
 if (generated.exitCode !== 0) {
   process.stderr.write(generated.stderr);

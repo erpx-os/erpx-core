@@ -14,10 +14,11 @@ mod http;
 mod postgres;
 
 pub use application::{
-    CancelLegacyPort, DraftFuture, DraftPorts, DraftStore, FailClosedCancelLegacy, FailClosedGpo,
-    FailClosedRelocation, GpoPort, GpoRule, OrgDataPort, RecommendationPort, RelocationPort,
-    RelocationPreview, RequestRow, RuleFacts, StoredDraft, api, continue_draft, get_draft,
-    open_draft, preview_draft, save_draft, submit_draft,
+    CancelLegacyPort, DeptRow, DraftFuture, DraftPorts, DraftStore, FailClosedCancelLegacy,
+    FailClosedGpo, FailClosedRelocation, GpoPort, GpoRule, GroupRow, OrgDataPort,
+    RecommendationPort, RelocationPort, RelocationPreview, RequestRow, RuleFacts, SaveInput,
+    SaveRow, StoredDraft, api, continue_draft, get_draft, open_draft, preview_draft, save_draft,
+    submit_draft,
 };
 pub use domain::{
     AccessData, DraftActor, changed_people, empty_draft, hash_value, parse_definition,
@@ -26,5 +27,5 @@ pub use domain::{
 pub use http::{DraftTarget, router, router_with_ports, router_with_ports_external};
 pub use postgres::{
     ALL_STATEMENTS, PgOrgDrafts, SQL_DRAFT_ACTIVE, SQL_DRAFT_BY_ID, SQL_OPEN, SQL_RECENT,
-    SQL_REQUESTS, SQL_SAVE, SQL_SUBMIT,
+    SQL_REQUESTS, SQL_SAVE, SQL_SUBMIT, drain_organization_drafts,
 };

@@ -8,7 +8,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 type Error = PgTransactionError<BusinessError>;
-const SOURCE_SQL: &str = "SELECT CASE WHEN octet_length(image::text)<=65536 THEN image END FROM (SELECT jsonb_build_object('linkId',l.id,'linkState',l.state,'creator',l.created_by,'setId',s.id,'targetType',s.target_type,'targetId',s.target_id,'componentKind',s.component_kind,'purposeKey',s.purpose_key,'sourceId',a.id,'sourceState',a.source_state,'originalKey',a.object_key,'originalBytes',a.bytes,'originalSha',a.checksum_sha256,'originalType',a.media_type,'filename',a.original_name,'previewKey',a.preview_object_key,'previewBytes',a.preview_bytes,'previewSha',a.preview_checksum_sha256,'previewType',a.preview_media_type) image FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=$1 AND s.company_id=$2) bounded";
+const SOURCE_SQL: &str = "SELECT CASE WHEN octet_length(image::text)<=65536 THEN image END FROM (SELECT jsonb_build_object('linkId',l.id,'linkState',l.state,'creator',l.created_by,'setId',s.id,'targetType',s.target_type,'targetId',s.target_id,'componentKind',s.component_kind,'purposeKey',s.purpose_key,'sourceId',a.id,'sourceState',a.source_state,'scannedAt',a.scanned_at,'scannerDefinitionAt',a.scanner_definition_at,'revokedAt',a.revoked_at,'destroyedAt',a.destroyed_at,'originalKey',a.object_key,'originalBytes',a.bytes,'originalSha',a.checksum_sha256,'originalType',a.media_type,'filename',a.original_name,'previewKey',a.preview_object_key,'previewBytes',a.preview_bytes,'previewSha',a.preview_checksum_sha256,'previewType',a.preview_media_type) image FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id JOIN attachments a ON a.id=l.attachment_id AND a.company_id=s.company_id WHERE l.id=$1 AND s.company_id=$2) bounded";
 fn err(kind: FailureKind, code: &'static str, msg: &'static str) -> Error {
     BusinessError::new(kind, code, msg).into()
 }
@@ -140,6 +140,13 @@ fn validate(
             "The file is still quarantined or was rejected.",
         ));
     }
+    if image["scannedAt"].is_null()
+        || image["scannerDefinitionAt"].is_null()
+        || !image["revokedAt"].is_null()
+        || !image["destroyedAt"].is_null()
+    {
+        return Err(unavailable());
+    }
     let (key_field, size_field, sha_field, type_field) = match variant {
         FieldContentVariant::Original => (
             "originalKey",
@@ -163,6 +170,9 @@ fn validate(
         .ok_or_else(unavailable)? as usize;
     let checksum = string(sha_field)?.to_owned();
     let media = string(type_field)?.to_owned();
+    if media.is_empty() {
+        return Err(unavailable());
+    }
     if !crate::domain::attachment_scan::valid_sha(&checksum) {
         return Err(unavailable());
     }
@@ -327,4 +337,73 @@ pub async fn finish_field_content<A: FieldIntakeAuthority>(
         filename: image["filename"].as_str().ok_or_else(changed)?.into(),
         inline: content.witness.variant == FieldContentVariant::Preview,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn image() -> serde_json::Value {
+        serde_json::json!({
+            "linkId": "link-1",
+            "linkState": "bound",
+            "creator": "actor",
+            "setId": "set-1",
+            "targetType": "finance_payment",
+            "targetId": "target-1",
+            "componentKind": "action",
+            "purposeKey": "payment_proof",
+            "sourceId": "attachment-1",
+            "sourceState": "available",
+            "scannedAt": 1,
+            "scannerDefinitionAt": 1,
+            "revokedAt": null,
+            "destroyedAt": null,
+            "originalKey": "objects/original",
+            "originalBytes": 26,
+            "originalSha": "a".repeat(64),
+            "originalType": "application/pdf",
+            "filename": "evidence.pdf",
+            "previewKey": "objects/preview",
+            "previewBytes": 21,
+            "previewSha": "b".repeat(64),
+            "previewType": "image/webp"
+        })
+    }
+    fn run(image: &serde_json::Value) -> Result<(String, QuarantinedOriginalInput), Error> {
+        validate(
+            crate::public::field_visit_intake::IntakeOwner::FinancePayment,
+            image,
+            "actor",
+            FieldContentVariant::Original,
+            false,
+        )
+    }
+    fn code(image: &serde_json::Value) -> &'static str {
+        match run(image) {
+            Ok(_) => panic!("expected rejection"),
+            Err(PgTransactionError::Business(error)) => error.code,
+            Err(PgTransactionError::Persistence(_)) => panic!("expected business rejection"),
+        }
+    }
+    #[test]
+    fn approved_scan_downloads_and_unapproved_scan_fails_closed() {
+        assert!(run(&image()).is_ok());
+        let mut row = image();
+        row["scannedAt"] = serde_json::Value::Null;
+        assert_eq!(code(&row), "FILE_UNAVAILABLE");
+        let mut row = image();
+        row["scannerDefinitionAt"] = serde_json::Value::Null;
+        assert_eq!(code(&row), "FILE_UNAVAILABLE");
+        let mut row = image();
+        row["revokedAt"] = serde_json::json!(1);
+        assert_eq!(code(&row), "FILE_UNAVAILABLE");
+        let mut row = image();
+        row["destroyedAt"] = serde_json::json!(1);
+        assert_eq!(code(&row), "FILE_UNAVAILABLE");
+        let mut row = image();
+        row["sourceState"] = serde_json::json!("quarantined");
+        assert_eq!(code(&row), "ATTACHMENT_NOT_AVAILABLE");
+        let mut row = image();
+        row["originalType"] = serde_json::json!("");
+        assert_eq!(code(&row), "FILE_UNAVAILABLE");
+    }
 }

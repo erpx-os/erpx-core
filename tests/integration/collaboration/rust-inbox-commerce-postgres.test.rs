@@ -70,23 +70,29 @@ where
         .await
 }
 
-async fn composed_target(
+async fn signed_target(
     pool: DatabasePool,
     company_id: &str,
     user_id: &str,
     source_id: &str,
     branch_id: Option<&str>,
     mode: Option<PackageEnforcementMode>,
+    assignment_id: Option<&str>,
+    signed_role: Option<&str>,
 ) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
-    let (company_id, user_id, source_id, branch_id) = (
+    let (company_id, user_id, source_id, branch_id, assignment_id, signed_role) = (
         company_id.to_owned(),
         user_id.to_owned(),
         source_id.to_owned(),
         branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+        signed_role.map(str::to_owned),
     );
     run(pool, move |connection| {
         Box::pin(async move {
-            let mut delegate = CommerceInboxTargets::new(branch_id.as_deref(), None);
+            let mut delegate = CommerceInboxTargets::new(branch_id.as_deref(), None)
+                .assignment(assignment_id.as_deref())
+                .role(signed_role.as_deref());
             if let Some(mode) = mode {
                 delegate = delegate.enforcement_mode(mode);
             }
@@ -96,6 +102,27 @@ async fn composed_target(
                 .await
         })
     })
+    .await
+}
+
+async fn composed_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    signed_target(
+        pool,
+        company_id,
+        user_id,
+        source_id,
+        branch_id,
+        mode,
+        Some("grant-1"),
+        Some("commerce_reader"),
+    )
     .await
 }
 
@@ -290,7 +317,9 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
                         let mut targets = PgInboxTargets::with_delegate(
                             None,
                             None,
-                            CommerceInboxTargets::new(Some("br"), None),
+                            CommerceInboxTargets::new(Some("br"), None)
+                                .assignment(Some("grant-1"))
+                                .role(Some("commerce_reader")),
                         );
                         let resolved = targets
                             .target(connection, "co", "user-1", "commerce_order", "ord-sales", 0)
@@ -316,6 +345,171 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
                 .await
                 .unwrap();
         assert_eq!(orders, 3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revocation_hides_the_same_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "co", "user-1", "ord-sales")
+            .await
+            .expect("scoped order must resolve before revocation");
+        assert_eq!(target.href.as_deref(), Some("/commerce/orders/ord-sales"));
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-1", "ord-sales", Some("br"), None)
+                    .await
+            ),
+            (
+                "COMMERCE_ACCESS_CHANGED",
+                "Choose a current authorized Commerce work role."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn role_change_hides_the_same_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "co", "user-1", "ord-sales")
+            .await
+            .expect("scoped order must resolve before the role change");
+        assert_eq!(target.href.as_deref(), Some("/commerce/orders/ord-sales"));
+        assert_eq!(
+            denied(
+                &signed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "ord-sales",
+                    Some("br"),
+                    None,
+                    Some("grant-1"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "COMMERCE_ACCESS_CHANGED",
+                "Choose a current authorized Commerce work role."
+            )
+        );
+        assert_eq!(
+            denied(
+                &signed_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "ord-sales",
+                    Some("br"),
+                    None,
+                    Some("grant-1"),
+                    Some("warehouse_manager"),
+                )
+                .await
+            ),
+            (
+                "COMMERCE_ACCESS_CHANGED",
+                "Choose a current authorized Commerce work role."
+            )
+        );
+        sqlx::query("UPDATE assignments SET role='warehouse_manager',version=version+1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-1", "ord-sales", Some("br"), None)
+                    .await
+            ),
+            (
+                "COMMERCE_ACCESS_CHANGED",
+                "Choose a current authorized Commerce work role."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','commerce_reader','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target = visible(pool.clone(), "co", "user-1", "ord-sales")
+            .await
+            .expect("pinned grant-1 must resolve despite higher-version grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/commerce/orders/ord-sales"));
+        let target = signed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "ord-sales",
+            Some("br"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution must resolve via grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/commerce/orders/ord-sales"));
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-1", "ord-sales", Some("br"), None)
+                    .await
+            ),
+            (
+                "COMMERCE_ACCESS_CHANGED",
+                "Choose a current authorized Commerce work role."
+            )
+        );
+        let target = signed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "ord-sales",
+            Some("br"),
+            None,
+            Some("grant-1b"),
+            Some("commerce_reader"),
+        )
+        .await
+        .unwrap()
+        .expect("active grant-1b must still resolve when pinned");
+        assert_eq!(target.href.as_deref(), Some("/commerce/orders/ord-sales"));
+        let target = signed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "ord-sales",
+            Some("br"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution must fall back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/commerce/orders/ord-sales"));
     })
     .await;
 }

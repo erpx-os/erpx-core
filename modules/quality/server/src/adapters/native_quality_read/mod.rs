@@ -11,7 +11,16 @@ mod domain;
 mod http;
 mod postgres;
 
-pub use application::{QualityRead, QualityReadFuture, read_rows};
-pub use domain::{QualityReadQuery, invalid, missing, numeric_overflow, unavailable, valid_host, valid_slug};
-pub use http::{NativeQualityReadTarget, router_for_holdings, router_with_reader, router_with_readers};
+pub use application::{
+    FailClosedQualityReadActorPort, QualityRead, QualityReadActorFuture, QualityReadActorPort,
+    QualityReadFuture, read_rows,
+};
+pub use domain::{
+    QualityReadQuery, forbidden, invalid, missing, numeric_overflow, unavailable, valid_host,
+    valid_slug,
+};
+pub use http::{
+    NativeQualityReadTarget, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_readers, router_with_readers_and_actor,
+};
 pub use postgres::PgQualityRead;

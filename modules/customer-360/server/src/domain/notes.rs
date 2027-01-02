@@ -3,6 +3,7 @@
 //! The browser supplies bounded presentation values only. Current Account
 //! authority, source visibility, same-person policy and the command receipt
 //! remain composition responsibilities behind the HTTP backend.
+use crate::domain::portal::js_trim;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +16,9 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn bounded_text(value: &str, minimum: usize, maximum: usize) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() >= minimum && bytes.len() <= maximum && !value.chars().any(char::is_control)
+    value.chars().count() <= maximum
+        && !value.chars().any(char::is_control)
+        && js_trim(value).chars().count() >= minimum
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -40,10 +42,10 @@ impl CreateCustomerNoteInput {
                 "Choose exactly one order or customer source.",
             ));
         }
-        if let Some(id) = self.order_id.as_deref().or(self.customer_id.as_deref()) {
-            if id.is_empty() || id.len() > 200 || id.chars().any(char::is_control) {
-                return Err(invalid("SOURCE_INVALID", "Choose an available source."));
-            }
+        if let Some(id) = self.order_id.as_deref().or(self.customer_id.as_deref())
+            && (id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control))
+        {
+            return Err(invalid("SOURCE_INVALID", "Choose an available source."));
         }
         if self.expected_version < 1 || self.expected_version > 9_007_199_254_740_991 {
             return Err(invalid(
@@ -88,7 +90,7 @@ pub struct ChangeCustomerNoteInput {
 
 impl ChangeCustomerNoteInput {
     pub fn validate(&self) -> Result<(), BusinessError> {
-        if self.id.is_empty() || self.id.len() > 200 || self.id.chars().any(char::is_control) {
+        if self.id.is_empty() || self.id.chars().count() > 200 || self.id.chars().any(char::is_control) {
             return Err(invalid(
                 "NOTE_ID_INVALID",
                 "Choose an available contact note.",
@@ -199,6 +201,14 @@ pub fn customer_unavailable() -> BusinessError {
     )
 }
 
+pub fn customer_source_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "CUSTOMER_SOURCE_REQUIRED",
+        "Use a customer sales order or quotation.",
+    )
+}
+
 pub fn note_changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -213,4 +223,42 @@ pub fn note_owner_required() -> BusinessError {
         "CUSTOMER_NOTE_OWNER_REQUIRED",
         "The author or a sales manager must correct this contact record.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_text_bounds_count_unicode_scalars() {
+        assert!(bounded_text(&"é".repeat(4000), NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text(&"é".repeat(4001), NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("ée", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("   ", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("  ab  ", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(bounded_text("  Bounded note  ", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("\tBounded note\t", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("Bounded\nnote", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text(
+            &format!(" {} ", "é".repeat(4001)),
+            NOTE_BODY_MIN,
+            NOTE_BODY_MAX
+        ));
+        assert!(!bounded_text(
+            &format!(" {} ", "é".repeat(4000)),
+            NOTE_BODY_MIN,
+            NOTE_BODY_MAX
+        ));
+        let mut input = CreateCustomerNoteInput {
+            order_id: Some("é".repeat(200)),
+            customer_id: None,
+            expected_version: 1,
+            channel: "phone".into(),
+            occurred_at: 0,
+            body: "é".repeat(4000),
+        };
+        assert!(input.validate(0).is_ok());
+        input.order_id = Some("é".repeat(201));
+        assert!(input.validate(0).is_err());
+    }
 }

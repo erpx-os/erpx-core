@@ -76,9 +76,9 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 pub async fn lock_bank_reconciliation_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
-        "LOCK TABLE finance_bank_statements,finance_bank_transactions,finance_payments,\
-         finance_journals,finance_accounts,finance_charts,company_currency_scales,\
-         company_fx_rates,command_receipts,audit_events,outbox_events IN SHARE MODE",
+        "LOCK TABLE finance_bank_match_targets,finance_bank_transactions,finance_bank_statements,\
+         finance_accounts,finance_charts,company_currency_scales,company_fx_rates,\
+         finance_journals,finance_journal_lines,finance_payments,command_receipts,audit_events,outbox_events IN SHARE MODE",
     )
     .execute(c)
     .await?;
@@ -88,6 +88,40 @@ fn digest<T: Serialize>(value: &T) -> Result<String, Error> {
     let text =
         serde_json::to_string(value).map_err(|_| invalid("INVALID_REQUEST", "Invalid request."))?;
     Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
+}
+fn receipt_hash(
+    actor: &FinanceActor,
+    operation: &str,
+    record_id: &str,
+    legacy: &str,
+) -> Result<String, Error> {
+    digest(&json!({
+        "actor": actor.user_id.as_str(),
+        "assignment": actor.assignment_id.as_str(),
+        "holding": actor.holding_id.as_str(),
+        "company": actor.company_id.as_str(),
+        "operation": operation,
+        "recordId": record_id,
+        "inputHash": legacy,
+    }))
+}
+fn receipt_ok(
+    stored_operation: &str,
+    stored_actor: &str,
+    stored_company: Option<&str>,
+    stored_record: &str,
+    stored_hash: &str,
+    actor: &FinanceActor,
+    operation: &str,
+    record_id: &str,
+    hash: &str,
+    legacy: &str,
+) -> bool {
+    stored_operation == operation
+        && stored_actor == actor.user_id.as_str()
+        && stored_company == Some(actor.company_id.as_str())
+        && stored_record == record_id
+        && (stored_hash == hash || stored_hash == legacy)
 }
 async fn money_scale(c: &mut PgConnection, company: &str, currency: &str) -> Result<(), Error> {
     let scale: Option<i16> = sqlx::query_scalar(
@@ -210,16 +244,49 @@ async fn fx_rate(
     .map_err(journal_error)?;
     Ok(evidence.micros)
 }
-async fn receipt(c: &mut PgConnection, key: &str, hash: &str) -> Result<Option<Value>, Error> {
+async fn receipt(
+    c: &mut PgConnection,
+    actor: &FinanceActor,
+    key: &str,
+    operation: &str,
+    record_id: &str,
+    hash: &str,
+    legacy: &str,
+) -> Result<Option<Value>, Error> {
     let row = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,request_hash,record_id,result_json,authority_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(key)
     .fetch_optional(&mut *c)
     .await?;
     let Some(row) = row else { return Ok(None) };
-    let saved: String = row.try_get("request_hash")?;
-    if saved != hash {
+    let authority: Option<String> = row.try_get("authority_json")?;
+    let company = authority
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        });
+    let stored_operation: String = row.try_get("operation")?;
+    let stored_actor: String = row.try_get("actor_id")?;
+    let stored_record: String = row.try_get("record_id")?;
+    let stored_hash: String = row.try_get("request_hash")?;
+    if !receipt_ok(
+        &stored_operation,
+        &stored_actor,
+        company.as_deref(),
+        &stored_record,
+        &stored_hash,
+        actor,
+        operation,
+        record_id,
+        hash,
+        legacy,
+    ) {
         return Err(conflict(
             "IDEMPOTENCY_CONFLICT",
             "This command key belongs to a different request.",
@@ -235,16 +302,26 @@ async fn receipt(c: &mut PgConnection, key: &str, hash: &str) -> Result<Option<V
             )
         })
 }
-async fn save_receipt(
-    c: &mut PgConnection,
-    actor: &FinanceActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
-    hash: &str,
-    result: &Value,
+struct ReceiptSave<'a> {
+    actor: &'a FinanceActor,
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
+    hash: &'a str,
+    result: &'a Value,
     now: i64,
-) -> Result<(), Error> {
+}
+
+async fn save_receipt(c: &mut PgConnection, p: &ReceiptSave<'_>) -> Result<(), Error> {
+    let ReceiptSave {
+        actor,
+        key,
+        operation,
+        record_id,
+        hash,
+        result,
+        now,
+    } = *p;
     let inserted = sqlx::query(
         "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json)\
          VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (command_id) DO NOTHING",
@@ -317,6 +394,7 @@ impl PreparedBankImport {
             return Ok(replay);
         }
         let id = self.statement_id();
+        let bound = receipt_hash(&self.actor, "finance.bank.import", &id, &self.hash)?;
         let result = json!({
             "id": id,
             "status": "imported",
@@ -363,13 +441,15 @@ impl PreparedBankImport {
         }
         save_receipt(
             c,
-            &self.actor,
-            &self.key,
-            "finance.bank.import",
-            &id,
-            &self.hash,
-            &result,
-            self.at,
+            &ReceiptSave {
+                actor: &self.actor,
+                key: &self.key,
+                operation: "finance.bank.import",
+                record_id: &id,
+                hash: &bound,
+                result: &result,
+                now: self.at,
+            },
         )
         .await?;
         Ok(result)
@@ -384,7 +464,9 @@ pub async fn prepare_bank_import(
 ) -> Result<PreparedBankImport, Error> {
     serializable(c).await?;
     let hash = digest(input)?;
-    let replay = receipt(c, key, &hash).await?;
+    let record_id = format!("statement-{key}");
+    let bound = receipt_hash(actor, "finance.bank.import", &record_id, &hash)?;
+    let replay = receipt(c, actor, key, "finance.bank.import", &record_id, &bound, &hash).await?;
     if replay.is_some() {
         return Ok(PreparedBankImport {
             actor: actor.clone(),
@@ -524,6 +606,9 @@ async fn reconcile_bank_transaction_inner(
     record_effects: bool,
 ) -> Result<Value, Error> {
     serializable(c).await?;
+    sqlx::query("LOCK TABLE finance_bank_match_targets IN SHARE MODE")
+        .execute(&mut *c)
+        .await?;
     if input.matched_type != "payment"
         || input.proof.trim().is_empty()
         || input.expected_version < 1
@@ -534,7 +619,11 @@ async fn reconcile_bank_transaction_inner(
         ));
     }
     let hash = digest(input)?;
-    if record_effects && let Some(replay) = receipt(c, key, &hash).await? {
+    let bound = receipt_hash(actor, "finance.bank.reconcile", transaction_id, &hash)?;
+    if record_effects
+        && let Some(replay) =
+            receipt(c, actor, key, "finance.bank.reconcile", transaction_id, &bound, &hash).await?
+    {
         return Ok(replay);
     }
     let valid: bool = sqlx::query_scalar(
@@ -559,13 +648,33 @@ async fn reconcile_bank_transaction_inner(
         ));
     }
     let already: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM finance_bank_transactions WHERE company_id=$1 AND matched_type='payment' AND matched_id=$2 AND match_status='matched')",
+        "SELECT EXISTS(SELECT 1 FROM finance_bank_transactions t \
+         JOIN finance_payments p ON p.id=$2 AND p.company_id=t.company_id \
+         WHERE t.company_id=$1 AND t.match_status='matched' \
+           AND ((t.matched_type='payment' AND t.matched_id=p.id) \
+             OR (t.matched_type='journal' AND t.matched_id=p.journal_id)))",
     )
     .bind(actor.company_id.as_str())
     .bind(&input.matched_id)
     .fetch_one(&mut *c)
     .await?;
     if already {
+        return Err(conflict(
+            "PAYMENT_ALREADY_MATCHED",
+            "This payment already has a confirmed bank match.",
+        ));
+    }
+    let grouped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM finance_bank_match_targets t \
+         JOIN finance_journal_lines l ON l.id=t.journal_line_id \
+         JOIN finance_payments p ON p.journal_id=l.journal_id \
+         WHERE p.id=$1 AND p.company_id=$2)",
+    )
+    .bind(&input.matched_id)
+    .bind(actor.company_id.as_str())
+    .fetch_one(&mut *c)
+    .await?;
+    if grouped {
         return Err(conflict(
             "PAYMENT_ALREADY_MATCHED",
             "This payment already has a confirmed bank match.",
@@ -598,13 +707,15 @@ async fn reconcile_bank_transaction_inner(
     if record_effects {
         save_receipt(
             c,
-            actor,
-            key,
-            "finance.bank.reconcile",
-            transaction_id,
-            &hash,
-            &result,
-            at,
+            &ReceiptSave {
+                actor,
+                key,
+                operation: "finance.bank.reconcile",
+                record_id: transaction_id,
+                hash: &bound,
+                result: &result,
+                now: at,
+            },
         )
         .await?;
     }
@@ -637,6 +748,12 @@ pub async fn read_bank_workspace(
         "SELECT to_jsonb(p) FROM finance_payments p JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
          WHERE p.company_id=$1 AND p.status IN ('released','settled') AND j.status='posted' \
          AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t WHERE t.company_id=p.company_id AND t.matched_type='payment' AND t.matched_id=p.id AND t.match_status='matched') \
+         AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t \
+           WHERE t.company_id=p.company_id AND t.matched_type='journal' \
+           AND t.matched_id=p.journal_id AND t.match_status='matched') \
+         AND NOT EXISTS(SELECT 1 FROM finance_bank_match_targets target \
+           JOIN finance_journal_lines line ON line.id=target.journal_line_id \
+           WHERE line.journal_id=p.journal_id) \
          ORDER BY p.payment_date DESC,p.id DESC LIMIT $2",
     )
     .bind(actor.company_id.as_str())
@@ -725,6 +842,110 @@ mod tests {
         let mut changed = import_input();
         changed.source_hash = "hash-2".into();
         assert_ne!(digest(&changed).unwrap(), expected);
+    }
+
+    fn actor(user: &str, holding: &str, company: &str, assignment: &str) -> FinanceActor {
+        FinanceActor {
+            user_id: UserId::new(user).unwrap(),
+            holding_id: HoldingId::new(holding).unwrap(),
+            company_id: CompanyId::new(company).unwrap(),
+            assignment_id: AssignmentId::new(assignment).unwrap(),
+        }
+    }
+
+    #[test]
+    fn receipt_hash_binds_actor_tenant_operation_and_record() {
+        let base = actor("fixture-a", "h001", "company", "bank-fixture");
+        let hash = receipt_hash(&base, "finance.bank.reconcile", "bankrow-1", "legacy").unwrap();
+        assert_eq!(
+            hash,
+            receipt_hash(&base, "finance.bank.reconcile", "bankrow-1", "legacy").unwrap()
+        );
+        assert_ne!(hash, "legacy");
+        assert_ne!(
+            hash,
+            receipt_hash(
+                &actor("fixture-b", "h001", "company", "bank-fixture"),
+                "finance.bank.reconcile",
+                "bankrow-1",
+                "legacy"
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            hash,
+            receipt_hash(
+                &actor("fixture-a", "h002", "company", "bank-fixture"),
+                "finance.bank.reconcile",
+                "bankrow-1",
+                "legacy"
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            hash,
+            receipt_hash(
+                &actor("fixture-a", "h001", "company2", "bank-fixture"),
+                "finance.bank.reconcile",
+                "bankrow-1",
+                "legacy"
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            hash,
+            receipt_hash(
+                &actor("fixture-a", "h001", "company", "bank-fixture2"),
+                "finance.bank.reconcile",
+                "bankrow-1",
+                "legacy"
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            hash,
+            receipt_hash(&base, "finance.bank.import", "bankrow-1", "legacy").unwrap()
+        );
+        assert_ne!(
+            hash,
+            receipt_hash(&base, "finance.bank.reconcile", "bankrow-2", "legacy").unwrap()
+        );
+        assert_ne!(
+            hash,
+            receipt_hash(&base, "finance.bank.reconcile", "bankrow-1", "legacy2").unwrap()
+        );
+    }
+
+    #[test]
+    fn receipt_ok_requires_the_stored_scope_and_a_bound_or_legacy_hash() {
+        let base = actor("fixture-a", "h001", "company", "bank-fixture");
+        let bound = receipt_hash(&base, "finance.bank.reconcile", "bankrow-1", "legacy").unwrap();
+        let ok = |operation: &str,
+                  stored_actor: &str,
+                  stored_company: Option<&str>,
+                  stored_record: &str,
+                  stored_hash: &str| {
+            receipt_ok(
+                operation,
+                stored_actor,
+                stored_company,
+                stored_record,
+                stored_hash,
+                &base,
+                "finance.bank.reconcile",
+                "bankrow-1",
+                &bound,
+                "legacy",
+            )
+        };
+        assert!(ok("finance.bank.reconcile", "fixture-a", Some("company"), "bankrow-1", &bound));
+        assert!(ok("finance.bank.reconcile", "fixture-a", Some("company"), "bankrow-1", "legacy"));
+        assert!(!ok("finance.bank.import", "fixture-a", Some("company"), "bankrow-1", &bound));
+        assert!(!ok("finance.bank.reconcile", "fixture-b", Some("company"), "bankrow-1", &bound));
+        assert!(!ok("finance.bank.reconcile", "fixture-a", Some("company2"), "bankrow-1", &bound));
+        assert!(!ok("finance.bank.reconcile", "fixture-a", None, "bankrow-1", &bound));
+        assert!(!ok("finance.bank.reconcile", "fixture-a", Some("company"), "bankrow-2", &bound));
+        assert!(!ok("finance.bank.reconcile", "fixture-a", Some("company"), "bankrow-1", "other"));
     }
 
     #[test]

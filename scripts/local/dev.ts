@@ -9,6 +9,7 @@ import { prepareNextDevelopment } from "./prepare-next-development";
 import { expandNativeApiPaths, loadNativeApiPaths } from "./native-api-paths";
 import { nativeApiBase } from "./native-api-proxy";
 import { pinnedNode } from "./app-task";
+import { scannerChildEnvironment } from "./scanner-environment";
 
 const root = resolve(import.meta.dirname, "../..");
 if (Bun.version !== "1.4.3") throw new Error("Development requires Bun 1.4.3.");
@@ -77,6 +78,8 @@ try {
       process.env.ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
     if (!process.env.ERPX_NATIVE_HOME_METRICS_CONFIG && portalHoldings.length)
       process.env.ERPX_NATIVE_HOME_METRICS_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
+    if (!process.env.ERPX_NATIVE_TALENT_READ_CONFIG && portalHoldings.length)
+      process.env.ERPX_NATIVE_TALENT_READ_CONFIG = JSON.stringify({ privateBaseUrl: portalBase.origin, timeoutMs: 10000, holdings: portalHoldings });
   }
   const styles=await import('../assets/workspace-styles');
   styleWatcher=(await import('./workspace-style-watcher')).watchWorkspaceStyleSources(root,styles.refreshWorkspaceStyles().files);
@@ -85,7 +88,7 @@ try {
   if (!bundled.success) throw new Error(bundled.logs.map(log => log.message).join("\n"));
   const node = pinnedNode();
   const child = Bun.spawn([node, resolve(directory, "gateway.mjs")], { cwd: root, stdin: "inherit", stdout: "inherit", stderr: "inherit",
-    env: { ...process.env, ERPX_REPOSITORY_ROOT: root, ERPX_NODE_BIN: node,
+    env: { ...scannerChildEnvironment(root, process.env), ERPX_REPOSITORY_ROOT: root, ERPX_NODE_BIN: node,
       ERPX_DEV_PREWARM: [...new Set(selected)].join(","), PATH: dirname(process.execPath) + ":" + process.env.PATH } });
   writeFileSync(resolve(directory, "gateway.pid"), String(child.pid) + "\n", { mode: 0o600 });
   // The one-off parser/bundler graph is no longer needed. Keep only the small

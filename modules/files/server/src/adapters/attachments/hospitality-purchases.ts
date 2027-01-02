@@ -28,7 +28,7 @@ import type { AttachmentOperation, AttachmentPolicy } from "@erpx/files-server/p
 import { posAttachmentPurchase } from "@erpx/pos-server/public/rules/attachment-purchases";
 import { pmsAttachmentPurchase } from "@erpx/pms-server/public/rules/attachment-purchases";
 import {checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults, companyPurchaseReadLocks} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {posPackageEnforcementMode, pmsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {posPackageEnforcementMode, pmsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 
 export type HospitalityAttachmentPurchase = { owner: "pos" | "pms"; companyId: string; capability: string; purpose: "new-work" | "settle-existing" };
 export function hospitalityAttachmentPurchaseScope(actor: WorkContext, policy: Pick<AttachmentPolicy, "targetType" | "purposeKey">): HospitalityAttachmentPurchase | null {

@@ -8,9 +8,6 @@
 //! registered literals in `native_owner_read_sql`; this module pins their
 //! bind counts and the response invariants, and carries no executable SQL.
 
-use crate::adapters::native_owner_read_sql::{
-    ME_RD_BETA_AI_USAGE, ME_RD_BETA_POLICY_POINT_ALL, read_statement,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +28,7 @@ impl BetaSettingsPolicy {
     /// timestamp are non-negative counts and millisecond epochs.
     pub fn validated(self) -> Result<Self, BusinessError> {
         if self.company_id.is_empty()
-            || self.company_id.len() > 200
+            || self.company_id.chars().count() > 200
             || self.member_limit < 0
             || self.branch_limit < 0
             || self.ai_monthly_limit < 0
@@ -130,7 +127,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// projection `clock.now().toISOString().slice(0, 7)`.
 pub fn valid_month(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 7 || bytes[4] != b'-' {
+    if value.chars().count() != 7 || bytes[4] != b'-' {
         return false;
     }
     if !bytes[..4].iter().all(u8::is_ascii_digit) || !bytes[5..].iter().all(u8::is_ascii_digit) {
@@ -143,6 +140,9 @@ pub fn valid_month(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::native_owner_read_sql::{
+        ME_RD_BETA_AI_USAGE, ME_RD_BETA_POLICY_POINT_ALL, read_statement,
+    };
 
     fn policy() -> BetaSettingsPolicy {
         BetaSettingsPolicy {
@@ -193,6 +193,28 @@ mod tests {
             serde_json::to_string(&empty).expect("json"),
             r#"{"policy":null,"usage":null}"#
         );
+    }
+
+    #[test]
+    fn company_id_bound_counts_unicode_scalars() {
+        assert!(BetaSettingsPolicy {
+            company_id: "ก".repeat(200),
+            ..policy()
+        }
+        .validated()
+        .is_ok());
+        assert!(BetaSettingsPolicy {
+            company_id: "😀".repeat(200),
+            ..policy()
+        }
+        .validated()
+        .is_ok());
+        assert!(BetaSettingsPolicy {
+            company_id: "ก".repeat(201),
+            ..policy()
+        }
+        .validated()
+        .is_err());
     }
 
     #[test]
@@ -248,6 +270,9 @@ mod tests {
         assert!(!valid_month("26-01"));
         assert!(!valid_month("2026/01"));
         assert!(!valid_month("abcd-ef"));
+        assert!(!valid_month(&"ก".repeat(7)));
+        assert!(!valid_month(&"😀".repeat(7)));
+        assert!(!valid_month("2026-0ก"));
         assert!(!valid_month(""));
     }
 }

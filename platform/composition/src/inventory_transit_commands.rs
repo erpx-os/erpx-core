@@ -12,7 +12,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
 };
 use erpx_files_server::public::business_evidence::{
-    PgBusinessEvidenceFiles, evidence_context, lock_business_evidence_sources, policy_fact,
+    PgBusinessEvidenceFiles, PreparedBusinessEvidence, evidence_context,
+    lock_business_evidence_sources, policy_fact,
 };
 use erpx_finance_server::public::{
     FinanceActor, FinanceCollation, JournalAuthority, JournalDraft, JournalError, JournalStatus,
@@ -29,10 +30,12 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::transit::{
     TransitCancelInput, TransitCancelPlan, TransitDispatchInput, TransitDispatchPlan,
     TransitLossDecisionInput, TransitLossDecisionPlan, TransitLossInput, TransitLossPlan,
-    TransitReceiveInput, TransitReceivePlan, TransitSource, apply_transit_cancel,
+    TransitReceiveInput, TransitReceivePlan, TransitRecord, TransitSource, apply_transit_cancel,
     apply_transit_dispatch, apply_transit_loss_decision, apply_transit_loss_request,
-    apply_transit_receive, lock_transit_sources, plan_cancel, plan_dispatch, plan_loss_decision,
-    plan_loss_request, plan_receive, read_proposed_loss_lots, read_transit_source,
+    apply_transit_receive, approved_transit_transfer_version, lock_transit_sources,
+    plan_cancel, plan_dispatch, plan_loss_decision,
+    plan_loss_request, plan_receive, purchase_witness_failure, read_proposed_loss_lots,
+    read_transit_source, require_independent_finance,
 };
 use erpx_records_server::public::business_evidence::{
     BusinessEvidenceRequest, prepare_business_evidence,
@@ -89,6 +92,15 @@ impl TransitWrite {
             _ => "inventory.prepare",
         }
     }
+
+    fn has_evidence_attachments(&self) -> bool {
+        match self {
+            Self::Dispatch(input) => !input.attachment_set_ids.is_empty(),
+            Self::Receive(input) => !input.attachment_set_ids.is_empty(),
+            Self::Loss(input) => !input.attachment_set_ids.is_empty(),
+            Self::Decide(_) | Self::Cancel(_) => false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -100,146 +112,87 @@ pub struct InventoryTransitCommand<C> {
     pub clock: Arc<C>,
 }
 
+pub struct TransitArgs<'a, Input> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub workspace: Input,
+    pub id: String,
+    pub wire: CommandJson,
+    pub key: CommandKey,
+}
+
 impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
     pub async fn dispatch<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitDispatchInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Dispatch(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Dispatch(input)).await
     }
 
     pub async fn receive<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitReceiveInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Receive(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Receive(input)).await
     }
 
     pub async fn loss<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitLossInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Loss(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Loss(input)).await
     }
 
     pub async fn decide_loss<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitLossDecisionInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
-            host,
-            proof,
-            workspace,
-            id,
-            TransitWrite::Decide(input),
-            wire,
-            key,
-        )
-        .await
+        self.run(args, TransitWrite::Decide(input)).await
     }
 
     pub async fn cancel<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
+        args: TransitArgs<'_, Input>,
         input: TransitCancelInput,
-        wire: CommandJson,
-        key: CommandKey,
     ) -> Result<CommandJson, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        self.run(
+        self.run(args, TransitWrite::Cancel(input)).await
+    }
+
+    async fn run<Input>(
+        &self,
+        args: TransitArgs<'_, Input>,
+        write: TransitWrite,
+    ) -> Result<CommandJson, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let TransitArgs {
             host,
             proof,
             workspace,
             id,
-            TransitWrite::Cancel(input),
             wire,
             key,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn run<Input>(
-        &self,
-        host: &str,
-        proof: DeviceProof,
-        workspace: Input,
-        id: String,
-        write: TransitWrite,
-        wire: CommandJson,
-        key: CommandKey,
-    ) -> Result<CommandJson, Error>
-    where
-        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
-    {
+        } = args;
         if id.is_empty() || id.len() > 200 {
             return Err(BusinessError::new(
                 FailureKind::NotFound,
@@ -254,13 +207,14 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
         let record_id = id.clone();
         let operation = write.operation().to_owned();
         let permission = write.permission().to_owned();
+        let dispatch = matches!(write, TransitWrite::Dispatch(_));
         let request = WorkflowRequest {
             key: key.as_str().to_owned(),
             operation: operation.clone(),
             record_id,
             input: wire,
         };
-        self.authorizer
+        let result = self.authorizer
             .execute_with_sources(
                 host,
                 proof,
@@ -290,6 +244,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
                             .into());
                         }
                         current.require_permission(&permission)?;
+                        if write.has_evidence_attachments() {
+                            current.require_permission("inventory.read")?;
+                        }
                         let mut authority = Authority {
                             current,
                             request: &request,
@@ -324,7 +281,20 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
                     })
                 },
             )
-            .await
+            .await;
+        if dispatch {
+            if let Err(PgTransactionError::Business(error)) = &result {
+                if error.code == "WORK_ROLE_UNAVAILABLE" {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "TRANSFER_ACCESS_CHANGED",
+                        "The original warehouse assignment is no longer current.",
+                    )
+                    .into());
+                }
+            }
+        }
+        result
     }
 }
 
@@ -393,6 +363,73 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
         if &command_actor(self.current)? != actor {
             return Err(changed().into());
         }
+        if disposition == CommandDisposition::Replay
+            && self.request.operation == "inventory.transit.loss.decide"
+        {
+            if self.current.selection().workspace().branch_id.is_some() {
+                require_independent_finance(self.current.user_id().as_str(), &[], None, "", true)?;
+            }
+            let proposal_id = self
+                .request
+                .input
+                .property("proposalId")
+                .ok()
+                .flatten()
+                .and_then(|value| value.string_utf8_storage().ok().flatten())
+                .or_else(|| {
+                    self.request
+                        .input
+                        .property("proposal_id")
+                        .ok()
+                        .flatten()
+                        .and_then(|value| value.string_utf8_storage().ok().flatten())
+                });
+            match read_transit_source(
+                c,
+                actor.company_id.as_str(),
+                None,
+                self.request.record_id.as_str(),
+            )
+            .await
+            {
+                Ok(source) => {
+                    let proposal = proposal_id.as_deref().and_then(|id| {
+                        source
+                            .events
+                            .iter()
+                            .find(|event| event.id == id && event.kind == "loss_requested")
+                    });
+                    match proposal {
+                        Some(proposal) => {
+                            let aliases: Vec<String> = self
+                                .current
+                                .command_iam_metadata()
+                                .person_user_ids
+                                .iter()
+                                .map(|id| id.as_str().to_owned())
+                                .collect();
+                            require_independent_finance(
+                                self.current.user_id().as_str(),
+                                &aliases,
+                                source.transit.dispatched_by.as_deref(),
+                                &proposal.actor_id,
+                                false,
+                            )?;
+                        }
+                        None if disposition == CommandDisposition::Replay => {
+                            return Err(changed().into());
+                        }
+                        None => {}
+                    }
+                }
+                Err(error) => {
+                    if disposition == CommandDisposition::Replay {
+                        return Err(changed().into());
+                    }
+                    return Err(error);
+                }
+            }
+        }
         let now = self.clock.now();
         let purpose = match disposition {
             CommandDisposition::Replay => CapabilityPurpose::History,
@@ -414,7 +451,12 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
             &self.catalogue,
         );
         if let Some(witness) = &self.purchase {
-            reader.revalidate(witness, now).await?.require_allowed()?;
+            reader
+                .revalidate(witness, now)
+                .await
+                .map_err(|error| purchase_witness_failure(&error))?
+                .require_allowed()
+                .map_err(|error| purchase_witness_failure(&Error::from(error)))?;
         } else {
             self.purchase = Some(
                 reader
@@ -523,6 +565,12 @@ impl JournalAuthority for BoundJournal {
     }
 }
 
+struct TransitEvidence {
+    files: PreparedBusinessEvidence,
+    source: TransitRecord,
+    transfer_version_after: i64,
+}
+
 struct Effects<'a, C> {
     current: &'a AuthorizedWorkContext,
     company: &'a CompanyId,
@@ -531,7 +579,7 @@ struct Effects<'a, C> {
     id: &'a str,
     write: &'a TransitWrite,
     prepared: Option<Prepared>,
-    evidence: Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
+    evidence: Option<TransitEvidence>,
     parent_transfer: Option<(String, i64)>,
     journal: Option<erpx_finance_server::public::JournalPreparation>,
 }
@@ -577,13 +625,7 @@ async fn prepare_evidence(
     source: &TransitSource,
     key: &str,
     now: TimestampMillis,
-) -> Result<
-    (
-        Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
-        Option<(String, i64)>,
-    ),
-    Error,
-> {
+) -> Result<(Option<TransitEvidence>, Option<(String, i64)>), Error> {
     let (set_ids, contexts, binding_type, binding_id) = match write {
         TransitWrite::Dispatch(input) => (
             input.attachment_set_ids.clone(),
@@ -626,6 +668,8 @@ async fn prepare_evidence(
     if set_ids.is_empty() {
         return Ok((None, None));
     }
+    let version =
+        approved_transit_transfer_version(c, &source.transit, source.transit.version).await?;
     let first_type: Option<String> =
         sqlx::query_scalar("SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2")
             .bind(&set_ids[0])
@@ -651,22 +695,7 @@ async fn prepare_evidence(
                 TransitWrite::Loss(input) => input.expected_transfer_version,
                 _ => None,
             };
-            let transfer: Option<(String, i64)> = sqlx::query_as(
-                "SELECT id,version FROM inventory_transfers WHERE id=$1 AND company_id=$2 \
-                 AND status='posted' AND delivery_mode='transit'",
-            )
-            .bind(&source.transit.transfer_id)
-            .bind(company.as_str())
-            .fetch_optional(&mut *c)
-            .await?;
-            let Some((transfer_id, version)) = transfer else {
-                return Err(BusinessError::new(
-                    FailureKind::Conflict,
-                    "ATTACHMENT_TARGET_CHANGED",
-                    "Reload the current approved transfer before using its transport evidence.",
-                )
-                .into());
-            };
+            let transfer_id = source.transit.transfer_id.clone();
             if expected_transfer != Some(version) {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
@@ -683,12 +712,18 @@ async fn prepare_evidence(
             )
         }
     };
+    let linked: Option<(String, i64)> =
+        if parent.is_some() && matches!(write, TransitWrite::Dispatch(_)) {
+            Some((source.transit.id.clone(), source.transit.version))
+        } else {
+            None
+        };
     let policy_target = match first_type.as_deref() {
         Some("stock_transfer") => "stock_transfer",
         Some("inventory_transfer") => "inventory_transfer",
         _ => "inventory_transit",
     };
-    let mut files = PgBusinessEvidenceFiles::new(
+    let files = PgBusinessEvidenceFiles::new(
         c,
         company.clone(),
         current.user_id().as_str().to_owned(),
@@ -712,6 +747,14 @@ async fn prepare_evidence(
         )],
         now,
     );
+    let mut files = if linked.is_some() {
+        files.with_transit_parent_actor(
+            current.selection().assignment().id.as_str().to_owned(),
+            current.selection().assignment().version,
+        )
+    } else {
+        files
+    };
     let prepared = prepare_business_evidence(
         &mut files,
         BusinessEvidenceRequest {
@@ -723,6 +766,8 @@ async fn prepare_evidence(
             command_id: key.to_owned(),
             binding_type: binding_type.to_owned(),
             binding_id,
+            linked_transit_id: linked.as_ref().map(|pair| pair.0.clone()),
+            linked_transit_version: linked.as_ref().map(|pair| pair.1),
         },
     )
     .await?
@@ -732,7 +777,16 @@ async fn prepare_evidence(
             "Choose at least one ready evidence set.",
         )
     })?;
-    Ok((Some(prepared), parent))
+    let evidence = TransitEvidence {
+        files: prepared,
+        source: source.transit.clone(),
+        transfer_version_after: if parent.is_some() {
+            version.checked_add(1).ok_or_else(changed)?
+        } else {
+            version
+        },
+    };
+    Ok((Some(evidence), parent))
 }
 
 impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
@@ -858,7 +912,21 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
             }
             TransitWrite::Decide(input) => {
                 let lots = read_proposed_loss_lots(c, &input.proposal_id).await?;
-                let plan = plan_loss_decision(&source, input, &lots)?;
+                let person_ids: Vec<String> = self
+                    .current
+                    .command_iam_metadata()
+                    .person_user_ids
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect();
+                let plan = plan_loss_decision(
+                    &source,
+                    input,
+                    &lots,
+                    self.current.user_id().as_str(),
+                    &person_ids,
+                    workspace.branch_id.is_some(),
+                )?;
                 let journal = if plan.approved && plan.journal_value_minor > 0 {
                     let period_id = input.period_id.clone().ok_or_else(|| {
                         BusinessError::invalid(
@@ -1031,6 +1099,12 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 .await?;
             }
             Prepared::Decide(plan, journal_id) => {
+                if let Some(journal) = self.journal.take() {
+                    PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
+                        .persist(&journal)
+                        .await
+                        .map_err(journal_error)?;
+                }
                 apply_transit_loss_decision(
                     c,
                     self.id,
@@ -1062,12 +1136,6 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 return Err(changed().into());
             }
         }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
-        }
         Ok(())
     }
 
@@ -1077,10 +1145,17 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
         _: &CommandActor,
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
-        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-            .execute(&mut *c)
-            .await?;
+        erpx_finance_server::public::finance_deferred_effects::flush_finance_deferred_effects(
+            &mut *c,
+        )
+        .await?;
         if let Some(evidence) = &self.evidence {
+            let version = evidence.source.version.checked_add(1).ok_or_else(changed)?;
+            if approved_transit_transfer_version(c, &evidence.source, version).await?
+                != evidence.transfer_version_after
+            {
+                return Err(changed().into());
+            }
             let mut files = PgBusinessEvidenceFiles::new(
                 c,
                 self.company.clone(),
@@ -1095,7 +1170,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 vec![],
                 self.clock.now(),
             );
-            files.require_current(evidence).await?;
+            files.require_current(&evidence.files).await?;
         }
         Ok(())
     }
@@ -1106,5 +1181,89 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransitWrite;
+    use erpx_inventory_server::public::transit::{
+        TransitCancelInput, TransitDispatchInput, TransitLossDecision, TransitLossDecisionInput,
+        TransitLossInput, TransitReceiveInput,
+    };
+
+    fn dispatch(ids: Vec<String>) -> TransitWrite {
+        TransitWrite::Dispatch(TransitDispatchInput {
+            expected_version: 1,
+            expected_transfer_version: None,
+            attachment_set_ids: ids,
+            date: String::new(),
+            tracking_reference: String::new(),
+            evidence: String::new(),
+        })
+    }
+
+    fn receive(ids: Vec<String>) -> TransitWrite {
+        TransitWrite::Receive(TransitReceiveInput {
+            expected_version: 1,
+            expected_transfer_version: None,
+            attachment_set_ids: ids,
+            date: String::new(),
+            evidence: String::new(),
+            lines: vec![],
+        })
+    }
+
+    fn loss(ids: Vec<String>) -> TransitWrite {
+        TransitWrite::Loss(TransitLossInput {
+            expected_version: 1,
+            expected_transfer_version: None,
+            attachment_set_ids: ids,
+            date: String::new(),
+            line_id: String::new(),
+            quantity: String::new(),
+            allocations: vec![],
+            evidence: String::new(),
+        })
+    }
+
+    fn decide() -> TransitWrite {
+        TransitWrite::Decide(TransitLossDecisionInput {
+            expected_version: 1,
+            date: String::new(),
+            proposal_id: String::new(),
+            decision: TransitLossDecision::Approve,
+            expense_account_id: None,
+            period_id: None,
+            evidence: String::new(),
+        })
+    }
+
+    fn cancel() -> TransitWrite {
+        TransitWrite::Cancel(TransitCancelInput {
+            expected_version: 1,
+            reason: String::new(),
+        })
+    }
+
+    #[test]
+    fn read_gate_only_for_evidence_on_dispatch_receive_loss() {
+        assert!(dispatch(vec!["set-1".to_owned()]).has_evidence_attachments());
+        assert!(receive(vec!["set-1".to_owned()]).has_evidence_attachments());
+        assert!(loss(vec!["set-1".to_owned()]).has_evidence_attachments());
+        assert!(!dispatch(vec![]).has_evidence_attachments());
+        assert!(!receive(vec![]).has_evidence_attachments());
+        assert!(!loss(vec![]).has_evidence_attachments());
+        assert!(!decide().has_evidence_attachments());
+        assert!(!cancel().has_evidence_attachments());
+    }
+
+    #[test]
+    fn existing_permissions_unchanged() {
+        assert_eq!(dispatch(vec![]).permission(), "inventory.prepare");
+        assert_eq!(receive(vec![]).permission(), "inventory.prepare");
+        assert_eq!(loss(vec![]).permission(), "inventory.prepare");
+        assert_eq!(cancel().permission(), "inventory.prepare");
+        assert_eq!(decide().permission(), "finance.approve");
     }
 }

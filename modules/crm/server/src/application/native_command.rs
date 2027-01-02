@@ -1,8 +1,6 @@
 //! Application use case for the native crm command path.
-use crate::adapters::native_command_sql::{NativeStatement, statement};
-use crate::domain::native_command::{self, CommandPlan, NativeCommand};
+use crate::domain::native_command::{self, NativeCommand, NativeStatement};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -16,7 +14,7 @@ pub struct NativeCommandOutcome {
 }
 
 pub trait NativeCommandRepository: Send {
-    fn connection(&mut self) -> Option<&mut PgConnection>;
+    fn statement(&self, kind: &str) -> Option<&'static NativeStatement>;
     fn execute<'a>(
         &'a mut self,
         sql: &'static str,
@@ -25,20 +23,15 @@ pub trait NativeCommandRepository: Send {
     ) -> NativeCommandFuture<'a, u64>;
 }
 
-pub fn admit(command: &NativeCommand) -> Result<&'static NativeStatement, BusinessError> {
-    statement(&command.kind).ok_or_else(native_command::invalid)
-}
-pub fn plan<'a>(command: &'a NativeCommand) -> Result<CommandPlan<'a>, BusinessError> {
-    command.plan(admit(command)?)
-}
-
 pub fn execute_native_command<'a, R: NativeCommandRepository>(
     command: &'a NativeCommand,
     key: &'a str,
     repository: &'a mut R,
 ) -> NativeCommandFuture<'a, NativeCommandOutcome> {
     Box::pin(async move {
-        let admitted = admit(command)?;
+        let admitted = repository
+            .statement(&command.kind)
+            .ok_or_else(native_command::invalid)?;
         let checked = command.plan(admitted)?;
         let values = checked.values.to_vec();
         let rows = repository.execute(admitted.sql, values, key).await?;

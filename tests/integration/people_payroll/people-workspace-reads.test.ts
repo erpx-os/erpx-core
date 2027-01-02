@@ -82,7 +82,8 @@ it("skips the private arrangement graph for scoped HR and preserves archive revo
   expect(after.result.canManageStructure).toBe(false);
   expect(company.result.accessOrganization).toEqual(fixtureArrangement(fixture.owner));
   expect(readArrangement).toHaveBeenCalledTimes(1);
-  expect(readArrangement).toHaveBeenCalledWith(fixture.owner, expect.any(Function));
+  expect(readArrangement).toHaveBeenCalledWith(fixture.owner, expect.any(Function), { request: expect.any(Function) });
+  expect(await readArrangement.mock.calls[0]![2].request()).toBe(incoming);
   await mkdir(".scratch/performance", { recursive: true });
   await writeFile(".scratch/performance/people-workspace-scoped-sections.json", JSON.stringify({
     company: company.metrics, scoped: after.metrics,

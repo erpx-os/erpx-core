@@ -9,14 +9,15 @@ const workflow = vi.hoisted(() => {
   const calls: Array<{
     db: unknown; id: string; step: string;
     plan: { sql: string; values: readonly unknown[] };
-    context: unknown; runCalls: number;
+    context: unknown; runCalls: number; planCalls: number;
   }> = [];
   const state = { fail: null as unknown };
   const assertionPlan = (db: unknown, id: string, step: string, plan: { sql: string; values: readonly unknown[] }) => {
-    const call = { db, id, step, plan, context: undefined as unknown, runCalls: 0 };
+    const call = { db, id, step, plan, context: undefined as unknown, runCalls: 0, planCalls: 0 };
     calls.push(call);
     const descriptor = {
       withContext(next: unknown) { call.context = next; return descriptor; },
+      async planStatement() { call.planCalls++; return { sql: 'planned-assertion-sql', values: [] as unknown[], async run() { return result; } }; },
       async run() { call.runCalls++; if (state.fail) throw state.fail; return result; },
     };
     return descriptor;
@@ -54,7 +55,12 @@ vi.mock('@erpx/collaboration-server/adapters/native-collaboration-command', () =
   nativeCollaborationCommand: async () => ({}),
 }));
 
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { nativeOrgGuard } from '../../../modules/organization/server/src/adapters/native-organization-owner-write';
+import { operationsLevelHistoryEffects } from '../../../modules/organization/server/src/adapters/operations-level-history-effects';
+import { createStaffSettingsApplication } from '../../../modules/operations/server/src/application/staff-settings';
+import { nativeOrganizationCommandCommit } from '../../../modules/organization/server/src/adapters/native-organization-command';
 import { nativeCollaborationCommit } from '../../../modules/collaboration/server/src/adapters/native-command-commit';
 import type { SqlDatabase, SqlStatement } from '@erpx/platform-runtime-server/public/runtime/types';
 
@@ -64,7 +70,7 @@ const GUARD_VALUES = ['branch-1', 'company-1'];
 const KIND = 'org_guard_branch_active';
 const VALUES = ['branch-1', 'company-1'];
 
-type AssertionContext = { holdingId?: string; companyId?: string; db?: SqlDatabase; key?: string; now?: number };
+type AssertionContext = { holdingId?: string; companyId?: string; userId?: string; assignmentId?: string; db?: SqlDatabase; key?: string; now?: number };
 type Guard = SqlStatement & { withContext(next: AssertionContext): Guard };
 
 function fakeDb(label: string) {
@@ -137,6 +143,25 @@ describe('nativeOrgGuard caller context', () => {
     });
     expect(workflow.calls[0]!.db).toBe(asDb(caller));
     expect(workflow.calls[0]!.context).toEqual({ holdingId: 'holding-9', companyId: 'company-1', db: asDb(caller), key: 'caller-key', now: 12345 });
+  });
+
+  it('plans into a caller-unit statement without running the guard (workflow commit batch contract)', async () => {
+    const captured = fakeDb('captured');
+    const caller = fakeDb('caller');
+    const descriptor = guard(captured).withContext({ companyId: 'company-1', db: asDb(caller), key: 'plan-key', now: 7 }) as unknown as Guard & { planStatement(): Promise<{ sql: unknown }> };
+    expect(typeof descriptor.planStatement).toBe('function');
+    const planned = await descriptor.planStatement();
+    expect(typeof planned.sql).toBe('string');
+    expect(workflow.calls).toHaveLength(1);
+    expect(workflow.calls[0]).toMatchObject({
+      id: 'plan-key',
+      step: 'branch-active',
+      plan: { sql: GUARD_SQL, values: GUARD_VALUES },
+      runCalls: 0,
+      planCalls: 1,
+    });
+    expect(workflow.calls[0]!.db).toBe(asDb(caller));
+    expect(workflow.calls[0]!.context).toEqual({ companyId: 'company-1', db: asDb(caller), key: 'plan-key', now: 7 });
   });
 
   it('defaults key/now/company from creation when a flush context omits them (commerce-style {companyId, db})', async () => {
@@ -223,5 +248,82 @@ describe('nativeOrgGuard through the Collaboration guard flush', () => {
     const effects = [foreign.prepare('foreign-sql'), guard(captured)] as unknown as SqlStatement[];
     await expect(nativeCollaborationCommit(asDb(caller), actor, 'flush-key', 'guard.flush', {}, 'record-1', 1, {}, effects)).rejects.toThrow('CROSS_DATABASE_TRANSACTION');
     expect(workflow.calls).toHaveLength(0);
+  });
+});
+
+describe('nativeOrgGuard actor context', () => {
+  it('forwards userId and assignmentId from withContext to the Workflow assertion', async () => {
+    const captured = fakeDb('captured');
+    const caller = fakeDb('caller');
+    await guard(captured).withContext({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', db: asDb(caller), key: 'actor-key', now: 42 }).run();
+    expect(workflow.calls).toHaveLength(1);
+    expect(workflow.calls[0]!.context).toMatchObject({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'actor-key', now: 42 });
+  });
+
+  it('injects the commit actor into nativeOrgGuard effects that only ever saw a bare run()', async () => {
+    const captured = fakeDb('captured');
+    const caller = fakeDb('caller');
+    const server = createServer((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: { kind: 'command.receipt', rows: 0 } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      process.env.ERPX_NATIVE_ORGANIZATION_CONFIG = JSON.stringify({
+        privateBaseUrl: `http://127.0.0.1:${port}`,
+        timeoutMs: 1_000,
+        holdings: [{ origin: 'https://acme.example.test', holdingSlug: 'acme', holdingId: 'holding-1' }],
+      });
+      const orgActor = {
+        companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1',
+        holdingId: 'holding-1', holdingSlug: 'acme', role: 'admin', authority: {},
+      } as unknown as Parameters<typeof nativeOrganizationCommandCommit>[1];
+      const effects = [guard(captured)] as unknown as SqlStatement[];
+      await nativeOrganizationCommandCommit(asDb(caller), orgActor, 'org-flush-key', 'guard.flush', {}, 'record-1', 1, {}, effects);
+      expect(workflow.calls).toHaveLength(1);
+      expect(workflow.calls[0]!.db).toBe(asDb(caller));
+      expect(workflow.calls[0]!.context).toMatchObject({ companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1', key: 'org-flush-key' });
+      expect((workflow.calls[0]!.context as AssertionContext).db).toBe(asDb(caller));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('level history statement company forwarding', () => {
+  it('plans the staff_level_history_insert statement under the forwarded company', async () => {
+    const db = fakeDb('level-history');
+    await operationsLevelHistoryEffects(asDb(db), 'company-1').stageChange('level-history-key', 'engagement-1', null, 'level-1', 'user-1', 'reason', 'key-1', 42);
+    expect(fetchUrls).toEqual(['http://127.0.0.1:3999/api/v1/companies/company-1/organization/owner-write']);
+  });
+
+  it('denies typed when the company is missing and never reaches the native transport', async () => {
+    const db = fakeDb('level-history-missing');
+    await expect(
+      operationsLevelHistoryEffects(asDb(db), '').stageChange('level-history-key', 'engagement-1', null, 'level-1', 'user-1', 'reason', 'key-1', 42),
+    ).rejects.toMatchObject({ status: 503, code: 'NATIVE_ORGANIZATION_AUTHORITY_INVALID' });
+    expect(fetchUrls).toEqual([]);
+  });
+
+  it('forwards actor.companyId from levelChangeStatements into the level history effect', async () => {
+    const staged: unknown[][] = [];
+    const guarded: unknown[][] = [];
+    const application = createStaffSettingsApplication<string>({
+      repository: {
+        readListLevelsEffect: async () => ({ results: [] }),
+        readStaffSettingsLevelspeopledepartmentscanManage: async () => ({ results: [] }),
+        guard8: (...args: unknown[]) => { guarded.push(args); return 'guard'; },
+        stageLevelChangeStatementsEffect: (...args: unknown[]) => { staged.push(args); return 'staged'; },
+      },
+      clock: { now: () => 42 },
+      staffPeople: async () => [] as never,
+      companyAuthority: async () => false as never,
+    });
+    const actor = { companyId: 'company-9', userId: 'user-9' } as unknown as Parameters<typeof application.levelChangeStatements>[1];
+    await application.levelChangeStatements('cmd-1', actor, 'engagement-1', 'level-2', 'level-1', 'reason');
+    expect(guarded).toEqual([['cmd-1', 'level-active', 'level-2', 'company-9']]);
+    expect(staged).toEqual([['level-history-cmd-1', 'engagement-1', 'level-1', 'level-2', 'user-9', 'reason', 'cmd-1', 42, 'company-9']]);
   });
 });

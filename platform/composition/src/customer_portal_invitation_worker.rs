@@ -48,14 +48,21 @@ pub fn production() -> bool {
 
 /// Development-only package enforcement, independently reversible.
 pub fn package_enforcement_mode() -> Result<PackageEnforcementMode, &'static str> {
-    match std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
+    enforcement_mode(
+        std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").ok().as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )
+}
+
+fn enforcement_mode(
+    raw: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, &'static str> {
+    match raw.unwrap_or("disabled") {
         "disabled" => Ok(PackageEnforcementMode::Disabled),
         "shadow" => Ok(PackageEnforcementMode::Shadow),
         "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
+            if environment != Some("local") {
                 return Err("PACKAGE_ENFORCEMENT_ENVIRONMENT");
             }
             Ok(PackageEnforcementMode::Enforced)
@@ -71,6 +78,16 @@ fn variable(name: &str) -> Option<String> {
 /// Exact Account origin for enrollment links, resolved from the reviewed
 /// product-routing inputs only.
 pub fn account_origin() -> Option<String> {
+    if let Some(origin) = oasis_account_origin(
+        variable("ERPX_PRODUCT_ROUTING").as_deref(),
+        variable("ERPX_PRODUCT_SSO").as_deref(),
+        variable("ERPX_HOLDING_ROUTING").as_deref(),
+        variable("ERPX_OASIS_DEMO_STAGING").as_deref(),
+        variable("ERPX_ENVIRONMENT").as_deref(),
+        variable("ERPX_PRODUCT_ENVIRONMENT").as_deref(),
+    ) {
+        return Some(origin);
+    }
     let legacy = variable("BETTER_AUTH_URL");
     let holding_routing = variable("ERPX_HOLDING_ROUTING").as_deref() == Some("enabled")
         && variable("ERPX_ENVIRONMENT").as_deref() == Some("local")
@@ -87,6 +104,27 @@ pub fn account_origin() -> Option<String> {
         contributor,
         legacy.as_deref(),
     )
+}
+
+fn oasis_account_origin(
+    product_routing: Option<&str>,
+    product_sso: Option<&str>,
+    holding_routing: Option<&str>,
+    oasis_demo_staging: Option<&str>,
+    environment: Option<&str>,
+    product_environment: Option<&str>,
+) -> Option<String> {
+    if product_routing == Some("enabled")
+        && product_sso == Some("enabled")
+        && holding_routing == Some("enabled")
+        && oasis_demo_staging == Some("1")
+        && environment == Some("staging")
+        && product_environment == Some("staging")
+    {
+        Some("https://account-oasisdreamhouse-demo.jesadakorn.com".to_owned())
+    } else {
+        None
+    }
 }
 
 /// One reviewed email port. Sandbox mode keeps the retained sensitive receipt
@@ -150,6 +188,20 @@ fn holding_url<'a>(manifest: &'a DatabaseManifest, holding: &str) -> Result<&'a 
         .ok_or("CUSTOMER_PORTAL_INVITATION_DATABASE_NOT_CONFIGURED")
 }
 
+fn resolve_target<'a>(
+    manifest: &'a DatabaseManifest,
+    holding: &str,
+    raw: Option<&str>,
+    environment: Option<&str>,
+) -> Result<(&'a str, PackageEnforcementMode), &'static str> {
+    if manifest.version != 1 {
+        return Err("CUSTOMER_PORTAL_INVITATION_MANIFEST_VERSION");
+    }
+    let url = holding_url(manifest, holding)?;
+    let mode = enforcement_mode(raw, environment)?;
+    Ok((url, mode))
+}
+
 async fn open(url: &str) -> Result<DatabasePool, &'static str> {
     let config =
         DatabaseConfig::from_url(url).map_err(|_| "CUSTOMER_PORTAL_INVITATION_DATABASE_INVALID")?;
@@ -172,16 +224,17 @@ pub async fn run_once_file(path: &Path, holding: &str) -> Result<String, &'stati
         .map_err(|_| "CUSTOMER_PORTAL_INVITATION_MANIFEST_UNREADABLE")?;
     let manifest: DatabaseManifest = serde_json::from_str(&document)
         .map_err(|_| "CUSTOMER_PORTAL_INVITATION_MANIFEST_INVALID")?;
-    if manifest.version != 1 {
-        return Err("CUSTOMER_PORTAL_INVITATION_MANIFEST_VERSION");
-    }
-    let url = holding_url(&manifest, holding)?;
+    let (url, mode) = resolve_target(
+        &manifest,
+        holding,
+        std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").ok().as_deref(),
+        std::env::var("ERPX_ENVIRONMENT").ok().as_deref(),
+    )?;
     let pool = open(url).await?;
     let control = match manifest.databases.get("CONTROL_DB") {
         Some(url) => open(url).await.ok(),
         None => None,
     };
-    let mode = package_enforcement_mode()?;
     let result = run_once(
         pool.clone(),
         control.clone(),
@@ -207,5 +260,149 @@ pub async fn run_once_file(path: &Path, holding: &str) -> Result<String, &'stati
         Err(PgTransactionError::Persistence(_)) => {
             Err("CUSTOMER_PORTAL_INVITATION_PERSISTENCE_UNAVAILABLE")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> DatabaseManifest {
+        serde_json::from_str(
+            r#"{"version":1,"databases":{"db1":"not-a-url"},"slots":[{"id":"h001","write":"db1"}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn holding_scope_must_exist_in_manifest() {
+        let manifest = manifest();
+        assert_eq!(holding_url(&manifest, "h001"), Ok("not-a-url"));
+        assert_eq!(
+            holding_url(&manifest, "h999"),
+            Err("CUSTOMER_PORTAL_INVITATION_HOLDING_NOT_FOUND")
+        );
+        assert_eq!(
+            holding_url(&manifest, ""),
+            Err("CUSTOMER_PORTAL_INVITATION_HOLDING_NOT_FOUND")
+        );
+        let orphan: DatabaseManifest = serde_json::from_str(
+            r#"{"version":1,"databases":{},"slots":[{"id":"h001","write":"db1"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            holding_url(&orphan, "h001"),
+            Err("CUSTOMER_PORTAL_INVITATION_DATABASE_NOT_CONFIGURED")
+        );
+    }
+
+    #[test]
+    fn enforcement_mode_maps_raw_values() {
+        assert_eq!(
+            enforcement_mode(None, None),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            enforcement_mode(Some("disabled"), None),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            enforcement_mode(Some("shadow"), None),
+            Ok(PackageEnforcementMode::Shadow)
+        );
+        assert_eq!(
+            enforcement_mode(Some("enforced"), Some("local")),
+            Ok(PackageEnforcementMode::Enforced)
+        );
+        assert_eq!(
+            enforcement_mode(Some("enforced"), Some("staging")),
+            Err("PACKAGE_ENFORCEMENT_ENVIRONMENT")
+        );
+        assert_eq!(
+            enforcement_mode(Some("enforced"), None),
+            Err("PACKAGE_ENFORCEMENT_ENVIRONMENT")
+        );
+        assert_eq!(
+            enforcement_mode(Some(""), Some("local")),
+            Err("PACKAGE_ENFORCEMENT_CONFIGURATION")
+        );
+        assert_eq!(
+            enforcement_mode(Some("bogus"), Some("local")),
+            Err("PACKAGE_ENFORCEMENT_CONFIGURATION")
+        );
+    }
+
+    #[test]
+    fn invalid_enforcement_fails_before_any_pool_opens() {
+        let manifest = manifest();
+        assert_eq!(
+            resolve_target(&manifest, "h001", Some("bogus"), Some("local")),
+            Err("PACKAGE_ENFORCEMENT_CONFIGURATION")
+        );
+        assert_eq!(
+            resolve_target(&manifest, "h001", None, None),
+            Ok(("not-a-url", PackageEnforcementMode::Disabled))
+        );
+    }
+
+    #[test]
+    fn holding_errors_win_over_invalid_enforcement() {
+        let manifest = manifest();
+        assert_eq!(
+            resolve_target(&manifest, "h999", Some("bogus"), Some("local")),
+            Err("CUSTOMER_PORTAL_INVITATION_HOLDING_NOT_FOUND")
+        );
+        assert_eq!(
+            resolve_target(&manifest, "h999", Some("enforced"), Some("staging")),
+            Err("CUSTOMER_PORTAL_INVITATION_HOLDING_NOT_FOUND")
+        );
+        let orphan: DatabaseManifest = serde_json::from_str(
+            r#"{"version":1,"databases":{},"slots":[{"id":"h001","write":"db1"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_target(&orphan, "h001", Some("bogus"), Some("local")),
+            Err("CUSTOMER_PORTAL_INVITATION_DATABASE_NOT_CONFIGURED")
+        );
+    }
+
+    #[test]
+    fn oasis_account_origin_requires_complete_staging_profile() {
+        assert_eq!(
+            oasis_account_origin(
+                Some("enabled"),
+                Some("enabled"),
+                Some("enabled"),
+                Some("1"),
+                Some("staging"),
+                Some("staging"),
+            ),
+            Some("https://account-oasisdreamhouse-demo.jesadakorn.com".to_owned())
+        );
+        for args in [
+            ("disabled", "enabled", "enabled", "1", "staging", "staging"),
+            ("enabled", "disabled", "enabled", "1", "staging", "staging"),
+            ("enabled", "enabled", "disabled", "1", "staging", "staging"),
+            ("enabled", "enabled", "enabled", "0", "staging", "staging"),
+            ("enabled", "enabled", "enabled", "1", "local", "staging"),
+            ("enabled", "enabled", "enabled", "1", "staging", "development"),
+            ("enabled", "enabled", "enabled", "true", "staging", "staging"),
+        ] {
+            assert_eq!(
+                oasis_account_origin(
+                    Some(args.0),
+                    Some(args.1),
+                    Some(args.2),
+                    Some(args.3),
+                    Some(args.4),
+                    Some(args.5),
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            oasis_account_origin(None, None, None, None, None, None),
+            None
+        );
     }
 }

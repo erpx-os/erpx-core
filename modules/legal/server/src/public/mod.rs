@@ -119,6 +119,7 @@ pub mod legal_item_attachment_read;
 pub mod legal_lawcorpus_http;
 pub mod legal_lock_plan;
 pub mod legal_operations_sources;
+pub mod legal_plan_execute;
 pub mod legal_portal_purchases_sources;
 pub mod legal_purchases_sources;
 pub mod legal_read_plan;
@@ -139,6 +140,7 @@ pub mod legal_service_sources;
 pub mod legal_signing_http;
 pub mod legal_source_read_scope;
 pub mod legal_sources_http;
+pub mod legal_upload_staging;
 pub mod legal_uploads_http;
 pub mod legal_work;
 pub mod native_command_http;
@@ -172,6 +174,7 @@ pub use crate::application::runtime_preservation_authority::{
 
 pub use crate::adapters::postgres_destruction::{
     LEGAL_RD_DESTRUCTION_MANIFEST, LegalDestructionJournal, PgLegalDestructionBridge,
+    RetirementRecord,
     PgLegalDestructionManifestBridge, PgLegalDestructionValidate, PreparedLegalDestructionManifest,
     execute_legal_destruction, journal_legal_destruction, legal_destruction_candidate,
     legal_destruction_require_review, prepare_legal_destruction_manifest,

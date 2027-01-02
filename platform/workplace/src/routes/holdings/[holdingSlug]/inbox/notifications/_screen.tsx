@@ -1,5 +1,4 @@
 import {notificationWorkspace} from "@erpx/collaboration-server/public/notification-presentation";
-import {headers} from "next/headers";
 import {productHostForHost} from "@erpx/platform-runtime-ui/lib/product-hosts";
 import { PageContent } from "@erpx/platform-ui/components/patterns";
 import { FeaturePage } from "@erpx/platform-shared-ui/components/features/feature-page";
@@ -8,7 +7,7 @@ import { InboxUpdates } from "@erpx/collaboration-ui/components/messaging/inbox-
 import { PageHeader } from "@erpx/platform-ui/components/primitives";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
-import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 export default async function Inbox({ params, searchParams }: {
     params: Promise<{
         holdingSlug: string;
@@ -16,7 +15,7 @@ export default async function Inbox({ params, searchParams }: {
     searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
     const actor = await requireWorkContext((await params).holdingSlug), base = workspaceBase(publicScope(actor)), query = await searchParams;
-    const productHost=productHostForHost((await headers()).get("host"))==="apps";
+    const productHost=productHostForHost((await currentSession()).requestHeaders.get("host"))==="apps";
     // Native-only inbox read: the TS read fallback and the availability gate
     // are retired. An absent or broken native transport fails closed (503) in
     // the native client rather than serving stale TS SQL.

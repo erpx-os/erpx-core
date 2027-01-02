@@ -84,6 +84,28 @@ fn staff_link_required(message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, "STAFF_LINK_REQUIRED", message)
 }
 
+const NO_ENGAGEMENT: &str =
+    "An active employee or contractor engagement and account are required in this company.";
+
+async fn scope_hint_valid(connection: &mut PgConnection, scope: &TaskRouteScope) -> TxResult<bool> {
+    for (hint, kind) in [(&scope.branch_id, "branch"), (&scope.department_id, "department")] {
+        if let Some(id) = hint {
+            let valid: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM organization_nodes WHERE id=$1 AND company_id=$2 AND kind=$3 AND status='active')",
+            )
+            .bind(id.as_str())
+            .bind(scope.company_id.as_str())
+            .bind(kind)
+            .fetch_one(&mut *connection)
+            .await?;
+            if !valid {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Exactly-one active-staff read (retained `activeStaff`): zero or
 /// multiple active engagements are the two retained refusals.
 async fn active_staff(
@@ -106,10 +128,7 @@ async fn active_staff(
         .into());
     }
     if rows.is_empty() {
-        return Err(staff_link_required(
-            "An active employee or contractor engagement and account are required in this company.",
-        )
-        .into());
+        return Err(staff_link_required(NO_ENGAGEMENT).into());
     }
     Ok(())
 }
@@ -124,33 +143,30 @@ fn blocked(scope: TaskRouteScope, reason: String) -> TaskRoute {
 }
 
 /// Retained `taskRoute(scope, creator, assignee, phase, users,
-/// serviceTask)` over the caller's connection.
+/// serviceTask)` inputs over the caller's connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskRouteInput<'a> {
+    pub creator: &'a str,
+    pub assignee: &'a str,
+    pub phase: &'a str,
+    pub users: &'a [String],
+    pub service_task: bool,
+    pub now: i64,
+}
+
 pub async fn task_route<P: TaskDepartmentRoutePort>(
     connection: &mut PgConnection,
     port: &P,
     scope: TaskRouteScope,
-    creator: &str,
-    assignee: &str,
-    phase: &str,
-    users: &[String],
-    service_task: bool,
-    now: i64,
+    input: TaskRouteInput<'_>,
 ) -> TxResult<TaskRoute> {
-    match task_route_inner(
-        connection,
-        port,
-        &scope,
-        creator,
-        assignee,
-        phase,
-        users,
-        service_task,
-        now,
-    )
-    .await
-    {
+    match task_route_inner(connection, port, &scope, input).await {
         Ok(route) => Ok(route),
-        Err(PgTransactionError::Business(error)) => Ok(blocked(scope, error.message.to_owned())),
+        Err(PgTransactionError::Business(error))
+            if matches!(error.kind, FailureKind::InvalidInput | FailureKind::Conflict) =>
+        {
+            Ok(blocked(scope, error.message.to_owned()))
+        }
         Err(other) => Err(other),
     }
 }
@@ -159,13 +175,19 @@ async fn task_route_inner<P: TaskDepartmentRoutePort>(
     connection: &mut PgConnection,
     port: &P,
     scope: &TaskRouteScope,
-    creator: &str,
-    assignee: &str,
-    phase: &str,
-    users: &[String],
-    service_task: bool,
-    now: i64,
+    input: TaskRouteInput<'_>,
 ) -> TxResult<TaskRoute> {
+    let TaskRouteInput {
+        creator,
+        assignee,
+        phase,
+        users,
+        service_task,
+        now,
+    } = input;
+    if !scope_hint_valid(connection, scope).await? {
+        return Err(staff_link_required(NO_ENGAGEMENT).into());
+    }
     active_staff(connection, &scope.company_id, assignee, now).await?;
     let duplicate = users.iter().collect::<std::collections::HashSet<_>>().len() != users.len();
     if users.len() > 20 || duplicate {
@@ -196,6 +218,24 @@ async fn task_route_inner<P: TaskDepartmentRoutePort>(
             // catch arm surfaces the same text as blockedReason.
             return Ok(blocked(scope.clone(), reason));
         }
+        for step in &department.steps {
+            let self_approval = step.user_id == assignee
+                || step.candidate_user_ids.iter().any(|candidate| candidate == assignee)
+                || (phase == "start"
+                    && (step.user_id == creator
+                        || step.candidate_user_ids.iter().any(|candidate| candidate == creator)));
+            if self_approval {
+                return Err(BusinessError::invalid(
+                    "SELF_APPROVAL",
+                    "Assignees cannot approve their work; creators cannot approve their own start request.",
+                )
+                .into());
+            }
+            active_staff(connection, &scope.company_id, &step.user_id, now).await?;
+            for candidate in &step.candidate_user_ids {
+                active_staff(connection, &scope.company_id, candidate, now).await?;
+            }
+        }
         steps.extend(department.steps);
         checks = department.checks;
     }
@@ -216,19 +256,13 @@ async fn task_route_inner<P: TaskDepartmentRoutePort>(
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
     use super::*;
-    use crate::adapters::staff_approval::StaffApprovalStep as Step;
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
         migrate_database,
     };
-    use sqlx::Connection;
+
     use std::sync::{Arc, Mutex};
 
     const NOW: i64 = 1_700_000_000_000;
@@ -262,17 +296,6 @@ mod tests {
         }
     }
 
-    fn named(user: &str) -> StaffApprovalStep {
-        Step {
-            user_id: user.into(),
-            authority: "named".into(),
-            candidate_user_ids: vec![],
-            required_role: None,
-            stage: None,
-            snapshot_json: None,
-        }
-    }
-
     async fn setup(pool: &DatabasePool) {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
@@ -283,7 +306,14 @@ mod tests {
             .await
             .unwrap();
         sqlx::raw_sql(
-            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,company_id,branch_id) VALUES \
+             ('company','company','main-company','Company','company',NULL),\
+             ('other-company','company','other-company','Other Company','other-company',NULL),\
+             ('branch-1','branch','main','Main branch','company','branch-1'),\
+             ('dept-1','department','ops','Operations','company','branch-1'),\
+             ('branch-foreign','branch','foreign-branch','Foreign branch','other-company','branch-foreign'),\
+             ('dept-foreign','department','foreign-dept','Foreign department','other-company','branch-foreign');\
+             INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
              ('*','owner','Owner',true,1,'active');\
              INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
              ('*','owner',1,'[\"organization.manage\"]','[]','[\"holding\",\"branch\",\"department\"]','system',0);\
@@ -321,16 +351,36 @@ mod tests {
         }
     }
 
+    struct RouteRunArgs<'a> {
+        scope: TaskRouteScope,
+        creator: &'a str,
+        assignee: &'a str,
+        phase: &'a str,
+        users: &'a [String],
+        service: bool,
+    }
+
     async fn run<P: TaskDepartmentRoutePort + Sync + 'static>(
         pool: &DatabasePool,
         port: Arc<P>,
-        scope: TaskRouteScope,
-        creator: &str,
-        assignee: &str,
-        phase: &str,
-        users: &[String],
-        service: bool,
+        args: RouteRunArgs<'_>,
     ) -> TaskRoute {
+        run_result(pool, port, args).await.unwrap()
+    }
+
+    async fn run_result<P: TaskDepartmentRoutePort + Sync + 'static>(
+        pool: &DatabasePool,
+        port: Arc<P>,
+        args: RouteRunArgs<'_>,
+    ) -> TxResult<TaskRoute> {
+        let RouteRunArgs {
+            scope,
+            creator,
+            assignee,
+            phase,
+            users,
+            service,
+        } = args;
         let users: Vec<String> = users.iter().map(|u| (*u).to_owned()).collect();
         let creator = creator.to_owned();
         let assignee = assignee.to_owned();
@@ -345,13 +395,22 @@ mod tests {
                 let phase = phase.clone();
                 Box::pin(async move {
                     task_route(
-                        c, &*port, scope, &creator, &assignee, &phase, &users, service, NOW,
+                        c,
+                        &*port,
+                        scope,
+                        TaskRouteInput {
+                            creator: &creator,
+                            assignee: &assignee,
+                            phase: &phase,
+                            users: &users,
+                            service_task: service,
+                            now: NOW,
+                        },
                     )
                     .await
                 })
             })
             .await
-            .unwrap()
     }
 
     fn dept_step() -> StaffApprovalStep {
@@ -370,7 +429,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let port = Arc::new(StubDepartment::returning(TaskDepartmentRouteFact {
                 steps: vec![dept_step()],
@@ -384,12 +443,14 @@ mod tests {
             let route = run(
                 &pool,
                 port.clone(),
-                scope(Some("dept-1")),
-                "assignee",
-                "assignee",
-                "start",
-                &["alice".into()],
-                false,
+                RouteRunArgs {
+                    scope: scope(Some("dept-1")),
+                    creator: "assignee",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: false,
+                },
             )
             .await;
             assert_eq!(route.blocked_reason, None);
@@ -404,12 +465,14 @@ mod tests {
             let plain = run(
                 &pool,
                 port.clone(),
-                scope(Some("dept-1")),
-                "creator",
-                "assignee",
-                "start",
-                &["alice".into()],
-                false,
+                RouteRunArgs {
+                    scope: scope(Some("dept-1")),
+                    creator: "creator",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: false,
+                },
             )
             .await;
             assert_eq!(plain.steps.len(), 1);
@@ -420,12 +483,14 @@ mod tests {
             let service = run(
                 &pool,
                 port.clone(),
-                scope(Some("dept-1")),
-                "assignee",
-                "assignee",
-                "start",
-                &["alice".into()],
-                true,
+                RouteRunArgs {
+                    scope: scope(Some("dept-1")),
+                    creator: "assignee",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: true,
+                },
             )
             .await;
             assert_eq!(service.steps.len(), 1);
@@ -439,12 +504,12 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let port = Arc::new(StubDepartment::default());
 
             // No active engagement for the assignee.
-            let route = run(&pool, port.clone(), scope(None), "creator", "ghost", "start", &[], false).await;
+            let route = run(&pool, port.clone(), RouteRunArgs { scope: scope(None), creator: "creator", assignee: "ghost", phase: "start", users: &[], service: false }).await;
             assert_eq!(
                 route.blocked_reason.as_deref(),
                 Some("An active employee or contractor engagement and account are required in this company.")
@@ -452,58 +517,31 @@ mod tests {
             assert!(route.steps.is_empty());
 
             // Multiple active engagements.
-            let route = run(&pool, port.clone(), scope(None), "creator", "multi", "start", &[], false).await;
+            let route = run(&pool, port.clone(), RouteRunArgs { scope: scope(None), creator: "creator", assignee: "multi", phase: "start", users: &[], service: false }).await;
             assert_eq!(
                 route.blocked_reason.as_deref(),
                 Some("Multiple active engagements need correction before this action.")
             );
 
             // Self-approval arms.
-            let route = run(
-                &pool,
-                port.clone(),
-                scope(None),
-                "creator",
-                "assignee",
-                "start",
-                &["assignee".into()],
-                false,
-            )
+            let route = run(&pool, port.clone(), RouteRunArgs { scope: scope(None), creator: "creator", assignee: "assignee", phase: "start", users: &["assignee".into()], service: false })
             .await;
             assert_eq!(
                 route.blocked_reason.as_deref(),
                 Some("Assignees cannot approve their work; creators cannot approve their own start request.")
             );
-            let route = run(
-                &pool,
-                port.clone(),
-                scope(None),
-                "creator",
-                "assignee",
-                "start",
-                &["creator".into()],
-                false,
-            )
+            let route = run(&pool, port.clone(), RouteRunArgs { scope: scope(None), creator: "creator", assignee: "assignee", phase: "start", users: &["creator".into()], service: false })
             .await;
             assert!(route.blocked_reason.is_some());
 
             // Too many / duplicate approvers.
             let many: Vec<String> = (0..21).map(|i| format!("user-{i}")).collect();
-            let route = run(&pool, port.clone(), scope(None), "creator", "assignee", "start", &many, false).await;
+            let route = run(&pool, port.clone(), RouteRunArgs { scope: scope(None), creator: "creator", assignee: "assignee", phase: "start", users: &many, service: false }).await;
             assert_eq!(
                 route.blocked_reason.as_deref(),
                 Some("Choose up to twenty different ordered approvers per phase.")
             );
-            let route = run(
-                &pool,
-                port.clone(),
-                scope(None),
-                "creator",
-                "assignee",
-                "completion",
-                &["alice".into(), "alice".into()],
-                false,
-            )
+            let route = run(&pool, port.clone(), RouteRunArgs { scope: scope(None), creator: "creator", assignee: "assignee", phase: "completion", users: &["alice".into(), "alice".into()], service: false })
             .await;
             assert!(route.blocked_reason.is_some());
 
@@ -513,22 +551,141 @@ mod tests {
                 checks: vec![],
                 blocked_reason: Some("Set the requester's department before submission.".into()),
             }));
-            let route = run(
-                &pool,
-                blocked_port,
-                scope(Some("dept-1")),
-                "assignee",
-                "assignee",
-                "start",
-                &["alice".into()],
-                false,
-            )
+            let route = run(&pool, blocked_port, RouteRunArgs { scope: scope(Some("dept-1")), creator: "assignee", assignee: "assignee", phase: "start", users: &["alice".into()], service: false })
             .await;
             assert_eq!(
                 route.blocked_reason.as_deref(),
                 Some("Set the requester's department before submission.")
             );
             assert!(route.steps.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn foreign_scope_hints_and_department_steps_are_rejected() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let port = Arc::new(StubDepartment::returning(TaskDepartmentRouteFact {
+                steps: vec![dept_step()],
+                checks: vec![],
+                blocked_reason: None,
+            }));
+            let foreign_department = TaskRouteScope {
+                company_id: "company".into(),
+                branch_id: None,
+                department_id: Some("dept-foreign".into()),
+            };
+            let known = run(
+                &pool,
+                port.clone(),
+                RouteRunArgs {
+                    scope: foreign_department.clone(),
+                    creator: "assignee",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: false,
+                },
+            )
+            .await;
+            assert_eq!(known.blocked_reason.as_deref(), Some(NO_ENGAGEMENT));
+            assert!(known.steps.is_empty());
+            let unknown = run(
+                &pool,
+                port.clone(),
+                RouteRunArgs {
+                    scope: foreign_department,
+                    creator: "creator",
+                    assignee: "ghost",
+                    phase: "start",
+                    users: &[],
+                    service: false,
+                },
+            )
+            .await;
+            assert_eq!(unknown.blocked_reason, known.blocked_reason);
+            assert_eq!(*port.calls.lock().unwrap(), 0);
+            let foreign_branch = run(
+                &pool,
+                port.clone(),
+                RouteRunArgs {
+                    scope: TaskRouteScope {
+                        company_id: "company".into(),
+                        branch_id: Some("branch-foreign".into()),
+                        department_id: None,
+                    },
+                    creator: "creator",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: false,
+                },
+            )
+            .await;
+            assert_eq!(foreign_branch.blocked_reason, known.blocked_reason);
+            assert_eq!(*port.calls.lock().unwrap(), 0);
+            let foreign_step = Arc::new(StubDepartment::returning(TaskDepartmentRouteFact {
+                steps: vec![StaffApprovalStep {
+                    user_id: "ghost".into(),
+                    authority: "department".into(),
+                    candidate_user_ids: vec!["ghost".into()],
+                    required_role: None,
+                    stage: Some("department_approval".into()),
+                    snapshot_json: None,
+                }],
+                checks: vec![],
+                blocked_reason: None,
+            }));
+            let route = run(
+                &pool,
+                foreign_step,
+                RouteRunArgs {
+                    scope: scope(Some("dept-1")),
+                    creator: "assignee",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: false,
+                },
+            )
+            .await;
+            assert_eq!(route.blocked_reason.as_deref(), Some(NO_ENGAGEMENT));
+            assert!(route.steps.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn unbound_port_error_propagates() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        crate::pg_fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let result = run_result(
+                &pool,
+                Arc::new(()),
+                RouteRunArgs {
+                    scope: scope(Some("dept-1")),
+                    creator: "assignee",
+                    assignee: "assignee",
+                    phase: "start",
+                    users: &["alice".into()],
+                    service: false,
+                },
+            )
+            .await;
+            match result {
+                Err(PgTransactionError::Business(error)) => {
+                    assert_eq!(error.kind, FailureKind::Unavailable);
+                    assert_eq!(error.code, "TASK_ROUTE_DEPARTMENT_PORT_UNAVAILABLE");
+                }
+                other => panic!("expected unavailable department port error, got {other:?}"),
+            }
         })
         .await;
     }

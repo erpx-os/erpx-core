@@ -23,7 +23,8 @@ type DetailLinkHolding = Readonly<{
   holdingSlug: string;
 }>;
 
-type DetailLinkHoldingContext = Pick<WorkContext, "holdingId" | "holdingSlug">;
+type DetailLinkHoldingContext = Pick<WorkContext, "holdingId" | "holdingSlug"> &
+  Readonly<{ companyId?: string }>;
 type DetailLinkTransport = (url: URL, init: RequestInit) => Promise<Response>;
 
 type Settings = Readonly<{
@@ -228,6 +229,7 @@ function createDetailLinkEcomClient(
         "cache-control": "no-cache",
         "content-type": "application/json",
       });
+      if (actor && validId(actor.companyId)) headers.set("x-erpx-context-company", actor.companyId);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), config.timeoutMs);
       try {

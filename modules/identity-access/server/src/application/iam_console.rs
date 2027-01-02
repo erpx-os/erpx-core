@@ -114,11 +114,10 @@ fn role_revision(row: &Value) -> (String, Vec<String>, Option<i64>) {
 
 fn json_field(rows: &mut [Value], key: &str) {
     for row in rows.iter_mut() {
-        if let Some(Value::String(s)) = row.get(key).cloned() {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&s) {
+        if let Some(Value::String(s)) = row.get(key).cloned()
+            && let Ok(parsed) = serde_json::from_str::<Value>(&s) {
                 row[key] = parsed;
             }
-        }
     }
 }
 
@@ -1256,16 +1255,15 @@ async fn validate_recovery<P: IamConsoleCommandPorts + ?Sized>(
             "Choose an active owner account.",
         ));
     }
-    if let Some(existing) = ports.recovery_identity(actor, user_id).await? {
-        if text_of(&existing, "login_policy") == "directory"
-            || text_of(&existing, "status") != "active"
+    if let Some(existing) = ports.recovery_identity(actor, user_id).await?
+        && (text_of(&existing, "login_policy") == "directory"
+            || text_of(&existing, "status") != "active")
         {
             return Err(conflict(
                 "LOCAL_ACCOUNT_REQUIRED",
                 "Recovery requires an active local identity.",
             ));
         }
-    }
     if !ports.local_recovery_ready(user_id).await? {
         return Err(conflict(
             "RECOVERY_NOT_READY",
@@ -1304,6 +1302,16 @@ pub async fn propose_emergency<P: IamConsoleCommandPorts + ?Sized>(
     Ok(review_result(new_id))
 }
 
+pub struct EvidencePrepare<'a> {
+    pub actor: &'a IamConsoleActor,
+    pub target: EvidenceTarget,
+    pub id: &'a str,
+    pub input: &'a EvidenceInput,
+    pub version: i64,
+    pub purpose: &'a str,
+    pub binding_id: &'a str,
+}
+
 /// Evidence-bind transaction ports. Attachment preparation and its
 /// commit belong to the files owner (composition supplies them);
 /// lock/advance execute the owner SQL in the Postgres adapter.
@@ -1326,13 +1334,7 @@ pub trait IamEvidencePorts {
     ) -> IamConsoleFuture<'a, Option<(i64, String)>>;
     fn prepare<'a>(
         &'a mut self,
-        actor: &'a IamConsoleActor,
-        target: EvidenceTarget,
-        id: &'a str,
-        input: &'a EvidenceInput,
-        version: i64,
-        purpose: &'a str,
-        binding_id: &'a str,
+        request: &'a EvidencePrepare<'a>,
     ) -> IamConsoleFuture<'a, Value>;
     fn commit_prepared<'a>(&'a mut self) -> IamConsoleFuture<'a, ()>;
     fn advance_target<'a>(
@@ -1374,15 +1376,15 @@ pub async fn bind_iam_evidence<P: IamEvidencePorts + ?Sized>(
     let next = input.expected_version + 1;
     let binding_id = format!("{id}:evidence:{next}");
     let manifest = ports
-        .prepare(
+        .prepare(&EvidencePrepare {
             actor,
             target,
             id,
-            &input,
-            next,
-            target.purpose(),
-            &binding_id,
-        )
+            input: &input,
+            version: next,
+            purpose: target.purpose(),
+            binding_id: &binding_id,
+        })
         .await?;
     ports.commit_prepared().await?;
     ports.advance_target(actor, target, id).await?;

@@ -155,6 +155,9 @@ async fn seed(pool: &DatabasePool) -> (Vec<PmsMetricPropertyRow>, Vec<PmsMetricR
         stay("s4", "p1", "reserved", "2026-11-03", "2026-11-09"),
         stay("s5", "p1", "reserved", "2026-11-05", "2026-11-09"),
         room("r5", "p2", "true", "dirty"),
+        stay("s6", "p2", "in_house", "2026-11-01", "2026-11-10"),
+        stay("s7", "p2", "reserved", "2026-11-03", "2026-11-09"),
+        stay("s8", "p2", "in_house", "2026-11-01", "2026-11-02"),
     ];
     for p in &properties {
         insert_property(pool, p).await;
@@ -202,6 +205,19 @@ async fn native_hotel_metrics_match_the_domain_projection() {
             ),
             (3, 1, 2, 2, 1, 1),
             "maintenance-block capacity rule and stay/date guards"
+        );
+        let bravo = &actual[1];
+        assert_eq!(
+            (
+                bravo.room_count,
+                bravo.inspected,
+                bravo.capacity,
+                bravo.sold,
+                bravo.arrivals,
+                bravo.departures
+            ),
+            (1, 0, 1, 1, 1, 1),
+            "out-of-property occupancy excluded from aggregate counts"
         );
         assert_eq!(actual[2].currency, None);
     })

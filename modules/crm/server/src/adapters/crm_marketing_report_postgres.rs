@@ -329,6 +329,14 @@ fn non_empty(value: &Option<String>) -> Option<String> {
     value.clone().filter(|item| !item.is_empty())
 }
 
+fn revenue_amount(value: &str) -> Result<i64, Error> {
+    value.trim().parse::<i64>().map_err(|_| {
+        Error::from(PersistenceError::new(
+            "CRM_MARKETING_REPORT_REVENUE_AMOUNT_INVALID",
+        ))
+    })
+}
+
 /// PostgreSQL marketing-attribution repository over the caller's
 /// serializable unit. Composition supplies the scope and access facts;
 /// this adapter only plans and executes the owner read families.
@@ -483,7 +491,8 @@ impl MarketingAnalyticsRepository for PgCrmMarketingReport<'_> {
             for row in self.run(kind, binds).await? {
                 let lead_id: String = row.try_get("lead_id")?;
                 let amount: String = row.try_get("amount")?;
-                revenue.insert(lead_id, amount.trim().parse::<i64>().unwrap_or(0));
+                let amount = revenue_amount(&amount)?;
+                revenue.insert(lead_id, amount);
             }
             Ok(revenue)
         })
@@ -754,5 +763,24 @@ mod tests {
             CRM_RD_ANALYTICS_REVENUE_SCOPED_SALES_DENIED
         );
         assert_all_plans(&scope);
+    }
+
+    #[test]
+    fn revenue_amount_accepts_exact_i64_boundaries() {
+        assert_eq!(revenue_amount("9223372036854775807").unwrap(), i64::MAX);
+        assert_eq!(revenue_amount("-9223372036854775808").unwrap(), i64::MIN);
+        assert_eq!(revenue_amount(" 42 ").unwrap(), 42);
+        assert_eq!(revenue_amount("0").unwrap(), 0);
+    }
+
+    #[test]
+    fn revenue_amount_rejects_overflow_and_malformed_without_rounding() {
+        for value in ["9223372036854775808", "-9223372036854775809", "12.34", "", "  ", "abc"] {
+            let error = revenue_amount(value).expect_err(value);
+            assert!(
+                matches!(error, PgTransactionError::Persistence(error) if error.code == "CRM_MARKETING_REPORT_REVENUE_AMOUNT_INVALID"),
+                "{value}"
+            );
+        }
     }
 }

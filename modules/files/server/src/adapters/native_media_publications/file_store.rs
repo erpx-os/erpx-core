@@ -208,6 +208,7 @@ impl MinioPublicationFileStore {
         )
     }
 
+    #[cfg(test)]
     fn with_transport(
         config: MinioPublicationConfig,
         environment: &str,

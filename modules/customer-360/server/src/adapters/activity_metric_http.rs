@@ -39,11 +39,12 @@ pub struct CustomerActivityMetricHttpTarget {
     pub host: String,
     pub holding_slug: String,
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn CustomerActivityMetricHttpBackend>,
 }
 
 struct CustomerActivityMetricHttpState {
-    targets: BTreeMap<(String, String), CustomerActivityMetricHttpTarget>,
+    targets: BTreeMap<(String, String, String), CustomerActivityMetricHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -79,7 +80,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -87,7 +88,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -140,10 +141,42 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    if let Some(target) = requested.and_then(|company| {
+        state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+    }) {
+        return Ok(target);
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(if requested.is_some() {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            )
+        } else {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            )
+        });
+    }
+    if requested.is_some_and(|company| company != target.company_id) {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before submitting.",
+        ));
+    }
+    Ok(target)
 }
 fn require_origin(
     target: &CustomerActivityMetricHttpTarget,
@@ -192,7 +225,7 @@ fn integer(value: &str) -> Result<i64, BusinessError> {
 }
 
 fn parse(query: &str) -> Result<CustomerActivityMetricQuery, BusinessError> {
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(invalid());
     }
     let mut from = None;
@@ -259,8 +292,16 @@ pub fn customer_activity_metric_http_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
+            || target.company_id.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -274,4 +315,141 @@ pub fn customer_activity_metric_http_router(
         .with_state(Arc::new(CustomerActivityMetricHttpState {
             targets: configured,
         })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe;
+
+    impl CustomerActivityMetricHttpBackend for Probe {
+        fn read<'a>(
+            &'a self,
+            _request: CustomerActivityMetricHttpReadRequest<'a>,
+        ) -> CustomerActivityMetricHttpFuture<'a, Vec<CustomerActivityMetricGroup>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    fn metric_target(company_id: &str) -> CustomerActivityMetricHttpTarget {
+        CustomerActivityMetricHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    fn state(targets: Vec<CustomerActivityMetricHttpTarget>) -> CustomerActivityMetricHttpState {
+        CustomerActivityMetricHttpState {
+            targets: targets
+                .into_iter()
+                .map(|target| {
+                    (
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn err(result: Result<&CustomerActivityMetricHttpTarget, BusinessError>) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(customer_activity_metric_http_router(vec![metric_target("company-1")]).is_ok());
+        assert!(
+            customer_activity_metric_http_router(vec![
+                metric_target("company-1"),
+                metric_target("company-2"),
+            ])
+            .is_ok()
+        );
+        assert!(
+            customer_activity_metric_http_router(vec![
+                metric_target("company-1"),
+                metric_target("company-1"),
+            ])
+            .is_err()
+        );
+        assert!(customer_activity_metric_http_router(vec![metric_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target() {
+        let multi = state(vec![metric_target("company-1"), metric_target("company-2")]);
+        let picked = target(&multi, &headers(Some("company-2")), "acme").unwrap();
+        assert_eq!(picked.company_id, "company-2");
+        let single = state(vec![metric_target("company-1")]);
+        assert_eq!(
+            target(&single, &headers(None), "acme").unwrap().company_id,
+            "company-1"
+        );
+        assert_eq!(
+            target(&single, &headers(Some("company-1")), "acme")
+                .unwrap()
+                .company_id,
+            "company-1"
+        );
+        let sole_mismatch = err(target(&single, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(sole_mismatch.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(sole_mismatch.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn selection_fails_closed_on_ambiguous_or_missing_multi_company() {
+        let multi = state(vec![metric_target("company-1"), metric_target("company-2")]);
+        let missing = err(target(&multi, &headers(None), "acme"));
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        let forged = err(target(&multi, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let mut duplicate = headers(Some("company-1"));
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        let duplicate = err(target(&multi, &duplicate, "acme"));
+        assert_eq!(duplicate.kind, FailureKind::InvalidInput);
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = state(vec![metric_target("company-1")]);
+        let mut wrong_host = headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(err(target(&known, &wrong_host, "acme")).code, "NOT_FOUND");
+        assert_eq!(
+            err(target(&known, &headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
+    }
 }

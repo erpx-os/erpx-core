@@ -10,13 +10,16 @@ use axum::{
     routing::post,
 };
 use erpx_identity_access_server::public::{
-    AccountPolicy,
+    AccountPolicy, DeviceProof,
     account_inbound_http::{
         CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
     },
+    effective_authority::SeededWorkActor,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind};
+use erpx_platform_shared_server::public::{
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, UserId,
+};
 use erpx_workflow_server::public::commands::CommandJson;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
@@ -40,6 +43,23 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
     scopes: Arc<dyn BusinessScopeSlugs>,
     targets: Vec<InventoryCountHttpTarget<C>>,
 ) -> Result<Router, BusinessError> {
+    router_with_seed(policy, scopes, targets, true)
+}
+
+pub fn inventory_count_http_router_without_seed<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<InventoryCountHttpTarget<C>>,
+) -> Result<Router, BusinessError> {
+    router_with_seed(policy, scopes, targets, false)
+}
+
+fn router_with_seed<C: Clock + Send + Sync + 'static>(
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    targets: Vec<InventoryCountHttpTarget<C>>,
+    seed: bool,
+) -> Result<Router, BusinessError> {
     policy.validate()?;
     let mut registered = BTreeMap::new();
     for target in targets {
@@ -61,14 +81,10 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
             "Configure at least one Inventory Holding target.",
         ));
     }
-    Ok(Router::new()
+    let mut router = Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/stock-counts",
             post(create_count::<C>),
-        )
-        .route(
-            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
-            post(seed_count::<C>),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/stock-counts/{id}",
@@ -77,12 +93,18 @@ pub fn inventory_count_http_router<C: Clock + Send + Sync + 'static>(
         .route(
             "/api/v1/holdings/{holding_slug}/stock-counts/{id}/{action}",
             post(transition_count::<C>),
-        )
-        .with_state(Arc::new(InventoryCountHttpState {
-            policy,
-            scopes,
-            targets: registered,
-        })))
+        );
+    if seed {
+        router = router.route(
+            "/api/v1/holdings/{holding_slug}/stock-counts/initial-physical",
+            post(seed_count::<C>),
+        );
+    }
+    Ok(router.with_state(Arc::new(InventoryCountHttpState {
+        policy,
+        scopes,
+        targets: registered,
+    })))
 }
 
 struct RequestFacts {
@@ -218,6 +240,63 @@ async fn transition_count<C: Clock + Send + Sync + 'static>(
     run_transition(state, holding_slug, id, action, headers, body).await
 }
 
+fn seeded_actor<C: Clock + Send + Sync + 'static>(
+    state: &InventoryCountHttpState<C>,
+    headers: &HeaderMap,
+) -> Result<SeededWorkActor, BusinessError> {
+    let user = unique_request_header(headers, "x-erpx-context-user")?.ok_or_else(|| {
+        BusinessError::new(
+            FailureKind::Forbidden,
+            "WORK_ROLE_UNAVAILABLE",
+            "Your selected role is no longer valid. Select another role or contact your administrator.",
+        )
+    })?;
+    let assignment =
+        unique_request_header(headers, "x-erpx-context-assignment")?.ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Forbidden,
+                "WORK_ROLE_UNAVAILABLE",
+                "Your selected role is no longer valid. Select another role or contact your administrator.",
+            )
+        })?;
+    let company = unique_request_header(headers, "x-erpx-context-company")?.ok_or_else(|| {
+        BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        )
+    })?;
+    let (branch_slug, department_slug) = state.scopes.slugs(headers)?.clone();
+    Ok(SeededWorkActor {
+        user_id: UserId::new(user)?,
+        assignment_id: AssignmentId::new(assignment)?,
+        company_id: CompanyId::new(company)?,
+        branch_slug,
+        department_slug,
+    })
+}
+
+fn actor_inputs<C: Clock + Send + Sync + 'static>(
+    state: &InventoryCountHttpState<C>,
+    target: &InventoryCountCommand<C>,
+    headers: &HeaderMap,
+) -> Result<
+    (
+        Option<DeviceProof>,
+        Option<SeededWorkActor>,
+        Option<CapturedHoldingMutation>,
+    ),
+    BusinessError,
+> {
+    if target.seeded_actor {
+        return Ok((None, Some(seeded_actor(state, headers)?), None));
+    }
+    let inbound = parse_inbound_account_request(&state.policy, headers)?;
+    let (branch, department) = state.scopes.slugs(headers)?.clone();
+    let captured = CapturedHoldingMutation::capture(headers, branch, department);
+    Ok((Some(inbound.into_proof()), None, Some(captured)))
+}
+
 async fn run_transition<C: Clock + Send + Sync + 'static>(
     state: Arc<InventoryCountHttpState<C>>,
     holding_slug: String,
@@ -259,15 +338,21 @@ async fn run_transition<C: Clock + Send + Sync + 'static>(
                 "Use the application origin.",
             ));
         }
-        let inbound = parse_inbound_account_request(&state.policy, &headers)?;
-        let (branch, department) = state.scopes.slugs(&headers)?;
-        let captured = CapturedHoldingMutation::capture(&headers, branch, department);
+        let (proof, seeded, captured) = actor_inputs(&state, target, &headers)?;
         let facts = request_facts(&headers, &body)?;
         let outcome = target
             .transition(
                 host,
-                inbound.into_proof(),
-                move || captured.resolve(),
+                proof,
+                seeded,
+                move || match captured {
+                    Some(captured) => captured.resolve(),
+                    None => Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_CONTEXT_CHANGED",
+                        "Your work role changed. Reload and review before submitting.",
+                    )),
+                },
                 id,
                 action,
                 facts.value,
@@ -322,9 +407,7 @@ async fn run<C: Clock + Send + Sync + 'static>(
                 "Use the application origin.",
             ));
         }
-        let inbound = parse_inbound_account_request(&state.policy, &headers)?;
-        let (branch, department) = state.scopes.slugs(&headers)?;
-        let captured = CapturedHoldingMutation::capture(&headers, branch, department);
+        let (proof, seeded, captured) = actor_inputs(&state, target, &headers)?;
         let facts = request_facts(&headers, &body)?;
         let seed = match facts.value.get("seed") {
             None => None,
@@ -340,8 +423,16 @@ async fn run<C: Clock + Send + Sync + 'static>(
         let outcome = target
             .save(
                 host,
-                inbound.into_proof(),
-                move || captured.resolve(),
+                proof,
+                seeded,
+                move || match captured {
+                    Some(captured) => captured.resolve(),
+                    None => Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_CONTEXT_CHANGED",
+                        "Your work role changed. Reload and review before submitting.",
+                    )),
+                },
                 id,
                 facts.value,
                 seed,

@@ -8,18 +8,13 @@
 //! `LIMIT 250`, `pending`/`blocked` only. No dedup, kind filter or size
 //! rejection is added: TS performs none.
 //!
-//! Reroute effects mirror the TS staged statements one-for-one. They are
-//! NOT a standalone commit: composition must run them inside its command
-//! ledger unit together with the authority/staff/role guards, the
-//! route-version assertion, the expense authority-snapshot guard (pool
-//! steps) and replay, exactly as TS `rerouteApproval` stages them.
 use crate::adapters::staff_approval::ApprovalInstance;
 use crate::domain::staff_approvals::{
     StaffApprovalQueueRow, StaffRerouteInstanceRow, StaffReroutePlan, StaffRerouteStepFullRow,
     StaffRerouteStepRow,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
@@ -98,9 +93,10 @@ pub async fn staff_reroute_instance(
     .transpose()
 }
 
-pub const STAFF_REROUTE_STEPS_SQL: &str = "SELECT id,ordinal,approver_user_id,authority,\
- approver_pool_json,stage,route_snapshot_json FROM approval_steps \
- WHERE instance_id=$1 ORDER BY ordinal";
+pub const STAFF_REROUTE_STEPS_SQL: &str = "SELECT s.id,s.ordinal,s.approver_user_id,s.authority,\
+ s.approver_pool_json,s.stage,s.route_snapshot_json FROM approval_steps s \
+ JOIN approval_instances i ON i.id=s.instance_id \
+ WHERE s.instance_id=$1 ORDER BY s.ordinal";
 
 pub async fn staff_reroute_steps(
     connection: &mut PgConnection,
@@ -202,9 +198,10 @@ pub async fn staff_reroute_instance_full(
     .transpose()
 }
 
-pub const STAFF_REROUTE_STEPS_FULL_SQL: &str = "SELECT id,ordinal,approver_user_id,\
- authority,approver_pool_json,stage,route_snapshot_json,state,required_role \
- FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal";
+pub const STAFF_REROUTE_STEPS_FULL_SQL: &str = "SELECT s.id,s.ordinal,s.approver_user_id,\
+ s.authority,s.approver_pool_json,s.stage,s.route_snapshot_json,s.state,s.required_role \
+ FROM approval_steps s JOIN approval_instances i ON i.id=s.instance_id \
+ WHERE s.instance_id=$1 ORDER BY s.ordinal";
 
 /// Full step read: narrow planner fields plus `state`/`required_role`
 /// for cross-owner fact resolution.
@@ -237,9 +234,9 @@ pub const REROUTE_FLOW_SQL: &str = "UPDATE flow_routes SET \
  steps_json=jsonb_set(steps_json::jsonb,ARRAY[$1::text,'primaryUserId'],to_jsonb($2::text),true)::text,\
  version=version+1 WHERE company_id=$3 AND kind=$4 AND record_id=$5";
 pub const REROUTE_STEP_SQL: &str = "UPDATE approval_steps SET approver_user_id=$1,\
- approver_pool_json=$2,authority=$3,route_snapshot_json=$4 WHERE id=$5 AND state='pending'";
-pub const REROUTE_INSTANCE_SQL: &str =
-    "UPDATE approval_instances SET blocked_reason=NULL,version=version+1,updated_at=$1 WHERE id=$2";
+ approver_pool_json=$2,authority=$3,route_snapshot_json=$4 WHERE id=$5 AND state='pending' \
+ AND EXISTS (SELECT 1 FROM approval_instances i WHERE i.id=approval_steps.instance_id AND i.state='pending')";
+pub const REROUTE_INSTANCE_SQL: &str = "UPDATE approval_instances SET blocked_reason=NULL,version=version+1,updated_at=$1 WHERE id=$2 AND state='pending'";
 pub const REROUTE_DECISION_SQL: &str = "INSERT INTO approval_decisions(id,instance_id,step_id,\
  action,actor_user_id,previous_approver_user_id,approver_user_id,reason,reviewed_version,\
  command_id,created_at) VALUES($1,$2,$3,'reroute',$4,$5,$6,$7,$8,$9,$10)";
@@ -259,11 +256,18 @@ pub(crate) fn record_revision_sql(record_type: &str) -> Option<&'static str> {
     })
 }
 
+fn stale_reroute() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "APPROVAL_REROUTE_STALE",
+        "The approval changed since it was read.",
+    )
+    .into()
+}
+
 /// TS staged effects in TS order: flow route, step, instance, decision,
 /// record revision, notification. `decision_id`/`notification_id` are the
 /// caller's generated identifiers (TS `identifiers.next()` / notification
-/// statement). Row counts are not asserted here: the route-version and
-/// authority guards in the caller's ledger unit carry that duty.
 pub async fn apply_staff_reroute(
     connection: &mut PgConnection,
     plan: &StaffReroutePlan,
@@ -273,6 +277,47 @@ pub async fn apply_staff_reroute(
     notification_id: &str,
     now: i64,
 ) -> Result<(), Error> {
+    let instance = sqlx::query(
+        "SELECT state,version FROM approval_instances WHERE id=$1 AND company_id=$2 FOR UPDATE",
+    )
+    .bind(&plan.instance_id)
+    .bind(&plan.company_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let instance_ok = instance
+        .as_ref()
+        .map(|row| {
+            Ok::<bool, Error>(
+                row.try_get::<String, _>("state")? == "pending"
+                    && row.try_get::<i64, _>("version")? == plan.instance_version,
+            )
+        })
+        .transpose()?
+        .unwrap_or(false);
+    if !instance_ok {
+        return Err(stale_reroute());
+    }
+    let step = sqlx::query(
+        "SELECT approver_user_id,state FROM approval_steps WHERE id=$1 AND instance_id=$2 FOR UPDATE",
+    )
+    .bind(&plan.step_id)
+    .bind(&plan.instance_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let step_ok = step
+        .as_ref()
+        .map(|row| {
+            Ok::<bool, Error>(
+                row.try_get::<String, _>("state")? == "pending"
+                    && row.try_get::<String, _>("approver_user_id")?
+                        == plan.previous_approver_user_id,
+            )
+        })
+        .transpose()?
+        .unwrap_or(false);
+    if !step_ok {
+        return Err(stale_reroute());
+    }
     sqlx::query(REROUTE_FLOW_SQL)
         .bind(&plan.flow_stage_key)
         .bind(&plan.approver_user_id)
@@ -281,7 +326,7 @@ pub async fn apply_staff_reroute(
         .bind(&plan.record_id)
         .execute(&mut *connection)
         .await?;
-    sqlx::query(REROUTE_STEP_SQL)
+    let step_rows = sqlx::query(REROUTE_STEP_SQL)
         .bind(&plan.approver_user_id)
         .bind(&plan.approver_pool_json)
         .bind(&plan.authority)
@@ -289,11 +334,17 @@ pub async fn apply_staff_reroute(
         .bind(&plan.step_id)
         .execute(&mut *connection)
         .await?;
-    sqlx::query(REROUTE_INSTANCE_SQL)
+    if step_rows.rows_affected() != 1 {
+        return Err(stale_reroute());
+    }
+    let instance_rows = sqlx::query(REROUTE_INSTANCE_SQL)
         .bind(now)
         .bind(&plan.instance_id)
         .execute(&mut *connection)
         .await?;
+    if instance_rows.rows_affected() != 1 {
+        return Err(stale_reroute());
+    }
     sqlx::query(REROUTE_DECISION_SQL)
         .bind(decision_id)
         .bind(&plan.instance_id)
@@ -325,4 +376,32 @@ pub async fn apply_staff_reroute(
         .execute(&mut *connection)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reroute_writes_require_pending_instance() {
+        assert!(REROUTE_STEP_SQL.contains("i.state='pending'"));
+        assert!(REROUTE_INSTANCE_SQL.contains("state='pending'"));
+    }
+
+    #[test]
+    fn reroute_step_reads_require_parent_instance() {
+        assert!(STAFF_REROUTE_STEPS_SQL.contains("JOIN approval_instances i"));
+        assert!(STAFF_REROUTE_STEPS_FULL_SQL.contains("JOIN approval_instances i"));
+    }
+
+    #[test]
+    fn stale_reroute_is_conflict() {
+        match stale_reroute() {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.kind, FailureKind::Conflict);
+                assert_eq!(error.code, "APPROVAL_REROUTE_STALE");
+            }
+            PgTransactionError::Persistence(_) => panic!("expected business error"),
+        }
+    }
 }

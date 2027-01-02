@@ -1,8 +1,10 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
 use erpx_commercial_server::public::capability_decision::*;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageDecisionCode, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -130,6 +132,16 @@ async fn require_error(
     PgUnitOfWork::new(pool.clone())
         .run::<BusinessError, BusinessError, _>(TransactionOptions::default(), move |connection| {
             Box::pin(async move {
+                let _locks = if mode == PackageEnforcementMode::Disabled {
+                    None
+                } else {
+                    Some(
+                        lock_purchase_read_sources(&mut *connection)
+                            .await?
+                            .bind()
+                            .await?,
+                    )
+                };
                 let catalogue = current_package_catalogue()?;
                 let mut reader =
                     PgCapabilityDecisionReader::new(company(value), connection, &catalogue);
@@ -361,6 +373,148 @@ async fn postgres_reader_uses_the_callers_connection_and_company_scope() {
             .unwrap();
         assert!(!access.new_work);
         assert_eq!(access.codes.new_work, PackageDecisionCode::PackageRequired);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_decision_scope_never_borrows_another_companys_grant() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let catalogue = current_package_catalogue().unwrap();
+        let mut connection = pool.raw().acquire().await.unwrap();
+
+        {
+            let mut reader =
+                PgCapabilityDecisionReader::new(company("company"), &mut connection, &catalogue);
+            let facts = reader.facts().await.unwrap();
+            assert_eq!(facts.grants.len(), 1);
+            assert!(
+                facts
+                    .grants
+                    .iter()
+                    .all(|grant| grant.company_id == "company")
+            );
+        }
+        {
+            let mut reader =
+                PgCapabilityDecisionReader::new(company("foreign"), &mut connection, &catalogue);
+            let facts = reader.facts().await.unwrap();
+            assert_eq!(facts.grants.len(), 1);
+            assert!(
+                facts
+                    .grants
+                    .iter()
+                    .all(|grant| grant.company_id == "foreign")
+            );
+        }
+        {
+            let mut reader =
+                PgCapabilityDecisionReader::new(company("none"), &mut connection, &catalogue);
+            let facts = reader.facts().await.unwrap();
+            assert!(facts.grants.is_empty() && facts.history.is_empty());
+        }
+        drop(connection);
+
+        let foreign = access_at(
+            &pool,
+            "foreign",
+            "legal.contracts",
+            PackageEnforcementMode::Enforced,
+            1000,
+        )
+        .await;
+        assert!(foreign.new_work);
+
+        let denied = decide_at(
+            &pool,
+            "none",
+            gate(true, "release-1"),
+            gate(true, "authority-1"),
+            gate(true, "record-1"),
+            1000,
+        )
+        .await;
+        assert!(!denied.decision.allowed);
+        assert_eq!(denied.decision.code.as_code(), "PACKAGE_REQUIRED");
+
+        let own = decide_at(
+            &pool,
+            "company",
+            gate(true, "release-1"),
+            gate(true, "authority-1"),
+            gate(true, "record-1"),
+            1000,
+        )
+        .await;
+        let foreign_own = decide_at(
+            &pool,
+            "foreign",
+            gate(true, "release-1"),
+            gate(true, "authority-1"),
+            gate(true, "record-1"),
+            1000,
+        )
+        .await;
+        assert!(own.decision.allowed && foreign_own.decision.allowed);
+        assert_ne!(own.source_revision, foreign_own.source_revision);
+        assert_ne!(own.revision, foreign_own.revision);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_denied_access_keeps_purchase_precedence_for_every_company() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+
+        let inactive = decide_at(
+            &pool,
+            "history",
+            gate(true, "release-1"),
+            gate(true, "authority-1"),
+            gate(true, "record-1"),
+            2000,
+        )
+        .await;
+        assert!(!inactive.decision.allowed);
+        assert_eq!(inactive.decision.code.as_code(), "PACKAGE_INACTIVE");
+
+        let no_gates = decide_at(
+            &pool,
+            "none",
+            gate(false, ""),
+            gate(false, ""),
+            gate(false, ""),
+            1000,
+        )
+        .await;
+        assert!(!no_gates.decision.allowed);
+        assert_eq!(no_gates.decision.code.as_code(), "PACKAGE_REQUIRED");
+
+        let release = decide_at(
+            &pool,
+            "company",
+            gate(false, "release-1"),
+            gate(true, "authority-1"),
+            gate(true, "record-1"),
+            1000,
+        )
+        .await;
+        assert!(!release.decision.allowed);
+        assert_eq!(release.decision.code.as_code(), "RELEASE_NOT_READY");
+
+        let record = decide_at(
+            &pool,
+            "company",
+            gate(true, "release-1"),
+            gate(true, "authority-1"),
+            gate(false, "record-1"),
+            1000,
+        )
+        .await;
+        assert!(!record.decision.allowed);
+        assert_eq!(record.decision.code.as_code(), "RECORD_DENIED");
     })
     .await;
 }

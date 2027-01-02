@@ -25,11 +25,15 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 pub struct PgLegalLawCorpus<'c> {
     connection: &'c mut PgConnection,
+    item_id: Option<String>,
 }
 
 impl<'c> PgLegalLawCorpus<'c> {
     pub fn new(connection: &'c mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            item_id: None,
+        }
     }
 
     pub fn connection(&mut self) -> &mut PgConnection {
@@ -85,23 +89,30 @@ async fn company_lock_sql(
 impl LegalLawCorpusPorts for PgLegalLawCorpus<'_> {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
-        _operation: &'a str,
-        _aggregate: &'a str,
+        operation: &'a str,
+        aggregate: &'a str,
         _raw: &'a Value,
     ) -> LawCorpusFuture<'a, Option<Value>> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT operation,actor_id,record_id,request_hash,authority_json,result_json \
+                 FROM command_receipts WHERE command_id=$1 FOR UPDATE",
             )
             .bind(key.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };
-            let saved: String = row.try_get("request_hash")?;
-            if saved != request_hash {
+            if !crate::adapters::postgres_operations::receipt_matches(
+                &row,
+                actor,
+                request_hash,
+                operation,
+                aggregate,
+            ) {
                 return Err(conflict(
                     "IDEMPOTENCY_CONFLICT",
                     "This command key belongs to a different request.",
@@ -227,6 +238,7 @@ impl LegalLawCorpusPorts for PgLegalLawCorpus<'_> {
             if !visible {
                 return Err(guard_failed());
             }
+            self.item_id = Some(item_id.to_owned());
             Ok(())
         })
     }
@@ -237,11 +249,15 @@ impl LegalLawCorpusPorts for PgLegalLawCorpus<'_> {
     ) -> LawCorpusFuture<'a, Option<LawDocumentRow>> {
         Box::pin(async move {
             self.ready().await?;
+            let Some(item_id) = self.item_id.clone() else {
+                return Ok(None);
+            };
             let row = sqlx::query(
                 "SELECT id,item_id,checksum,media_type,attachment_link_id,object_key \
-                 FROM legal_documents WHERE id=$1",
+                 FROM legal_documents WHERE id=$1 AND item_id=$2",
             )
             .bind(document_id)
+            .bind(item_id.as_str())
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else { return Ok(None) };

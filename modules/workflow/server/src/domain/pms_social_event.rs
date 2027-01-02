@@ -16,7 +16,7 @@ pub struct PmsSocialOriginal {
     pub command_id: String,
     pub created_at: i64,
     pub actor_id: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
 }
 
 /// One PMS source from the retained `pmsSourcesSql` union.

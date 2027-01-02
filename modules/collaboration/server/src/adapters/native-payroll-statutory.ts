@@ -19,7 +19,7 @@ export function payrollStatutory(db: SqlDatabase) {
        f.scheduledPaysInYear, f.socialSecurityEligible, f.exemptionEvidence, f.openingThroughDate,
        f.openingTaxableMinor, f.openingIrregularMinor, f.openingWithheldMinor, f.priorIncomeComplete,
        f.evidenceRef, f.userId, f.now, f.now2]),
-    decideProfile: (f: { status: string; status2: string; userId: string; now: number; id: string; companyId: string }) =>
-      call(f.companyId, 'payroll_statutory_profile_decide', [f.status, f.status2, f.userId, f.now, f.id]),
+    decideProfile: (f: { status: string; status2: string; userId: string; now: number; id: string; companyId: string; version: number; prestateStatus: string }) =>
+      call(f.companyId, 'payroll_statutory_profile_decide', [f.status, f.status2, f.userId, f.now, f.id, f.version, f.prestateStatus]),
   };
 }

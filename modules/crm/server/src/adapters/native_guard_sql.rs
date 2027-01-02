@@ -133,11 +133,6 @@ pub fn guard_statement(kind: &str) -> Option<&'static NativeGuardStatement> {
     GUARDS.iter().find(|guard| guard.kind == kind)
 }
 
-/// Whether a discriminator is an owner guard kind (never a read or write kind).
-pub fn is_guard(kind: &str) -> bool {
-    guard_statement(kind).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,7 +153,7 @@ mod tests {
             assert_eq!(guard.condition.matches('?').count(), guard.bind_count, "{}", guard.kind);
             assert_eq!(guard_statement(guard.kind).map(|item| item.kind), Some(guard.kind));
         }
-        assert!(!is_guard("crm_rd_native_identity_exists"));
+        assert!(guard_statement("crm_rd_native_identity_exists").is_none());
         assert!(guard_statement("crm_guard_not_registered").is_none());
     }
 
@@ -174,7 +169,7 @@ mod tests {
             let guard = guard_statement(kind).expect(kind);
             assert_eq!(guard.bind_count, bind_count, "{kind}");
             assert_eq!(guard.condition.matches('?').count(), bind_count, "{kind}");
-            assert!(is_guard(kind), "{kind}");
+            assert!(guard_statement(kind).is_some(), "{kind}");
         }
     }
 }

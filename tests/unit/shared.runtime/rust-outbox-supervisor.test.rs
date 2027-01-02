@@ -6,8 +6,8 @@
 use erpx_platform_runtime_server::public::postgres::{
     DEFAULT_MAX_EVENTS_PER_PASS, MAX_EVENTS_PER_PASS_LIMIT, OutboxAttestation,
     OutboxHandlerRegistry, OutboxHolding, OutboxPassReport, OutboxRetrySchedule, OutboxSupervisor,
-    OutboxSupervisorPolicy, WorkerFuture, WorkerOutcome, failure_log_line, restart_log_line,
-    retry_delay_millis, retry_schedule,
+    OutboxSupervisorPolicy, WorkerFuture, WorkerOutcome, failure_log_line, orphaned_log_line,
+    restart_log_line, retry_delay_millis, retry_schedule,
 };
 use erpx_platform_runtime_server::public::postgres::{OutboxJob, OutboxJobHandler};
 use sqlx::PgPool;
@@ -286,4 +286,33 @@ async fn an_invalid_clock_rejects_every_holding_without_touching_a_pool() {
             ..
         }
     )));
+}
+
+#[tokio::test]
+async fn holdings_default_to_no_guard_and_with_guard_validates() {
+    assert_eq!(holding("h001").guard, None);
+    let guarded = holding("h001")
+        .with_guard("e.event_type LIKE 'task.%'")
+        .unwrap();
+    assert_eq!(guarded.guard.as_deref(), Some("e.event_type LIKE 'task.%'"));
+    assert_eq!(
+        holding("h001").with_guard(" ").unwrap_err().code,
+        "OUTBOX_HOLDING_INVALID"
+    );
+    assert_eq!(
+        holding("h001")
+            .with_guard(&"x".repeat(16 * 1024 + 1))
+            .unwrap_err()
+            .code,
+        "OUTBOX_HOLDING_INVALID"
+    );
+}
+
+#[test]
+fn orphaned_log_line_is_aggregate_only() {
+    let line: serde_json::Value = serde_json::from_str(&orphaned_log_line(2)).unwrap();
+    assert_eq!(line["event"], "outbox_orphaned_reclaimed");
+    assert_eq!(line["orphaned"], 2);
+    assert!(line.get("holdingId").is_none());
+    assert!(line.get("eventId").is_none());
 }

@@ -7,6 +7,7 @@
 //! or business rule lives here. The owner GET router is mounted by the lead on
 //! the private gateway with the exact registered Holding targets.
 use crate::business_http::BusinessScopeSlugs;
+use crate::crm::CrmConfiguration;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseInspection,
     PurchaseRequest, current_package_catalogue, lock_commercial_authority_sources,
@@ -33,7 +34,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -148,6 +149,10 @@ impl PurchaseControls {
     }
 }
 
+fn history_denied(purchase: Option<&PurchaseControls>) -> bool {
+    purchase.is_some_and(|purchase| !purchase.history)
+}
+
 async fn purchase_fact(
     connection: &mut PgConnection,
     holding: &HoldingId,
@@ -215,6 +220,7 @@ fn scope_actor(current: &AuthorizedWorkContext) -> ActivityActor {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 pub(crate) async fn plugin_site_measurement(
     connection: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -286,13 +292,45 @@ fn context(current: &AuthorizedWorkContext) -> Value {
 
 #[derive(Clone)]
 pub struct CrmActivityWorkspaceConfiguration {
-    holding: HoldingId,
-    company: CompanyId,
+    registration: CrmConfiguration,
 }
 
 impl CrmActivityWorkspaceConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            registration: CrmConfiguration::new(holding, company),
+        }
+    }
+
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            registration: CrmConfiguration::with_companies(holding, companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        self.registration.holding()
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        self.registration.companies()
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        self.registration.company()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        self.registration.allows(holding, company)
+    }
+
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        self.registration.resolve_read(headers, branch, department)
     }
 }
 
@@ -331,10 +369,10 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let registration = self.configuration.registration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !registration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -352,8 +390,8 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let holding = self.configuration.holding().clone();
+        let registration = self.configuration.registration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -364,35 +402,36 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                 CrmActivitySources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let registration = registration.clone();
                     let clock = clock.clone();
                     let kind = kind.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if registration.resolve(current).is_err() {
                             return Err(scope().into());
                         }
+                        let company = current.selection().workspace().company_id.clone();
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
                         let purchase =
                             purchase_fact(&mut *connection, &holding, &company, now).await?;
-                        let actor = scope_actor(&current);
+                        let actor = scope_actor(current);
                         let mut repository = PgActivityWorkspace::new(connection);
                         let data = match kind {
                             CrmActivityWorkspaceReadKind::Workspace { lead_id } => {
+                                if history_denied(purchase.as_ref()) {
+                                    return Err(package_required().into());
+                                }
                                 let lead = repository
                                     .lead(&actor, &lead_id)
                                     .await?
                                     .ok_or_else(not_found)?;
                                 let rows = repository.activities(&actor, &lead_id).await?;
                                 let history = repository.history(&actor, &lead_id).await?;
-                                drop(repository);
                                 let mut directory = PgActivityDirectory::new(connection);
                                 let recipients = directory
                                     .recipients(company.as_str(), &lead_id)
                                     .await?;
-                                let view = workspace_view(&lead, &rows, &row_actor(&current, &rows));
+                                let view = workspace_view(&lead, &rows, &row_actor(current, &rows));
                                 let mut value = serde_json::to_value(ActivityWorkspaceData {
                                     view,
                                     history,
@@ -400,9 +439,6 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                 })
                                 .map_err(|_| unavailable())?;
                                 if let Some(purchase) = purchase {
-                                    if !purchase.history {
-                                        return Err(package_required().into());
-                                    }
                                     value
                                         .as_object_mut()
                                         .ok_or_else(unavailable)?
@@ -414,21 +450,18 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                                 if !actor.has_read {
                                     return Ok(ReadResponse {
                                         data: json!([]),
-                                        context: context(&current),
+                                        context: context(current),
+                                    });
+                                }
+                                if history_denied(purchase.as_ref()) {
+                                    return Ok(ReadResponse {
+                                        data: json!([]),
+                                        context: context(current),
                                     });
                                 }
                                 let rows = repository.work_rows(&actor).await?;
-                                if purchase
-                                    .as_ref()
-                                    .is_some_and(|purchase| !purchase.history)
-                                {
-                                    return Ok(ReadResponse {
-                                        data: json!([]),
-                                        context: context(&current),
-                                    });
-                                }
                                 let mut items =
-                                    serde_json::to_value(work_items(&rows, &row_actor(&current, &rows)))
+                                    serde_json::to_value(work_items(&rows, &row_actor(current, &rows)))
                                         .map_err(|_| unavailable())?;
                                 if purchase
                                     .as_ref()
@@ -441,7 +474,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                         };
                         Ok(ReadResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },
@@ -516,13 +549,9 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.configuration.company.clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 }
@@ -551,4 +580,50 @@ pub fn crm_activity_workspace_router(
     targets: Vec<CrmActivityWorkspaceHttpTarget>,
 ) -> Result<Router, BusinessError> {
     erpx_crm_server::public::activity_workspace_http::crm_activity_workspace_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revoked_history_denies_workspace_detail() {
+        let controls = |history| PurchaseControls {
+            new_work: true,
+            settle_existing: true,
+            history,
+            revision: "rev".to_owned(),
+        };
+        assert!(history_denied(Some(&controls(false))));
+        assert!(!history_denied(Some(&controls(true))));
+        assert!(!history_denied(None));
+    }
+
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    #[test]
+    fn configuration_delegates_registration() {
+        let holding = HoldingId::new("h001").unwrap();
+        let sole = CrmActivityWorkspaceConfiguration::new(holding.clone(), company("company-1"));
+        assert_eq!(sole.holding(), &holding);
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("company-1"));
+        assert_eq!(sole.companies().len(), 1);
+        assert!(sole.allows(&holding, &company("company-1")));
+        assert!(!sole.allows(&holding, &company("company-2")));
+        assert!(!sole.allows(&HoldingId::new("h002").unwrap(), &company("company-1")));
+        let multi = CrmActivityWorkspaceConfiguration::with_companies(
+            holding.clone(),
+            BTreeSet::from([company("company-1"), company("company-2")]),
+        );
+        assert_eq!(multi.company(), None);
+        assert_eq!(multi.companies().len(), 2);
+        assert!(multi.allows(&holding, &company("company-2")));
+        assert!(!multi.allows(&holding, &company("company-3")));
+        let empty =
+            CrmActivityWorkspaceConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert_eq!(empty.company(), None);
+        assert!(!empty.allows(&holding, &company("company-1")));
+    }
 }

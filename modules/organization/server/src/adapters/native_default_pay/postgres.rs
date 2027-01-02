@@ -40,7 +40,7 @@ pub const AUTHORITY_SQL: &str = concat!(
     " AND valid_from<=$4 AND valid_until>$5",
 );
 pub const RECEIPT_READ_SQL: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE";
+    "SELECT operation,actor_id,record_id,request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE";
 pub const RECEIPT_INSERT_SQL: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(command_id) DO NOTHING";
 /// The retained commit operation for this save (`savePay` replay/commit).
 pub const OPERATION: &str = "position.pay-default.save";
@@ -70,6 +70,18 @@ pub fn fingerprint(query: &DefaultPayQuery, input: &DefaultPayInput, record_id: 
     })
     .to_string();
     format!("{:x}", Sha256::digest(source.as_bytes()))
+}
+
+fn bound(
+    operation: &str,
+    actor: &str,
+    stored_record: &str,
+    stored_hash: &str,
+    user: &str,
+    record: &str,
+    digest: &str,
+) -> bool {
+    operation == OPERATION && actor == user && stored_record == record && stored_hash == digest
 }
 
 fn idempotency_conflict() -> BusinessError {
@@ -174,7 +186,13 @@ impl DefaultPayStore for PgDefaultPay {
                     if let Some(row) = receipt {
                         let saved: String =
                             row.try_get("request_hash").map_err(|_| unavailable())?;
-                        if saved != digest {
+                        let operation: String =
+                            row.try_get("operation").map_err(|_| unavailable())?;
+                        let actor: String =
+                            row.try_get("actor_id").map_err(|_| unavailable())?;
+                        let stored_record: String =
+                            row.try_get("record_id").map_err(|_| unavailable())?;
+                        if !bound(&operation, &actor, &stored_record, &saved, &user, &record, &digest) {
                             return Err(idempotency_conflict().into());
                         }
                         let raw: Option<String> =
@@ -187,6 +205,9 @@ impl DefaultPayStore for PgDefaultPay {
                             .and_then(serde_json::Value::as_str)
                             .map(str::to_owned)
                             .ok_or_else(unavailable)?;
+                        if id != record {
+                            return Err(idempotency_conflict().into());
+                        }
                         let version = value
                             .get("version")
                             .and_then(serde_json::Value::as_i64)
@@ -376,5 +397,50 @@ mod tests {
             digest,
             fingerprint(&query(), &input(), "position-pay-command-key-2")
         );
+    }
+
+    #[test]
+    fn receipt_read_selects_persisted_owner_context() {
+        for column in ["operation", "actor_id", "record_id", "request_hash", "result_json"] {
+            assert!(RECEIPT_READ_SQL.contains(column), "{column}");
+        }
+        assert!(RECEIPT_READ_SQL.contains("command_receipts WHERE command_id=$1 FOR UPDATE"));
+    }
+
+    #[test]
+    fn receipt_replay_requires_bound_persisted_context() {
+        let record = "position-pay-command-key-1";
+        let digest = fingerprint(&query(), &input(), record);
+        assert!(bound(OPERATION, "user-1", record, &digest, "user-1", record, &digest));
+        assert!(!bound(OPERATION, "user-2", record, &digest, "user-1", record, &digest));
+        assert!(!bound(
+            "spending.template.save",
+            "user-1",
+            record,
+            &digest,
+            "user-1",
+            record,
+            &digest
+        ));
+        assert!(!bound(
+            OPERATION,
+            "user-1",
+            "position-pay-command-key-2",
+            &digest,
+            "user-1",
+            record,
+            &digest
+        ));
+        let mut other_company = query();
+        other_company.company = "other-co".into();
+        assert!(!bound(
+            OPERATION,
+            "user-1",
+            record,
+            &digest,
+            "user-1",
+            record,
+            &fingerprint(&other_company, &input(), record)
+        ));
     }
 }

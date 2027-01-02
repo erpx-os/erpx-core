@@ -127,7 +127,7 @@ fn amount(value: Option<&Value>) -> Option<i64> {
             } else {
                 let units = number.as_f64()?;
                 (units.fract() == 0.0 && units.abs() <= 9_007_199_254_740_991.0)
-                    .then(|| units as i64)
+                    .then_some(units as i64)
             }
         }
         Some(Value::String(text)) => text.trim().parse().ok(),
@@ -222,7 +222,7 @@ pub fn transfer_original_source_id(
         .map(str::to_owned))
 }
 
-fn baseline<'a>(initial: &'a [PmsRecord]) -> HashMap<&'a str, &'a PmsRecord> {
+fn baseline(initial: &[PmsRecord]) -> HashMap<&str, &PmsRecord> {
     initial.iter().map(|row| (row.id.as_str(), row)).collect()
 }
 

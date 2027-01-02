@@ -240,7 +240,7 @@ fn conflict(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn plan_id(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
 fn bounded(value: i64) -> bool {
@@ -258,7 +258,7 @@ fn tracking(value: &str) -> bool {
 fn optional_text(value: &Option<String>, max: usize) -> bool {
     value
         .as_ref()
-        .is_none_or(|text| !text.is_empty() && text.len() <= max)
+        .is_none_or(|text| !text.is_empty() && text.chars().count() <= max)
 }
 
 fn own_active_reserved_milli(line: &StockIssueLine) -> i64 {
@@ -396,7 +396,7 @@ pub fn prepare_stock_issue(
             "The sales order changed. Reload its current delivery sources.",
         ));
     }
-    if input.date.is_empty() || input.date.len() > 40 || input.date < source.order.order_date {
+    if input.date.is_empty() || input.date.chars().count() > 40 || input.date < source.order.order_date {
         return Err(invalid(
             "INVALID_COMPLETION_DATE",
             "The delivery date cannot precede the order date.",

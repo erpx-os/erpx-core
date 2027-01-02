@@ -118,14 +118,14 @@ pub async fn lock_finance_tax_workspace_sources(c: &mut PgConnection) -> Result<
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
 }
 
 fn valid_id(id: &str) -> Result<(), Error> {
-    if id.is_empty() || id.len() > 200 {
+    if id.is_empty() || id.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -618,7 +618,7 @@ pub async fn read_finance_tax_register_workspace(
             .to_owned(),
     };
     if !chart.is_empty() {
-        if chart.len() > 200 {
+        if chart.chars().count() > 200 {
             return Err(unavailable());
         }
         if json_first(c, RD_TAX_CHART, &[Some(&chart), Some(company)])

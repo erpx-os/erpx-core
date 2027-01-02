@@ -49,7 +49,10 @@ pub async fn lock_record_version_sources(
             .into(),
         );
     }
-    sqlx::query("LOCK TABLE attachment_sets,attachment_events IN SHARE MODE")
+    sqlx::query(
+        super::native_files_lock_sql::lock_plan("files_lock_record_version_sources")
+            .expect("files record-version lock plan"),
+    )
         .execute(c)
         .await?;
     Ok(())

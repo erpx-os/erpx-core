@@ -4,7 +4,9 @@
 //! owner's PostgreSQL reader for each Holding. A request can only reach the
 //! reader bound to its exact target; the handler never builds a predicate,
 //! opens a connection or calls a TypeScript reader.
-use super::application::{read_rows, QualityRead};
+use super::application::{
+    FailClosedQualityReadActorPort, QualityRead, QualityReadActorPort, read_rows,
+};
 use super::domain;
 use erpx_platform_runtime_server::public::http_support::{
     body::to_bytes, header, routing::post, serde_json, HeaderMap, HeaderValue, IntoResponse, Json,
@@ -25,6 +27,7 @@ pub struct NativeQualityReadTarget {
 
 struct LaneState {
     targets: BTreeMap<(String, String), Arc<dyn QualityRead>>,
+    actor: Arc<dyn QualityReadActorPort>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -75,6 +78,13 @@ impl LaneState {
     fn with_readers(
         entries: Vec<(NativeQualityReadTarget, Arc<dyn QualityRead>)>,
     ) -> Result<Self, BusinessError> {
+        Self::with_readers_and_actor(entries, Arc::new(FailClosedQualityReadActorPort))
+    }
+
+    fn with_readers_and_actor(
+        entries: Vec<(NativeQualityReadTarget, Arc<dyn QualityRead>)>,
+        actor: Arc<dyn QualityReadActorPort>,
+    ) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
         for (target, reader) in entries {
             if !domain::valid_host(&target.host)
@@ -91,6 +101,7 @@ impl LaneState {
         }
         Ok(Self {
             targets: configured,
+            actor,
         })
     }
 
@@ -125,12 +136,21 @@ impl LaneState {
             .targets
             .get(&(host.to_owned(), slug.to_owned()))
             .ok_or_else(domain::missing)?;
+        let actor = self.actor.actor(headers, host, slug).await?;
+        if actor.department_id.is_some() || !actor.has("quality.read") {
+            return Err(domain::forbidden());
+        }
         if body.len() > MAX_BODY_BYTES {
             return Err(domain::invalid());
         }
         let value: serde_json::Value =
             serde_json::from_slice(body).map_err(|_| domain::invalid())?;
         let query = domain::parse_query(&value)?;
+        if query.values.get(1).and_then(serde_json::Value::as_str)
+            != Some(actor.company_id.as_str())
+        {
+            return Err(domain::forbidden());
+        }
         let rows = read_rows(reader.as_ref(), &query).await?;
         Ok(serde_json::json!({"rows": rows}))
     }
@@ -185,6 +205,52 @@ pub fn router_with_readers(
         .with_state(Arc::new(LaneState::with_readers(entries)?)))
 }
 
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(NativeQualityReadTarget, DatabasePool)>,
+    actor: Arc<dyn QualityReadActorPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(super::postgres::PgQualityRead::new(pool)) as Arc<dyn QualityRead>,
+                )
+            })
+            .collect(),
+        actor,
+    )
+}
+
+pub fn router_with_actor(
+    reader: Arc<dyn QualityRead>,
+    targets: Vec<NativeQualityReadTarget>,
+    actor: Arc<dyn QualityReadActorPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|target| (target, reader.clone()))
+            .collect(),
+        actor,
+    )
+}
+
+pub fn router_with_readers_and_actor(
+    entries: Vec<(NativeQualityReadTarget, Arc<dyn QualityRead>)>,
+    actor: Arc<dyn QualityReadActorPort>,
+) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/v1/holdings/{holding_slug}/quality/native-read",
+            post(read),
+        )
+        .with_state(Arc::new(LaneState::with_readers_and_actor(
+            entries, actor,
+        )?)))
+}
+
 async fn read(
     State(state): State<Arc<LaneState>>,
     Path(slug): Path<String>,
@@ -201,8 +267,12 @@ async fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_quality_read::application::QualityReadFuture;
+    use crate::adapters::native_quality_read::application::{
+        QualityReadActorFuture, QualityReadFuture,
+    };
     use crate::adapters::native_quality_read_sql::RD_HOLD_EXISTS;
+    use crate::application::quality::QualityActor;
+    use erpx_platform_shared_server::public::{CompanyId, UserId};
     use serde_json::json;
     use std::{
         future::Future,
@@ -245,16 +315,51 @@ mod tests {
         }
     }
 
+    struct FakeActor {
+        read: bool,
+    }
+
+    impl QualityReadActorPort for FakeActor {
+        fn actor<'a>(
+            &'a self,
+            _: &'a HeaderMap,
+            _: &'a str,
+            _: &'a str,
+        ) -> QualityReadActorFuture<'a> {
+            let read = self.read;
+            Box::pin(async move {
+                Ok(QualityActor {
+                    user_id: UserId::new("user-1").unwrap(),
+                    company_id: CompanyId::new("company").unwrap(),
+                    branch_id: None,
+                    department_id: None,
+                    permissions: if read {
+                        vec!["quality.read".into()]
+                    } else {
+                        Vec::new()
+                    },
+                })
+            })
+        }
+    }
+
     fn state(fails: bool) -> LaneState {
-        LaneState::new(
-            Arc::new(Fake {
-                fails,
-                calls: Mutex::new(Vec::new()),
-            }),
-            vec![NativeQualityReadTarget {
-                host: "acme.example.com".into(),
-                holding_slug: "acme".into(),
-            }],
+        actor_state(fails, true)
+    }
+
+    fn actor_state(fails: bool, read: bool) -> LaneState {
+        LaneState::with_readers_and_actor(
+            vec![(
+                NativeQualityReadTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                Arc::new(Fake {
+                    fails,
+                    calls: Mutex::new(Vec::new()),
+                }),
+            )],
+            Arc::new(FakeActor { read }),
         )
         .unwrap()
     }
@@ -266,7 +371,7 @@ mod tests {
     }
 
     fn body() -> Vec<u8> {
-        serde_json::to_vec(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1"]})).unwrap()
+        serde_json::to_vec(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1", "company"]})).unwrap()
     }
 
     #[test]
@@ -321,6 +426,46 @@ mod tests {
         let bytes = block_on(to_bytes(response.into_body(), 1 << 20)).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["rows"][0]["?column?"], 1);
+    }
+
+    #[test]
+    fn an_unauthenticated_request_is_unavailable_before_any_read() {
+        let state = LaneState::new(
+            Arc::new(Fake {
+                fails: false,
+                calls: Mutex::new(Vec::new()),
+            }),
+            vec![NativeQualityReadTarget {
+                host: "acme.example.com".into(),
+                holding_slug: "acme".into(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            block_on(state.read(&headers(), "acme", &body())).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn a_foreign_company_bind_is_forbidden() {
+        let state = state(false);
+        let foreign =
+            serde_json::to_vec(&json!({"kind": RD_HOLD_EXISTS, "values": ["hold-1", "other-company"]}))
+                .unwrap();
+        assert_eq!(
+            block_on(state.read(&headers(), "acme", &foreign)).status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn an_actor_without_quality_read_is_forbidden() {
+        let state = actor_state(false, false);
+        assert_eq!(
+            block_on(state.read(&headers(), "acme", &body())).status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[test]
@@ -387,7 +532,8 @@ mod tests {
                 }),
             ),
         ];
-        let state = LaneState::with_readers(entries).unwrap();
+        let state =
+            LaneState::with_readers_and_actor(entries, Arc::new(FakeActor { read: true })).unwrap();
         assert!(!Arc::ptr_eq(
             state.reader_for("north.example.com", "north").unwrap(),
             state.reader_for("acme.example.com", "acme").unwrap()

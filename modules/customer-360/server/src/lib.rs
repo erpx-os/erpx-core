@@ -4,7 +4,16 @@
 //! transaction. Every source owner remains authoritative; portal sessions,
 //! purchases, private files, notifications and workflow receipts are consumed
 //! through composition ports.
-mod adapters;
-mod application;
-mod domain;
+pub(crate) mod directory;
+pub(crate) mod timeline;
+pub(crate) mod timeline_activity;
+pub(crate) mod executive_timeline;
+pub(crate) mod sales_summary;
+pub(crate) mod notes;
+pub(crate) mod portal;
+pub(crate) mod portal_attachments;
+pub(crate) mod portal_quick_access;
+pub(crate) mod package_obligations;
+pub(crate) mod native_read;
+pub(crate) mod native_lane_37;
 pub mod public;

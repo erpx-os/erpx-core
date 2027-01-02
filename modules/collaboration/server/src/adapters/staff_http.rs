@@ -4,7 +4,8 @@
 //! `application/staff-api.ts`, resource `"staff"` bound at
 //! `/api/v1/holdings/{holdingSlug}/staff/[[...path]]`):
 //!
-//! - GET `staff/notifications` — native here (`listStaffNotifications`).
+//! - GET `staff/notifications` — native here (pinned-actor executor
+//!   `crate::adapters::staff_notifications::list_staff_notifications`).
 //! - GET `staff/people?departmentId=&levelId=` — native here; the
 //!   `activeStaff` gate runs before the people read, as in TS.
 //! - GET `staff/settings` — native here (`staffSettings`).

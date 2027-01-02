@@ -71,20 +71,20 @@ pub enum RecordsRegistryHttpCommand {
         module_id: String,
         record_id: String,
         input: AddPrincipalMentionInput,
-        key: Option<CommandKey>,
+        key: CommandKey,
     },
     RequestSuggestion {
         module_id: String,
         record_id: String,
         input: SuggestionInput,
-        key: Option<CommandKey>,
+        key: CommandKey,
     },
     DecideSuggestion {
         module_id: String,
         record_id: String,
         suggestion_id: String,
         input: SuggestionDecisionInput,
-        key: Option<CommandKey>,
+        key: CommandKey,
     },
     Transition {
         module_id: String,
@@ -168,6 +168,23 @@ pub trait RecordPointGatePort: Send + Sync {
     ) -> RecordsRegistryHttpFuture<'a, ()>;
 }
 
+pub struct RecordPlanExecuteRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+    pub actor: Option<RecordPointActor>,
+}
+
+pub trait RecordPlanExecutePort: Send + Sync {
+    fn execute_plan<'a>(
+        &'a self,
+        request: RecordPlanExecuteRequest<'a>,
+    ) -> RecordsRegistryHttpFuture<'a, Value>;
+}
+
 pub struct RecordsRegistryHttpTarget {
     pub host: String,
     pub holding_slug: String,
@@ -180,11 +197,10 @@ pub struct RecordsRegistryHttpTarget {
 struct RecordsRegistryHttpState {
     targets: BTreeMap<(String, String), RecordsRegistryHttpTarget>,
     point_gate: Option<Arc<dyn RecordPointGatePort>>,
+    plan_executor: Option<Arc<dyn RecordPlanExecutePort>>,
 }
 
 const QUERY_LIMIT: usize = 4_096;
-/// Plan-route bodies may carry a validated purchase fragment (the largest
-/// censused composed list fragment is ~390 KB) alongside the binds.
 const PLAN_BODY_LIMIT: usize = 1024 * 1024;
 
 fn missing() -> BusinessError {
@@ -325,7 +341,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -375,6 +391,42 @@ fn planned_statement(kind: &str) -> Option<(&'static str, usize)> {
         .map(|guard| (guard.condition, guard.bind_count))
 }
 
+fn with_executed(mut data: Value, executed: Value) -> Result<Value, BusinessError> {
+    let unavailable = crate::adapters::record_plan_execute::unavailable;
+    let Value::Object(object) = &mut data else {
+        return Err(unavailable());
+    };
+    match executed {
+        Value::Array(rows) => {
+            if rows.len() > crate::adapters::record_plan_execute::MAX_ROWS
+                || !rows.iter().all(Value::is_object)
+            {
+                return Err(unavailable());
+            }
+            object.insert("rows".to_owned(), Value::Array(rows));
+        }
+        Value::Object(values) => {
+            if let Some(rows) = values.get("rows") {
+                let valid = rows.as_array().is_some_and(|items| {
+                    items.len() <= crate::adapters::record_plan_execute::MAX_ROWS
+                        && items.iter().all(Value::is_object)
+                });
+                if !valid {
+                    return Err(unavailable());
+                }
+            }
+            if let Some(affected) = values.get("affected")
+                && !affected.is_number()
+            {
+                return Err(unavailable());
+            }
+            object.extend(values);
+        }
+        _ => return Err(unavailable()),
+    }
+    Ok(data)
+}
+
 /// Render a Talent source-scope fragment from its nine planned binds
 /// `[company, branch, department, assignment, user, role, assignment, user,
 /// role]`. Branch/department may be null; company and both assignment
@@ -391,14 +443,14 @@ fn talent_source_scope_from_values(
     if values.len() != TALENT_SOURCE_SCOPE_BIND_COUNT {
         return None;
     }
-    fn text<'v>(value: &'v Value) -> Option<Option<&'v str>> {
+    fn text(value: &Value) -> Option<Option<&str>> {
         if value.is_null() {
             Some(None)
         } else {
             value.as_str().map(Some)
         }
     }
-    fn required<'v>(values: &'v [Value], index: usize) -> Option<&'v str> {
+    fn required(values: &[Value], index: usize) -> Option<&str> {
         text(&values[index])?.filter(|value| !value.is_empty())
     }
     let actor = TalentRecordScopeActor {
@@ -450,14 +502,14 @@ fn talent_workspace_record_point_from_values(
     {
         return None;
     }
-    fn text<'v>(value: &'v Value) -> Option<Option<&'v str>> {
+    fn text(value: &Value) -> Option<Option<&str>> {
         if value.is_null() {
             Some(None)
         } else {
             value.as_str().map(Some)
         }
     }
-    fn required<'v>(values: &'v [Value], index: usize) -> Option<&'v str> {
+    fn required(values: &[Value], index: usize) -> Option<&str> {
         text(&values[index])?.filter(|value| !value.is_empty())
     }
     let actor = TalentRecordScopeActor {
@@ -511,14 +563,14 @@ fn manufacturing_source_scope_from_values(
         };
         return Some(manufacturing_source_read_scope(&actor, surface, false));
     }
-    fn text<'v>(value: &'v Value) -> Option<Option<&'v str>> {
+    fn text(value: &Value) -> Option<Option<&str>> {
         if value.is_null() {
             Some(None)
         } else {
             value.as_str().map(Some)
         }
     }
-    fn required<'v>(values: &'v [Value], index: usize) -> Option<&'v str> {
+    fn required(values: &[Value], index: usize) -> Option<&str> {
         text(&values[index])?.filter(|value| !value.is_empty())
     }
     if values.len() != MANUFACTURING_SOURCE_SCOPE_BIND_COUNT {
@@ -548,14 +600,12 @@ fn field_service_source_fragment_from_values(
     kind: &str,
     values: &[Value],
 ) -> Option<crate::adapters::field_service_record_scope::FieldServiceSourceReadScope> {
-    use crate::adapters::field_service_record_scope::{
-        field_service_source_read_scope, field_service_source_scope_fragment_kind,
-    };
-    field_service_source_scope_fragment_kind(kind)?;
+    use crate::adapters::field_service_record_scope::field_service_source_scope_fragment;
+    let scope = field_service_source_scope_fragment(kind)?;
     if !values.is_empty() {
         return None;
     }
-    Some(field_service_source_read_scope())
+    Some(scope)
 }
 
 /// Render the Field workspace-record point probe from its planned binds
@@ -566,10 +616,10 @@ fn field_workspace_record_probe_from_values(
     values: &[Value],
 ) -> Option<(&'static str, usize)> {
     use crate::adapters::field_service_record_scope::{
-        FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, RD_FIELD_WORKSPACE_RECORD_PROBE,
-        field_workspace_record_probe_sql,
+        FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT, field_workspace_record_probe_sql,
+        is_field_workspace_record_probe_kind,
     };
-    if kind != RD_FIELD_WORKSPACE_RECORD_PROBE {
+    if !is_field_workspace_record_probe_kind(kind) {
         return None;
     }
     if values.len() != FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT
@@ -583,16 +633,145 @@ fn field_workspace_record_probe_from_values(
     ))
 }
 
-/// Plan an allow-listed caller-unit read or guard. No SQL is accepted from the
-/// wire: the kind resolves to the exact owner statement, which the TypeScript
-/// caller prepares and executes on its own already-open unit.
+fn bind_eq(values: &[Value], index: usize, expected: &str) -> bool {
+    values.get(index).and_then(Value::as_str) == Some(expected)
+}
+
+fn bind_opt_eq(values: &[Value], index: usize, expected: Option<&str>) -> bool {
+    match values.get(index) {
+        Some(Value::Null) => expected.is_none(),
+        Some(value) => value.as_str() == expected,
+        None => false,
+    }
+}
+
+fn actor_bindings_consistent(
+    kind: &str,
+    values: &[Value],
+    actor: &RecordPointActor,
+) -> Result<(), BusinessError> {
+    use crate::adapters::native_records_read_sql::{
+        RD_COMMERCE_ENTRYPOINT_LINKED_REQUEST, RD_EMPLOYEE_REQUEST_CHILDREN,
+        RD_EMPLOYEE_REQUEST_EVENTS, RD_EMPLOYEE_REQUEST_ROW, RD_FLOW_ROUTING_DEFINITIONS_REQUEST,
+        RD_FLOW_ROUTING_WORKFLOW_REQUESTS, RD_SOURCE_POLICY_ASSIGNMENT_GRANT,
+        RD_WORKFLOW_DOCUMENT_PAGE_RECORD, RD_WORKFLOW_DOCUMENT_PAGE_REQUEST,
+        RD_WORKFLOW_DOCUMENT_RECORD, RD_WORKFLOW_DOCUMENT_REQUEST, RD_WORKSPACE_RECORD_BRANCH,
+        RD_WORKSPACE_RECORD_COMPANY, RD_WORKSPACE_RECORD_DEPARTMENT,
+        RD_WORKSPACE_SEARCH_CLOCK_BRANCH, RD_WORKSPACE_SEARCH_CLOCK_COMPANY,
+        RD_WORKSPACE_SEARCH_CLOCK_DEPARTMENT, RD_WORKSPACE_SEARCH_NOCLOCK_BRANCH,
+        RD_WORKSPACE_SEARCH_NOCLOCK_COMPANY, RD_WORKSPACE_SEARCH_NOCLOCK_DEPARTMENT,
+    };
+    let ok = if crate::adapters::talent_record_scope::talent_source_scope_fragment_kind(kind)
+        .is_some()
+    {
+        bind_eq(values, 0, &actor.company_id)
+            && bind_opt_eq(values, 1, actor.branch_id.as_deref())
+            && bind_opt_eq(values, 2, actor.department_id.as_deref())
+            && bind_eq(values, 3, &actor.assignment_id)
+            && bind_eq(values, 4, &actor.user_id)
+            && bind_eq(values, 5, &actor.role)
+            && bind_eq(values, 6, &actor.assignment_id)
+            && bind_eq(values, 7, &actor.user_id)
+            && bind_eq(values, 8, &actor.role)
+    } else if crate::adapters::talent_record_scope::talent_workspace_record_read_kind(kind)
+        .is_some()
+    {
+        bind_eq(values, 1, &actor.company_id)
+            && bind_opt_eq(values, 2, actor.branch_id.as_deref())
+            && bind_opt_eq(values, 3, actor.department_id.as_deref())
+            && bind_eq(values, 4, &actor.assignment_id)
+            && bind_eq(values, 5, &actor.user_id)
+            && bind_eq(values, 6, &actor.role)
+            && bind_eq(values, 7, &actor.assignment_id)
+            && bind_eq(values, 8, &actor.user_id)
+            && bind_eq(values, 9, &actor.role)
+    } else if crate::adapters::manufacturing_record_scope::manufacturing_source_scope_fragment_kind(
+        kind,
+    )
+    .is_some()
+    {
+        values.is_empty()
+            || (bind_opt_eq(values, 0, actor.department_id.as_deref())
+                && bind_opt_eq(values, 1, actor.branch_id.as_deref())
+                && bind_opt_eq(values, 2, actor.branch_id.as_deref())
+                && bind_eq(values, 3, &actor.assignment_id)
+                && bind_eq(values, 4, &actor.user_id)
+                && bind_eq(values, 5, &actor.role)
+                && bind_eq(values, 6, &actor.assignment_id)
+                && values
+                    .get(7)
+                    .and_then(Value::as_str)
+                    .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok())
+                    .is_some_and(|modules| modules == actor.modules))
+    } else if kind == RD_SOURCE_POLICY_ASSIGNMENT_GRANT {
+        bind_eq(values, 0, &actor.assignment_id)
+            && bind_eq(values, 1, &actor.company_id)
+            && bind_eq(values, 2, &actor.user_id)
+            && bind_eq(values, 3, &actor.role)
+            && values.get(4).and_then(Value::as_i64).is_some()
+            && values.get(4).and_then(Value::as_i64) == values.get(5).and_then(Value::as_i64)
+    } else if kind == crate::adapters::native_records_guard_sql::GUARD_SOURCE_POLICY_PMS_RECORD {
+        bind_eq(values, 1, &actor.company_id)
+            && bind_eq(values, 3, &actor.user_id)
+            && bind_eq(values, 4, &actor.assignment_id)
+    } else if matches!(
+        kind,
+        crate::adapters::native_records_guard_sql::GUARD_EMPLOYEE_REQUEST_VERSION
+            | crate::adapters::native_records_guard_sql::GUARD_EMPLOYEE_REQUEST_OWNER_VERSION
+    ) {
+        bind_eq(values, 1, &actor.company_id)
+    } else if matches!(
+        kind,
+        RD_WORKSPACE_RECORD_COMPANY
+            | RD_WORKSPACE_RECORD_BRANCH
+            | RD_WORKSPACE_RECORD_DEPARTMENT
+    ) {
+        bind_eq(values, 2, &actor.company_id)
+            && (kind != RD_WORKSPACE_RECORD_BRANCH
+                || bind_opt_eq(values, 3, actor.branch_id.as_deref()))
+            && (kind != RD_WORKSPACE_RECORD_DEPARTMENT
+                || bind_opt_eq(values, 3, actor.department_id.as_deref()))
+    } else if matches!(
+        kind,
+        RD_EMPLOYEE_REQUEST_ROW
+            | RD_EMPLOYEE_REQUEST_EVENTS
+            | RD_EMPLOYEE_REQUEST_CHILDREN
+            | RD_FLOW_ROUTING_DEFINITIONS_REQUEST
+    ) {
+        bind_eq(values, 1, &actor.company_id)
+    } else if matches!(
+        kind,
+        RD_WORKFLOW_DOCUMENT_REQUEST
+            | RD_WORKFLOW_DOCUMENT_RECORD
+            | RD_WORKFLOW_DOCUMENT_PAGE_REQUEST
+            | RD_WORKFLOW_DOCUMENT_PAGE_RECORD
+            | RD_FLOW_ROUTING_WORKFLOW_REQUESTS
+            | RD_COMMERCE_ENTRYPOINT_LINKED_REQUEST
+            | RD_WORKSPACE_SEARCH_CLOCK_COMPANY
+            | RD_WORKSPACE_SEARCH_CLOCK_BRANCH
+            | RD_WORKSPACE_SEARCH_CLOCK_DEPARTMENT
+            | RD_WORKSPACE_SEARCH_NOCLOCK_COMPANY
+            | RD_WORKSPACE_SEARCH_NOCLOCK_BRANCH
+            | RD_WORKSPACE_SEARCH_NOCLOCK_DEPARTMENT
+    ) {
+        bind_eq(values, 0, &actor.company_id)
+    } else {
+        true
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(malformed())
+    }
+}
+
 async fn plan_read(
     State(state): State<Arc<RecordsRegistryHttpState>>,
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
     let result = async move {
-        let _target = target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug)?;
         if request.uri().query().is_some() {
             return Err(malformed());
         }
@@ -619,91 +798,47 @@ async fn plan_read(
             .and_then(|value| value.as_array())
             .cloned()
             .ok_or_else(malformed)?;
-        let runtime_predicate = match object.get("runtimePredicate") {
-            None => None,
-            Some(value) => Some(value.as_str().ok_or_else(malformed)?),
-        };
-        let module_count = match object.get("moduleCount") {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_u64()
-                    .and_then(|count| usize::try_from(count).ok())
-                    .ok_or_else(malformed)?,
-            ),
-        };
+        if object.contains_key("runtimePredicate") || object.contains_key("moduleCount") {
+            return Err(malformed());
+        }
         let actor_context = match object.get("actorContext") {
-            None | Some(Value::Null) => None,
-            Some(value) => Some(point_actor(value)?),
+            None | Some(Value::Null) => return Err(malformed()),
+            Some(value) => point_actor(value)?,
         };
-        let (sql, bind_count) = match runtime_predicate {
-            Some(fragment) => {
-                let statement =
-                    crate::adapters::native_records_read_sql::read_statement(kind)
-                        .ok_or_else(malformed)?;
-                let (assembled, extra_binds) =
-                    if crate::adapters::native_records_read_sql::is_search_read(kind) {
-                        let count = module_count.ok_or_else(malformed)?;
-                        let assembled = crate::adapters::native_records_read_sql::assembled_search_fragment_read(
-                            kind, fragment, count,
-                        )
-                        .and_then(|result| result.ok())
-                        .ok_or_else(malformed)?;
-                        (assembled, fragment.matches('?').count() + count)
-                    } else if module_count.is_some() {
-                        return Err(malformed());
-                    } else {
-                        let assembled =
-                            crate::adapters::native_records_read_sql::assembled_fragment_read(
-                                kind, fragment,
-                            )
-                            .and_then(|result| result.ok())
-                            .ok_or_else(malformed)?;
-                        (assembled, fragment.matches('?').count())
-                    };
-                (assembled, statement.bind_count + extra_binds)
-            }
-            None => {
-                if module_count.is_some() {
-                    return Err(malformed());
-                }
-                if let Some((surface, permitted)) =
-                    crate::adapters::talent_record_scope::talent_source_scope_fragment_kind(kind)
-                {
-                    let scope = talent_source_scope_from_values(&values, surface, permitted)
-                        .ok_or_else(malformed)?;
-                    (scope.where_clause, scope.args.len())
-                } else if let Some((sql, bind_count)) =
-                    talent_workspace_record_point_from_values(kind, &values)
-                {
-                    (sql, bind_count)
-                } else if let Some((surface, enforced)) =
-                    crate::adapters::manufacturing_record_scope::manufacturing_source_scope_fragment_kind(
-                        kind,
-                    )
-                {
-                    let scope = manufacturing_source_scope_from_values(&values, surface, enforced)
-                        .ok_or_else(malformed)?;
-                    (scope.where_clause, scope.args.len())
-                } else if let Some(scope) =
-                    field_service_source_fragment_from_values(kind, &values)
-                {
-                    (scope.where_clause, scope.args.len())
-                } else if let Some((sql, bind_count)) =
-                    field_workspace_record_probe_from_values(kind, &values)
-                {
-                    (sql.to_string(), bind_count)
-                } else if crate::adapters::native_records_read_sql::is_fragment_read(kind) {
-                    return Err(malformed());
-                } else {
-                    let (sql, bind_count) = planned_statement(kind).ok_or_else(malformed)?;
-                    (sql.to_string(), bind_count)
-                }
-            }
+        let (sql, bind_count) = if let Some((surface, permitted)) =
+            crate::adapters::talent_record_scope::talent_source_scope_fragment_kind(kind)
+        {
+            let scope = talent_source_scope_from_values(&values, surface, permitted)
+                .ok_or_else(malformed)?;
+            (scope.where_clause, scope.args.len())
+        } else if let Some((sql, bind_count)) =
+            talent_workspace_record_point_from_values(kind, &values)
+        {
+            (sql, bind_count)
+        } else if let Some((surface, enforced)) =
+            crate::adapters::manufacturing_record_scope::manufacturing_source_scope_fragment_kind(
+                kind,
+            )
+        {
+            let scope = manufacturing_source_scope_from_values(&values, surface, enforced)
+                .ok_or_else(malformed)?;
+            (scope.where_clause, scope.args.len())
+        } else if let Some(scope) = field_service_source_fragment_from_values(kind, &values) {
+            (scope.where_clause, scope.args.len())
+        } else if let Some((sql, bind_count)) =
+            field_workspace_record_probe_from_values(kind, &values)
+        {
+            (sql.to_string(), bind_count)
+        } else if crate::adapters::native_records_read_sql::is_fragment_read(kind) {
+            return Err(malformed());
+        } else {
+            let (sql, bind_count) = planned_statement(kind).ok_or_else(malformed)?;
+            (sql.to_string(), bind_count)
         };
         if values.len() != bind_count {
             return Err(malformed());
         }
+        actor_bindings_consistent(kind, &values, &actor_context)?;
         if row_kind(kind) {
             // Single-record row kinds are point-gated: an actor context is
             // required, and the composition gate must authorize
@@ -721,13 +856,31 @@ async fn plan_read(
                 .as_str()
                 .filter(|value| !value.is_empty())
                 .ok_or_else(malformed)?;
-            let actor = actor_context.clone().ok_or_else(malformed)?;
+            let actor = actor_context.clone();
             let gate = state.point_gate.as_ref().ok_or_else(point_gate_unavailable)?;
             gate.authorize_point(&slug, actor, module_id, id).await?;
         }
-        Ok(serde_json::json!({
+        let fragment_only = crate::adapters::record_plan_execute::is_fragment_kind(kind);
+        let mut data = serde_json::json!({
             "statements": [{ "sql": sql, "values": values }]
-        }))
+        });
+        if !fragment_only {
+            if let Some(executor) = &state.plan_executor {
+                let executed = executor
+                    .execute_plan(RecordPlanExecuteRequest {
+                        host: &target.host,
+                        holding_slug: &slug,
+                        headers: &headers,
+                        kind,
+                        sql: &sql,
+                        values: &values,
+                        actor: Some(actor_context.clone()),
+                    })
+                    .await?;
+                data = with_executed(data, executed)?;
+            }
+        }
+        Ok(data)
     }
     .await;
     match result {
@@ -786,7 +939,7 @@ fn query_values(
     allow_expected_version: bool,
 ) -> Result<BTreeMap<String, String>, BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut values = BTreeMap::new();
@@ -909,6 +1062,14 @@ pub fn records_registry_http_router_with_point_gate(
     targets: Vec<RecordsRegistryHttpTarget>,
     point_gate: Option<Arc<dyn RecordPointGatePort>>,
 ) -> Result<Router, BusinessError> {
+    records_registry_http_router_with_plan_executor(targets, point_gate, None)
+}
+
+pub fn records_registry_http_router_with_plan_executor(
+    targets: Vec<RecordsRegistryHttpTarget>,
+    point_gate: Option<Arc<dyn RecordPointGatePort>>,
+    plan_executor: Option<Arc<dyn RecordPlanExecutePort>>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -967,6 +1128,7 @@ pub fn records_registry_http_router_with_point_gate(
         .with_state(Arc::new(RecordsRegistryHttpState {
             targets: configured,
             point_gate,
+            plan_executor,
         })))
 }
 
@@ -1223,8 +1385,19 @@ async fn add_mention(
             return Err(missing());
         }
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
-            .map(CommandKey::new)
-            .transpose()?;
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                BusinessError::invalid(
+                    "IDEMPOTENCY_KEY_REQUIRED",
+                    "Provide a command key to add this mention.",
+                )
+            })?;
+        let key = CommandKey::new(key.to_owned()).map_err(|_| {
+            BusinessError::invalid(
+                "IDEMPOTENCY_KEY_REQUIRED",
+                "Provide a command key to add this mention.",
+            )
+        })?;
         let input = read_action_body(request).await.map_err(|error| {
             if error.code == "REQUEST_TOO_LARGE" {
                 error
@@ -1313,9 +1486,16 @@ async fn write_suggestion(
         {
             return Err(missing());
         }
+        let key_message = if suggestion_id.is_some() {
+            "Provide a command key to decide this suggestion."
+        } else {
+            "Provide a command key to request this suggestion."
+        };
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
-            .map(CommandKey::new)
-            .transpose()?;
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED", key_message))?;
+        let key = CommandKey::new(key.to_owned())
+            .map_err(|_| BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED", key_message))?;
         let invalid = if suggestion_id.is_some() {
             decision_input_invalid
         } else {
@@ -1513,6 +1693,137 @@ mod wire_parity_tests {
     use super::*;
     use crate::domain::record_context::RecordView;
     use crate::domain::record_registry::RegistryPage;
+    use erpx_platform_runtime_server::public::http_support::Body;
+    use std::sync::Mutex;
+
+    struct PlanBackend;
+
+    impl RecordsRegistryHttpBackend for PlanBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: RecordsRegistryHttpRequest<'a>,
+        ) -> RecordsRegistryHttpFuture<'a, RecordsRegistryHttpResponse> {
+            Box::pin(async { Err(malformed()) })
+        }
+    }
+
+    struct PlanGate {
+        seen: Mutex<Vec<String>>,
+        deny: bool,
+    }
+
+    impl RecordPointGatePort for PlanGate {
+        fn authorize_point<'a>(
+            &'a self,
+            slug: &'a str,
+            actor: RecordPointActor,
+            module_id: &'a str,
+            id: &'a str,
+        ) -> RecordsRegistryHttpFuture<'a, ()> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{slug}|{}|{module_id}|{id}", actor.user_id));
+                if self.deny {
+                    Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "POINT_DENIED",
+                        "Denied.",
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    struct PlanExecutor {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl RecordPlanExecutePort for PlanExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: RecordPlanExecuteRequest<'a>,
+        ) -> RecordsRegistryHttpFuture<'a, Value> {
+            Box::pin(async move {
+                let actor = request
+                    .actor
+                    .as_ref()
+                    .map(|actor| actor.user_id.as_str())
+                    .unwrap_or_default();
+                self.seen.lock().unwrap().push(format!(
+                    "{}|{}|{}|{}|{}",
+                    request.holding_slug,
+                    request.kind,
+                    request.sql,
+                    serde_json::to_string(request.values).unwrap(),
+                    actor
+                ));
+                Ok(serde_json::json!([{"id": "rec-1"}]))
+            })
+        }
+    }
+
+    fn plan_state(
+        gate: Option<Arc<dyn RecordPointGatePort>>,
+        executor: Option<Arc<dyn RecordPlanExecutePort>>,
+    ) -> Arc<RecordsRegistryHttpState> {
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            ("holding.erpxbrowser.test".to_owned(), "acme".to_owned()),
+            RecordsRegistryHttpTarget {
+                host: "holding.erpxbrowser.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(PlanBackend),
+            },
+        );
+        Arc::new(RecordsRegistryHttpState {
+            targets,
+            point_gate: gate,
+            plan_executor: executor,
+        })
+    }
+
+    fn plan_request(body: &Value) -> Request {
+        Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/records/command-plan")
+            .header("host", "holding.erpxbrowser.test")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_string(body).unwrap()))
+            .unwrap()
+    }
+
+    async fn plan_call(
+        state: Arc<RecordsRegistryHttpState>,
+        slug: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let response = plan_read(State(state), Path(slug.to_owned()), plan_request(body)).await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn row_plan_body() -> Value {
+        serde_json::json!({
+            "kind": crate::adapters::native_records_read_sql::RD_WORKSPACE_RECORD_COMPANY,
+            "values": ["operations", "rec-1", "company-1"],
+            "actorContext": {
+                "userId": "actor-1",
+                "assignmentId": "assign-1",
+                "role": "recruiter",
+                "companyId": "company-1",
+                "modules": ["operations"],
+                "permissions": ["records.read"]
+            }
+        })
+    }
 
     fn keys(value: &Value) -> Vec<&str> {
         let mut names = value
@@ -2003,4 +2314,256 @@ mod wire_parity_tests {
             assert_eq!(status(kind), expected);
         }
     }
+
+    #[tokio::test]
+    async fn plan_executes_with_full_payload_after_the_point_gate() {
+        let gate = Arc::new(PlanGate {
+            seen: Mutex::new(Vec::new()),
+            deny: false,
+        });
+        let executor = Arc::new(PlanExecutor {
+            seen: Mutex::new(Vec::new()),
+        });
+        let state = plan_state(Some(gate.clone()), Some(executor.clone()));
+        let (status, body) = plan_call(state, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"]["rows"],
+            serde_json::json!([{"id": "rec-1"}])
+        );
+        assert!(body["data"]["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("SELECT module_id"));
+        assert_eq!(
+            body["data"]["statements"][0]["values"],
+            serde_json::json!(["operations", "rec-1", "company-1"])
+        );
+        assert_eq!(
+            gate.seen.lock().unwrap().as_slice(),
+            ["acme|actor-1|operations|rec-1"]
+        );
+        let seen = executor.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(
+            seen[0].starts_with(
+                "acme|records_rd_workspace_record_company|SELECT module_id"
+            ),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[0].ends_with(r#"|["operations","rec-1","company-1"]|actor-1"#),
+            "{}",
+            seen[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_execution_never_precedes_gate_target_or_kind_checks() {
+        let gate = Arc::new(PlanGate {
+            seen: Mutex::new(Vec::new()),
+            deny: true,
+        });
+        let executor = Arc::new(PlanExecutor {
+            seen: Mutex::new(Vec::new()),
+        });
+        let state = plan_state(Some(gate.clone()), Some(executor.clone()));
+        let (status, body) = plan_call(state.clone(), "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "POINT_DENIED");
+        assert_eq!(gate.seen.lock().unwrap().len(), 1);
+        assert!(executor.seen.lock().unwrap().is_empty());
+
+        let (status, body) = plan_call(state.clone(), "other", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        assert!(executor.seen.lock().unwrap().is_empty());
+
+        let unknown = serde_json::json!({"kind": "records_rd_unknown", "values": []});
+        let (status, _) = plan_call(state.clone(), "acme", &unknown).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(executor.seen.lock().unwrap().is_empty());
+
+        let gateless = plan_state(None, Some(executor.clone()));
+        let (status, body) = plan_call(gateless, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "RECORDS_POINT_GATE_UNAVAILABLE");
+        assert!(executor.seen.lock().unwrap().is_empty());
+    }
+
+    struct ObjectExecutor {
+        seen: Mutex<Vec<String>>,
+        reply: Value,
+    }
+
+    impl RecordPlanExecutePort for ObjectExecutor {
+        fn execute_plan<'a>(
+            &'a self,
+            request: RecordPlanExecuteRequest<'a>,
+        ) -> RecordsRegistryHttpFuture<'a, Value> {
+            Box::pin(async move {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}|{}", request.kind, request.sql));
+                Ok(self.reply.clone())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_guard_executes_and_merges_allowed_rows() {
+        let executor = Arc::new(ObjectExecutor {
+            seen: Mutex::new(Vec::new()),
+            reply: serde_json::json!({"rows": [{"allowed": true}]}),
+        });
+        let state = plan_state(None, Some(executor.clone()));
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::native_records_guard_sql::GUARD_EMPLOYEE_REQUEST_VERSION,
+            "values": ["rec-1", "company-1", 2, "draft", 1],
+            "actorContext": {
+                "userId": "actor-1",
+                "assignmentId": "assign-1",
+                "role": "recruiter",
+                "companyId": "company-1",
+                "modules": ["talent"],
+                "permissions": ["records.read"]
+            }
+        });
+        let (status, body) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["rows"][0]["allowed"], true);
+        assert!(
+            body["data"]["statements"][0]["sql"]
+                .as_str()
+                .unwrap()
+                .starts_with("EXISTS(SELECT 1")
+        );
+        let seen = executor.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with(
+            "records_guard_employee_request_version|EXISTS(SELECT 1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn plan_fragment_kind_stays_plan_only_with_executor_mounted() {
+        let executor = Arc::new(ObjectExecutor {
+            seen: Mutex::new(Vec::new()),
+            reply: serde_json::json!({"rows": [{"id": "rec-1"}]}),
+        });
+        let state = plan_state(None, Some(executor.clone()));
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::talent_record_scope::FRAG_TALENT_SOURCE_RECORDS,
+            "values": ["company-1", null, "dept-1", "assignment-1", "user-1", "recruiter", "assignment-1", "user-1", "recruiter"],
+            "actorContext": {
+                "userId": "user-1",
+                "assignmentId": "assignment-1",
+                "role": "recruiter",
+                "companyId": "company-1",
+                "departmentId": "dept-1",
+                "modules": ["talent"],
+                "permissions": ["records.read"]
+            }
+        });
+        let (status, body) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["data"]["statements"][0]["sql"].is_string());
+        assert!(body["data"].get("rows").is_none(), "{}", body["data"]);
+        assert!(executor.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_executor_affected_reply_merges_into_data() {
+        let executor = Arc::new(ObjectExecutor {
+            seen: Mutex::new(Vec::new()),
+            reply: serde_json::json!({"affected": 3}),
+        });
+        let state = plan_state(None, Some(executor.clone()));
+        let (status, body) = plan_call(state, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "RECORDS_POINT_GATE_UNAVAILABLE");
+
+        let gated = Arc::new(PlanGate {
+            seen: Mutex::new(Vec::new()),
+            deny: false,
+        });
+        let state = plan_state(Some(gated), Some(executor.clone()));
+        let (status, body) = plan_call(state, "acme", &row_plan_body()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["affected"], 3);
+        assert!(body["data"].get("rows").is_none());
+    }
+
+    #[tokio::test]
+    async fn plan_without_executor_keeps_the_plan_only_reply() {
+        let state = plan_state(None, None);
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::native_records_read_sql::RD_EMPLOYEE_REQUEST_ROW,
+            "values": ["rec-1", "company-1"],
+            "actorContext": {
+                "userId": "actor-1",
+                "assignmentId": "assign-1",
+                "role": "recruiter",
+                "companyId": "company-1",
+                "modules": ["talent"],
+                "permissions": ["records.read"]
+            }
+        });
+        let (status, body) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({"statements": [{"sql": "SELECT * FROM employee_requests WHERE id=? AND company_id=?", "values": ["rec-1", "company-1"]}]})
+        );
+    }
+    #[tokio::test]
+    async fn plan_requires_actor_context_for_every_kind() {
+        let state = plan_state(None, None);
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::native_records_read_sql::RD_EMPLOYEE_REQUEST_ROW,
+            "values": ["rec-1", "company-1"]
+        });
+        let (status, _) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn plan_rejects_runtime_predicate_and_module_count() {
+        let state = plan_state(None, None);
+        let mut body_in = row_plan_body();
+        body_in["runtimePredicate"] = serde_json::json!("TRUE");
+        let (status, _) = plan_call(state.clone(), "acme", &body_in).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let mut body_in = row_plan_body();
+        body_in["moduleCount"] = serde_json::json!(3);
+        let (status, _) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn plan_rejects_binds_that_disagree_with_actor_context() {
+        let state = plan_state(None, None);
+        let mut body_in = row_plan_body();
+        body_in["values"] = serde_json::json!(["operations", "rec-1", "company-2"]);
+        let (status, _) = plan_call(state.clone(), "acme", &body_in).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let body_in = serde_json::json!({
+            "kind": crate::adapters::talent_record_scope::FRAG_TALENT_SOURCE_RECORDS,
+            "values": ["company-1", null, "dept-1", "assignment-1", "user-2", "recruiter", "assignment-1", "user-2", "recruiter"],
+            "actorContext": {
+                "userId": "user-1",
+                "assignmentId": "assignment-1",
+                "role": "recruiter",
+                "companyId": "company-1",
+                "departmentId": "dept-1",
+                "modules": ["talent"],
+                "permissions": ["records.read"]
+            }
+        });
+        let (status, _) = plan_call(state, "acme", &body_in).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
 }

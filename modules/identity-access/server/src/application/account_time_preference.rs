@@ -7,7 +7,7 @@
 //! opens a transaction and never touches another owner's rows.
 use crate::domain::account_time_preference::{
     TIME_PREFERENCE_CHANGE_OPERATION, TIME_PREFERENCE_RECORD_TYPE, TimePreference,
-    TimePreferenceInput, TimePreferenceWriteKind, changed, invalid, plan_change,
+    TimePreferenceInput, TimePreferenceWriteKind, invalid, plan_change,
 };
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, FailureKind, TimestampMillis,
@@ -211,11 +211,6 @@ pub async fn change_time_preference<R: TimePreferenceRepository>(
         }
     }
     Ok(result)
-}
-
-/// Fail-closed helper for adapters that must reject an optimistic version.
-pub fn changed_error() -> BusinessError {
-    changed()
 }
 
 #[cfg(test)]

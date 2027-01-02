@@ -6,6 +6,7 @@
 //! transit transfer creates its native carrier record in the same unit; later
 //! dispatch/receive/loss decisions are separate native transit commands.
 use crate::finance_journal_actor::command_actor;
+use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
@@ -14,12 +15,19 @@ use erpx_files_server::public::business_evidence::{
     PgBusinessEvidenceFiles, evidence_context, lock_business_evidence_sources, policy_fact,
 };
 use erpx_identity_access_server::public::{
-    DeviceProof,
+    AccountPolicy, DeviceProof, RequestAudience,
+    account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest, WorkPermissionRequirement,
     },
     work_context::HoldingWorkspaceRequest,
+};
+use erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode;
+use erpx_inventory_server::public::native_transfer_options::{
+    InventoryTransferOptionsHttpBackend, PgTransferOptionsReadPort, TransferOptionsActor,
+    TransferOptionsHttpFuture, TransferOptionsHttpRequest, read_transfer_options_pg,
+    unavailable as transfer_options_unavailable,
 };
 use erpx_inventory_server::public::transfers::{
     TransferAction, TransferActionInput, TransferSaveInput, TransferTransitionPlan,
@@ -398,6 +406,18 @@ struct Effects<'a, C> {
     evidence: Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
 }
 
+fn review_branch_denied(
+    action: TransferAction,
+    branch: Option<&str>,
+    target_branch_id: &str,
+    has_prepare: bool,
+) -> bool {
+    match branch {
+        None => false,
+        Some(branch) => action.review() && (branch != target_branch_id || !has_prepare),
+    }
+}
+
 async fn prepare_evidence(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -443,6 +463,8 @@ async fn prepare_evidence(
             command_id: key.to_owned(),
             binding_type: "direct_transfer_receipt".to_owned(),
             binding_id: format!("{}:{}", plan.id, plan.version),
+            linked_transit_id: None,
+            linked_transit_version: None,
         },
     )
     .await?
@@ -519,6 +541,19 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     read_transfer_transition_source(c, self.company.as_str(), branch, id, *action)
                         .await?;
                 let plan = plan_transition(&source, input, *action, &actor)?;
+                if review_branch_denied(
+                    *action,
+                    branch,
+                    source.transfer.target_branch_id.as_str(),
+                    self.current.has_permission("inventory.prepare"),
+                ) {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "TRANSFER_ACTION_FORBIDDEN",
+                        "An independent receiving inventory manager or holding finance approver must review this transfer.",
+                    )
+                    .into());
+                }
                 if *action == TransferAction::Post && source.transfer.delivery_mode != "transit" {
                     self.evidence = prepare_evidence(
                         c,
@@ -600,5 +635,243 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+fn options_missing() -> BusinessError {
+    BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn transfer_options_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => transfer_options_unavailable(),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TransferOptionsSources;
+
+impl HoldingWorkSourcePreparation for TransferOptionsSources {
+    fn prepare<'c>(
+        &'c self,
+        connection: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_commercial_authority_sources(connection).await?;
+            Ok(())
+        })
+    }
+}
+
+pub struct InventoryTransferOptionsBackend<C> {
+    pub policy: Arc<AccountPolicy>,
+    pub scopes: Arc<dyn BusinessScopeSlugs>,
+    pub authorizer: Arc<HoldingWorkAuthorizer>,
+    pub holding: HoldingId,
+    pub companies: Vec<CompanyId>,
+    pub catalogue: Arc<CommercialCatalogue>,
+    pub clock: Arc<C>,
+}
+
+impl<C> InventoryTransferOptionsBackend<C> {
+    fn resolve_company(
+        &self,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<CompanyId, BusinessError> {
+        let requested = unique_request_header(headers, "x-erpx-context-company")?;
+        if let Some(hint) = &requested {
+            if let Some(company) = self
+                .companies
+                .iter()
+                .find(|company| company.as_str() == *hint)
+            {
+                return Ok(company.clone());
+            }
+            if self.companies.len() == 1 {
+                return Ok(self.companies[0].clone());
+            }
+            if !self.companies.is_empty() {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "WORK_CONTEXT_CHANGED",
+                    "Your work role changed. Reload and review before submitting.",
+                ));
+            }
+            return Err(options_missing());
+        }
+        match self.companies.len() {
+            1 => Ok(self.companies[0].clone()),
+            0 => Err(options_missing()),
+            _ => Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            )),
+        }
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> InventoryTransferOptionsHttpBackend
+    for InventoryTransferOptionsBackend<C>
+{
+    fn options<'a>(
+        &'a self,
+        request: &'a TransferOptionsHttpRequest<'a>,
+    ) -> TransferOptionsHttpFuture<'a> {
+        Box::pin(async move {
+            let company = self.resolve_company(request.headers)?;
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(options_missing());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = HoldingWorkspaceRequest {
+                company_id: company.clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: None,
+                mutation: false,
+            };
+            let clock = self.clock.clone();
+            let holding = self.holding.clone();
+            let catalogue = self.catalogue.clone();
+            self.authorizer
+                .execute_with_sources(
+                    request.host,
+                    inbound.into_proof(),
+                    selection,
+                    WorkAuthorizationRequest {
+                        permission: "inventory.prepare".into(),
+                        module: Some("inventory".into()),
+                        destination: "inventory.transfer-options.read".into(),
+                        api: true,
+                    },
+                    TransferOptionsSources,
+                    move |connection, current| {
+                        let company = company.clone();
+                        let clock = clock.clone();
+                        let holding = holding.clone();
+                        let catalogue = catalogue.clone();
+                        Box::pin(async move {
+                            let facts =
+                                crate::inventory_initial_physical_reads::InitialPurchasedAccess {
+                                    holding,
+                                    catalogue,
+                                };
+                            if current.selection().workspace().company_id != company {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "INVENTORY_SCOPE_REQUIRED",
+                                    "Use a Company or Branch inventory assignment.",
+                                )
+                                .into());
+                            }
+                            let workspace = current.selection().workspace();
+                            let assignment = current.selection().assignment();
+                            let actor = TransferOptionsActor {
+                                user_id: current.user_id().as_str().to_owned(),
+                                assignment_id: assignment.id.as_str().to_owned(),
+                                role: assignment.role.clone(),
+                                company_id: workspace.company_id.as_str().to_owned(),
+                                branch_id: workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                department_id: workspace
+                                    .department_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                has_inventory_prepare: current.has_permission("inventory.prepare"),
+                                has_inventory_read: current.has_permission("inventory.read"),
+                            };
+                            let mode = match crate::work_probe::package_mode(
+                                "ERPX_COMMERCE_PACKAGE_ENFORCEMENT",
+                            )? {
+                                PackageEnforcementMode::Disabled => {
+                                    InventoryEnforcementMode::Disabled
+                                }
+                                PackageEnforcementMode::Shadow => {
+                                    InventoryEnforcementMode::Shadow
+                                }
+                                PackageEnforcementMode::Enforced => {
+                                    InventoryEnforcementMode::Enforced
+                                }
+                            };
+                            read_transfer_options_pg(
+                                connection,
+                                &actor,
+                                mode,
+                                clock.now(),
+                                &facts,
+                                &PgTransferOptionsReadPort::new(),
+                            )
+                            .await
+                        })
+                    },
+                )
+                .await
+                .map_err(transfer_options_business)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TransferAction, review_branch_denied};
+
+    #[test]
+    fn source_branch_reviewer_is_denied_for_post_and_reject() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(
+                review_branch_denied(action, Some("branch-source"), "branch-target", false),
+                "{action:?}"
+            );
+            assert!(
+                review_branch_denied(action, Some("branch-source"), "branch-target", true),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_branch_reviewer_without_prepare_is_denied_for_post_and_reject() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(
+                review_branch_denied(action, Some("branch-target"), "branch-target", false),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_branch_reviewer_with_prepare_is_allowed() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(!review_branch_denied(
+                action,
+                Some("branch-target"),
+                "branch-target",
+                true,
+            ));
+        }
+    }
+
+    #[test]
+    fn company_scoped_reviewer_is_allowed_without_prepare() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(!review_branch_denied(action, None, "branch-target", false));
+        }
+    }
+
+    #[test]
+    fn non_review_actions_are_not_denied_by_the_branch_rule() {
+        for action in [TransferAction::Submit, TransferAction::Cancel] {
+            assert!(!review_branch_denied(
+                action,
+                Some("branch-source"),
+                "branch-target",
+                false,
+            ));
+        }
     }
 }

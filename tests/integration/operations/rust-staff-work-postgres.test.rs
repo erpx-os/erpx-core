@@ -3,10 +3,12 @@
 #[path = "../../support/operations/rust-operations-database.rs"]
 mod fixture;
 use erpx_operations_server::public::staff_tasks::{
-    AlertPlan, ApprovalView, PgStaffTaskSources, PgStaffTasks, PostFact, ProjectFact, RouteFact,
+    AlertPlan, ApprovalView, MAX_LIST, PgStaffTaskSources, PgStaffTasks, PostFact, ProjectFact,
+    RouteFact,
     SaveTaskCommand, SaveTaskPlan, StaffTaskActor, StaffTaskFactDelegates, StaffTaskFuture,
     StaffTaskRepository, TaskReceipt, TaskScope, TransitionTaskCommand, TransitionTaskPlan,
-    list_tasks, lock_staff_task_sources, plan_transition, staff_task_work_rows, task_detail,
+    fingerprint_json, list_tasks, lock_staff_task_sources, plan_transition, staff_task_work_rows,
+    task_detail, transition_task,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
@@ -97,7 +99,7 @@ fn save_plan(key: &str, now: i64) -> SaveTaskPlan {
 #[allow(clippy::drop_non_drop)]
 #[tokio::test]
 async fn creates_transitions_and_replays_staff_tasks_with_a_ledger() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         let mut tx = serializable(&holding).await;
@@ -186,7 +188,7 @@ async fn creates_transitions_and_replays_staff_tasks_with_a_ledger() {
 
 #[tokio::test]
 async fn rejects_a_replayed_key_with_a_different_fingerprint() {
-    fixture::with_database(1, |holding| async move {
+    fixture::with_staff_work_database(1, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         let mut tx = serializable(&holding).await;
@@ -243,7 +245,7 @@ impl StaffTaskFactDelegates for SameUnitDelegates {
 
 #[tokio::test]
 async fn sources_resolve_facts_inside_the_repository_unit() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         let mut tx = serializable(&holding).await;
@@ -263,7 +265,7 @@ async fn sources_resolve_facts_inside_the_repository_unit() {
 
 #[tokio::test]
 async fn alerts_are_deduplicated_by_owner_notification_identity() {
-    fixture::with_database(1, |holding| async move {
+    fixture::with_staff_work_database(1, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         sqlx::raw_sql(
@@ -396,7 +398,7 @@ impl StaffTaskFactDelegates for WorkDelegates {
 
 #[tokio::test]
 async fn staff_task_work_rows_scope_actions_and_blocked_over_postgres() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         sqlx::raw_sql(
             "INSERT INTO staff_projects(id,company_id,title,owner_user_id,version,created_at,updated_at) VALUES\
@@ -561,7 +563,7 @@ impl StaffTaskFactDelegates for PostDelegates {
 
 #[tokio::test]
 async fn work_rows_skip_unreadable_post_tasks_and_derive_service_route_flag() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         sqlx::raw_sql(
             "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
@@ -643,6 +645,329 @@ async fn work_rows_skip_unreadable_post_tasks_and_derive_service_route_flag() {
         assert_eq!(detail.task.id, "task-post-readable");
         assert_eq!(detail.task.source_post_id.as_deref(), Some("post-readable"));
 
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn project_history_gate_excludes_newer_project_rows_and_preserves_visible_overflow() {
+    fixture::with_staff_work_database(2, |holding| async move {
+        migrate(&holding).await;
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,title,owner_user_id,version,created_at,updated_at) VALUES\
+             ('proj-1','company','Website relaunch','proj-owner',1,0,0);\
+             INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) VALUES\
+             ('task-visible','company','branch','department','Visible task','creator','worker',1790000000000,NULL,'[]','[]','ready',1,0,0);",
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) \
+             SELECT 'task-proj-'||lpad(i::text,3,'0'),'company','branch','department','Project task','creator','worker',1790000000000,'proj-1','[]','[]','ready',1,0,10000+i \
+             FROM generate_series($1,$2) AS s(i)",
+        )
+        .bind(0_i64)
+        .bind(MAX_LIST as i64)
+        .execute(holding.raw())
+        .await
+        .unwrap();
+
+        let mut tx = serializable(&holding).await;
+        lock_staff_task_sources(&mut tx).await.unwrap();
+        let mut repository = PgStaffTasks::new(&mut tx);
+        let actor = actor();
+
+        let crowded = repository.list(&actor, None).await.unwrap_err();
+        assert!(
+            matches!(
+                crowded,
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    erpx_platform_shared_server::public::BusinessError {
+                        code: "TASK_LIST_LIMIT",
+                        ..
+                    }
+                )
+            ),
+            "ungated project history crowds out the ordinary task: {crowded:?}"
+        );
+
+        repository.set_project_history(false);
+        let rows = repository.list(&actor, None).await.unwrap();
+        assert_eq!(rows.len(), 1, "excluded project rows stay out of the ordinary list");
+        assert_eq!(rows[0].id, "task-visible");
+        assert!(
+            repository.list(&actor, Some("proj-1")).await.unwrap().is_empty(),
+            "history=false explicit project filter never exposes denied project tasks"
+        );
+
+        let connection = repository.connection().unwrap();
+        sqlx::query(
+            "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) \
+             SELECT 'task-vis-'||lpad(i::text,3,'0'),'company','branch','department','Visible task','creator','worker',1790000000000,NULL,'[]','[]','ready',1,0,20000+i \
+             FROM generate_series($1,$2) AS s(i)",
+        )
+        .bind(1_i64)
+        .bind(MAX_LIST as i64)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+        let overflow = repository.list(&actor, None).await.unwrap_err();
+        assert!(
+            matches!(
+                overflow,
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    erpx_platform_shared_server::public::BusinessError {
+                        code: "TASK_LIST_LIMIT",
+                        ..
+                    }
+                )
+            ),
+            "visible overflow still refuses: {overflow:?}"
+        );
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+fn approver_actor() -> StaffTaskActor {
+    let mut actor = actor();
+    actor.user_id = "approver".into();
+    actor.assignment_id = "assignment-approver".into();
+    actor
+}
+
+struct DecisionDelegates {
+    actor_user_id: String,
+    actor_assignment_id: String,
+    actor_role: String,
+}
+
+impl StaffTaskFactDelegates for DecisionDelegates {
+    fn same_person<'a>(
+        &'a mut self,
+        unit: Option<&'a mut sqlx::PgConnection>,
+        actor: &'a StaffTaskActor,
+        user_id: &'a str,
+    ) -> StaffTaskFuture<'a, bool, erpx_platform_shared_server::public::BusinessError> {
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Ok(actor.user_id == user_id);
+            };
+            Ok(sqlx::query_scalar::<_, bool>("SELECT iam_same_person($1, $2, $3)")
+                .bind(user_id)
+                .bind(&actor.user_id)
+                .bind(&actor.company_id)
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap())
+        })
+    }
+
+    fn approval_view<'a>(
+        &'a mut self,
+        _unit: Option<&'a mut sqlx::PgConnection>,
+        actor: &'a StaffTaskActor,
+        task: &'a erpx_operations_server::public::staff_tasks::TaskRow,
+    ) -> StaffTaskFuture<'a, ApprovalView, erpx_platform_shared_server::public::BusinessError> {
+        Box::pin(async move {
+            let phase = match task.state.as_str() {
+                "completion_approval" => Some("completion".to_owned()),
+                "start_approval" => Some("start".to_owned()),
+                _ => None,
+            };
+            let can_decide = task.completion_approvers().is_ok_and(|users| {
+                users.iter().any(|user| user == &actor.user_id)
+            }) && task.state == "completion_approval";
+            Ok(ApprovalView {
+                state: "pending".into(),
+                phase,
+                can_decide,
+                blocked_reason: None,
+                steps: serde_json::json!([
+                    {"state": "pending", "approverName": "Olga Approver"}
+                ]),
+            })
+        })
+    }
+
+    fn prepare_decision<'a>(
+        &'a mut self,
+        _unit: Option<&'a mut sqlx::PgConnection>,
+        _key: &'a str,
+        task: &'a erpx_operations_server::public::staff_tasks::TaskRow,
+        approve: bool,
+        _note: &'a str,
+        _expected_version: i64,
+    ) -> StaffTaskFuture<
+        'a,
+        erpx_operations_server::public::staff_tasks::DecisionFact,
+        erpx_platform_shared_server::public::BusinessError,
+    > {
+        Box::pin(async move {
+            let phase = if task.state == "completion_approval" {
+                "completion"
+            } else {
+                "start"
+            };
+            let final_decision = approve
+                && !self.actor_assignment_id.is_empty()
+                && !self.actor_role.is_empty()
+                && task
+                    .completion_approvers()
+                    .is_ok_and(|users| users.iter().any(|user| user == &self.actor_user_id));
+            Ok(erpx_operations_server::public::staff_tasks::DecisionFact {
+                phase: phase.into(),
+                final_decision,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn decides_staff_task_approval_and_refuses_unauthorized_decision() {
+    fixture::with_staff_work_database(2, |holding| async move {
+        migrate(&holding).await;
+        sqlx::raw_sql(
+            "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) VALUES\
+             ('task-decide','company','branch','department','Decided task','creator','worker',1790000000000,NULL,'[]','[\"approver\"]','completion_approval',2,0,100);",
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        let now = NOW.load(Ordering::SeqCst);
+        let mut tx = serializable(&holding).await;
+        lock_staff_task_sources(&mut tx).await.unwrap();
+        let mut repository = PgStaffTasks::new(&mut tx);
+        let approver = approver_actor();
+        let mut sources = PgStaffTaskSources::new(DecisionDelegates {
+            actor_user_id: approver.user_id.clone(),
+            actor_assignment_id: approver.assignment_id.clone(),
+            actor_role: "manager".into(),
+        });
+        let input = TransitionTaskCommand {
+            action: erpx_operations_server::public::staff_tasks::TaskAction::Approve,
+            expected_version: 2,
+            note: String::new(),
+            attachment_set_ids: Vec::new(),
+        };
+        let creator = actor();
+        let refused = transition_task(
+            &creator,
+            &mut repository,
+            &mut sources,
+            "task-decide",
+            &input,
+            "key-decide",
+            now,
+        )
+        .await
+        .unwrap_err();
+        match refused {
+            erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "TASK_ACTION_UNAVAILABLE");
+            }
+            erpx_platform_runtime_server::public::postgres::PgTransactionError::Persistence(_) => {
+                panic!("unauthorized decision must refuse with a business error")
+            }
+        }
+        let unchanged = repository
+            .task(&creator, "task-decide", now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (unchanged.state.as_str(), unchanged.version),
+            ("completion_approval", 2)
+        );
+        assert!(
+            repository
+                .stored_receipt("key-decide")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let decided = transition_task(
+            &approver,
+            &mut repository,
+            &mut sources,
+            "task-decide",
+            &input,
+            "key-decide",
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(decided, TaskReceipt::new("task-decide", "completed", 3));
+        let readback = repository
+            .task(&approver, "task-decide", now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (readback.state.as_str(), readback.version),
+            ("completed", 3)
+        );
+        let stored = repository
+            .stored_receipt("key-decide")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.operation, "task.approve");
+        assert_eq!(stored.company_id, "company");
+        assert_eq!(stored.branch_id.as_deref(), Some("branch"));
+        assert_eq!(stored.department_id.as_deref(), Some("department"));
+        assert_eq!(stored.actor_id, "approver");
+        assert_eq!(
+            stored.request_fingerprint,
+            fingerprint_json("task.approve", "task-decide", &input).unwrap()
+        );
+        let replayed = transition_task(
+            &approver,
+            &mut repository,
+            &mut sources,
+            "task-decide",
+            &input,
+            "key-decide",
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, TaskReceipt::new("task-decide", "completed", 3));
+        let after_replay = repository
+            .task(&approver, "task-decide", now)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (after_replay.state.as_str(), after_replay.version),
+            ("completed", 3)
+        );
+        let audit: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE record_id='task-decide'")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE aggregate_id='task-decide'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!((audit, outbox), (1, 1));
+        let audit_assignment: String = sqlx::query_scalar(
+            "SELECT assignment_id FROM audit_events WHERE record_id='task-decide'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(audit_assignment, "assignment-approver");
         tx.rollback().await.unwrap();
     })
     .await;

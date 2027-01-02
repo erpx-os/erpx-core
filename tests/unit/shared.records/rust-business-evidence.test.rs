@@ -141,6 +141,8 @@ fn request(ids: Vec<String>) -> BusinessEvidenceRequest {
         command_id: "original-command".into(),
         binding_type: "stock_count_submission".into(),
         binding_id: "count-submit-original-command".into(),
+        linked_transit_id: None,
+        linked_transit_version: None,
     }
 }
 #[tokio::test]

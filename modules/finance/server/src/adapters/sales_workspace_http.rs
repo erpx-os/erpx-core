@@ -5,13 +5,17 @@
 //! permission, Company/branch/department authority and the serializable
 //! owner unit (including `lock_sales_workspace_sources`) remain
 //! composition responsibilities supplied through the backend trait; the
-//! router never mints a session, actor, Company scope or permission.
+//! router never mints a session, actor, Company scope or permission. The
+//! backend returns that authorized read context with the data as the
+//! route's `context`; the router validates it fail-closed against the
+//! registered target Company and never grants a permission itself.
 use crate::adapters::sales_workspace::{SalesWorkspace, SalesWorkspaceQuery};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{future::Future, pin::Pin, sync::Arc};
 
@@ -25,22 +29,31 @@ pub struct FinanceSalesWorkspaceHttpRequest<'a> {
     pub query: SalesWorkspaceQuery,
 }
 
+pub struct FinanceSalesWorkspaceHttpResponse {
+    pub data: SalesWorkspace,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The backend
 /// resolves the full selected WorkContext (including `finance.read`, the
 /// Company/branch/department scope and `commerce.read` for the
 /// quotations/orders tabs), locks the workspace sources, and runs
 /// `read_sales_workspace` on that unit, supplying the Commerce
-/// sales-documents port when `commerce.read` is held.
+/// sales-documents port when `commerce.read` is held. The returned data
+/// is the route's `data` payload and the returned context is the route's
+/// `context` envelope, built by composition from that same authorized
+/// work context.
 pub trait FinanceSalesWorkspaceHttpBackend: Send + Sync {
     fn sales_workspace<'a>(
         &'a self,
         request: FinanceSalesWorkspaceHttpRequest<'a>,
-    ) -> FinanceSalesWorkspaceHttpFuture<'a, SalesWorkspace>;
+    ) -> FinanceSalesWorkspaceHttpFuture<'a, FinanceSalesWorkspaceHttpResponse>;
 }
 
 pub struct FinanceSalesWorkspaceHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -56,7 +69,7 @@ pub enum FinanceSalesOriginPolicy {
 }
 
 pub struct FinanceSalesWorkspaceHttpState {
-    targets: BTreeMap<(String, String), FinanceSalesWorkspaceHttpTarget>,
+    targets: BTreeMap<(String, String, String), FinanceSalesWorkspaceHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -122,7 +135,7 @@ fn parse_query(raw: Option<&str>) -> Result<SalesWorkspaceQuery, BusinessError> 
         let (key, value) = pair.split_once('=').ok_or_else(query_invalid)?;
         let key = percent_decode(key).ok_or_else(query_invalid)?;
         let value = percent_decode(value).ok_or_else(query_invalid)?;
-        if value.len() > 2000
+        if value.chars().count() > 2000
             || value.chars().any(char::is_control)
             || key.chars().any(char::is_control)
             || !seen.insert(key.clone())
@@ -191,6 +204,59 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_SALES_WORKSPACE_CONTEXT_INVALID",
+        "The Finance sales workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value, company_id: &str) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    if context["companyId"] != company_id {
+        return Err(context_invalid());
+    }
+    Ok(())
+}
+
+fn envelope(
+    response: FinanceSalesWorkspaceHttpResponse,
+    company_id: &str,
+) -> Result<Value, BusinessError> {
+    authorized_context(&response.context, company_id)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -218,7 +284,8 @@ impl FinanceSalesWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -228,7 +295,14 @@ impl FinanceSalesWorkspaceHttpState {
                 || target.host.contains(':')
                 || !valid_origin(&target.origin, &target.host, policy)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -250,10 +324,40 @@ impl FinanceSalesWorkspaceHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                    });
+                }
+                target
+            }
+        };
         let origin = unique_header(headers, "origin")?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
@@ -272,7 +376,7 @@ impl FinanceSalesWorkspaceHttpState {
             .sales_workspace_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(body) => bounded(body),
             Err(error) => error_response(error),
         }
     }
@@ -282,10 +386,10 @@ impl FinanceSalesWorkspaceHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<SalesWorkspace, BusinessError> {
+    ) -> Result<Value, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         let query = parse_query(query_raw)?;
-        target
+        let response = target
             .target
             .backend
             .sales_workspace(FinanceSalesWorkspaceHttpRequest {
@@ -294,7 +398,8 @@ impl FinanceSalesWorkspaceHttpState {
                 headers,
                 query,
             })
-            .await
+            .await?;
+        envelope(response, &target.target.company_id)
     }
 }
 
@@ -385,7 +490,7 @@ mod tests {
         fn sales_workspace<'a>(
             &'a self,
             _request: FinanceSalesWorkspaceHttpRequest<'a>,
-        ) -> FinanceSalesWorkspaceHttpFuture<'a, SalesWorkspace> {
+        ) -> FinanceSalesWorkspaceHttpFuture<'a, FinanceSalesWorkspaceHttpResponse> {
             Box::pin(async {
                 Err(BusinessError::new(
                     FailureKind::Unavailable,
@@ -400,6 +505,7 @@ mod tests {
         FinanceSalesWorkspaceHttpTarget {
             host: "acme.example.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: origin.to_owned(),
             backend: Arc::new(RejectingBackend),
         }
@@ -427,6 +533,12 @@ mod tests {
             error.code,
             "FINANCE_SALES_WORKSPACE_HTTP_CONFIGURATION_INVALID"
         );
+        let mut beacon = target("https://acme.example.com");
+        beacon.company_id = "beacon-co".to_owned();
+        assert!(
+            FinanceSalesWorkspaceHttpState::new(vec![target("https://acme.example.com"), beacon])
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -452,16 +564,30 @@ mod tests {
     /// Echoes the parsed query and mirrors the sibling workspace shape:
     /// quotations/orders without `commerce.read` return `page: null` with
     /// `permissionRequired: "commerce.read"` (TS `salesWorkspace` parity).
-    struct EchoBackend;
+    fn fake_authorized_context() -> Value {
+        serde_json::json!({
+            "companyId": "acme-co",
+            "permissions": ["finance.read", "finance.write", "finance.approve"],
+            "role": "accountant",
+            "userId": "user-1",
+        })
+    }
+
+    struct EchoBackend {
+        context: Option<Value>,
+    }
 
     impl FinanceSalesWorkspaceHttpBackend for EchoBackend {
         fn sales_workspace<'a>(
             &'a self,
             request: FinanceSalesWorkspaceHttpRequest<'a>,
-        ) -> FinanceSalesWorkspaceHttpFuture<'a, SalesWorkspace> {
+        ) -> FinanceSalesWorkspaceHttpFuture<'a, FinanceSalesWorkspaceHttpResponse> {
+            let context = self.context.clone().unwrap_or_else(fake_authorized_context);
             Box::pin(async move {
                 let commerce_denied = matches!(request.query.tab.as_str(), "quotations" | "orders");
-                Ok(SalesWorkspace {
+                Ok(FinanceSalesWorkspaceHttpResponse {
+                    context,
+                    data: SalesWorkspace {
                     query: request.query,
                     summary: vec![serde_json::json!({
                         "currency": "THB",
@@ -483,6 +609,7 @@ mod tests {
                         })
                     },
                     permission_required: commerce_denied.then(|| "commerce.read".to_owned()),
+                    },
                 })
             })
         }
@@ -494,6 +621,7 @@ mod tests {
         FinanceSalesWorkspaceHttpState::new(vec![FinanceSalesWorkspaceHttpTarget {
             host: "acme.example.com".to_owned(),
             holding_slug: "acme".to_owned(),
+            company_id: "acme-co".to_owned(),
             origin: "https://acme.example.com".to_owned(),
             backend,
         }])
@@ -520,8 +648,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn routes_by_context_company_and_rejects_closed() {
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers =
+                request_headers(Some("acme.example.com"), Some("https://acme.example.com"));
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let state = FinanceSalesWorkspaceHttpState::new(vec![
+            FinanceSalesWorkspaceHttpTarget {
+                host: "acme.example.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+                company_id: "acme-co".to_owned(),
+                origin: "https://acme.example.com".to_owned(),
+                backend: Arc::new(EchoBackend { context: None }),
+            },
+            FinanceSalesWorkspaceHttpTarget {
+                host: "acme.example.com".to_owned(),
+                holding_slug: "acme".to_owned(),
+                company_id: "beacon-co".to_owned(),
+                origin: "https://acme.example.com".to_owned(),
+                backend: Arc::new(RejectingBackend),
+            },
+        ])
+        .unwrap();
+        let (status, _headers, _body) = body_text(
+            state
+                .sales_workspace(&company_headers(Some("acme-co")), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _headers, body) = body_text(
+            state
+                .sales_workspace(&company_headers(Some("beacon-co")), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"FINANCE_SALES_WORKSPACE_UNAVAILABLE","message":"The sales workspace is unavailable."}}"#
+        );
+        let (status, _headers, body) = body_text(
+            state
+                .sales_workspace(&company_headers(Some("other-co")), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed. Reload and review before submitting."}}"#
+        );
+        let (status, _headers, body) = body_text(
+            state
+                .sales_workspace(&company_headers(None), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"WORK_COMPANY_REQUIRED","message":"Select the Company before reading this Holding workspace."}}"#
+        );
+    }
+
+    #[tokio::test]
     async fn success_pins_exact_body_and_no_store_headers() {
-        let state = state_with(Arc::new(EchoBackend));
+        let state = state_with(Arc::new(EchoBackend { context: None }));
         let (status, headers, body) = body_text(
             state
                 .sales_workspace(
@@ -535,7 +732,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"data":{"page":{"hasMore":false,"items":[{"id":"inv-1"}],"nextCursor":null,"previousCursor":null},"permissionRequired":null,"query":{"q":"","status":"","tab":"invoices"},"received":[{"currency":"THB","received_minor":2000}],"summary":[{"awaiting_minor":1500,"currency":"THB","overdue_minor":500}]}}"#
+            r#"{"context":{"companyId":"acme-co","permissions":["finance.read","finance.write","finance.approve"],"role":"accountant","userId":"user-1"},"data":{"page":{"hasMore":false,"items":[{"id":"inv-1"}],"nextCursor":null,"previousCursor":null},"permissionRequired":null,"query":{"q":"","status":"","tab":"invoices"},"received":[{"currency":"THB","received_minor":2000}],"summary":[{"awaiting_minor":1500,"currency":"THB","overdue_minor":500}]}}"#
         );
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -544,7 +741,7 @@ mod tests {
 
     #[tokio::test]
     async fn commerce_denied_tab_pins_exact_body() {
-        let state = state_with(Arc::new(EchoBackend));
+        let state = state_with(Arc::new(EchoBackend { context: None }));
         let (status, _headers, body) = body_text(
             state
                 .sales_workspace(
@@ -558,7 +755,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"data":{"page":null,"permissionRequired":"commerce.read","query":{"currency":"THB","q":"acme","status":"open","tab":"quotations"},"received":[{"currency":"THB","received_minor":2000}],"summary":[{"awaiting_minor":1500,"currency":"THB","overdue_minor":500}]}}"#
+            r#"{"context":{"companyId":"acme-co","permissions":["finance.read","finance.write","finance.approve"],"role":"accountant","userId":"user-1"},"data":{"page":null,"permissionRequired":"commerce.read","query":{"currency":"THB","q":"acme","status":"open","tab":"quotations"},"received":[{"currency":"THB","received_minor":2000}],"summary":[{"awaiting_minor":1500,"currency":"THB","overdue_minor":500}]}}"#
         );
     }
 
@@ -633,6 +830,85 @@ mod tests {
             body_text(state.sales_workspace(&duplicate, "acme", None).await).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body, query_invalid);
+    }
+
+    #[tokio::test]
+    async fn authorized_context_scope_passes_through_and_denial_fails_closed() {
+        let headers = || {
+            request_headers(Some("acme.example.com"), Some("https://acme.example.com"))
+        };
+        let scoped = serde_json::json!({
+            "companyId": "acme-co",
+            "permissions": ["finance.read"],
+            "role": "treasurer",
+            "userId": "user-9",
+        });
+        let state = state_with(Arc::new(EchoBackend {
+            context: Some(scoped.clone()),
+        }));
+        let (status, _headers, body) = body_text(state.sales_workspace(&headers(), "acme", None).await).await;
+        assert_eq!(status, StatusCode::OK);
+        let envelope: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(envelope["context"], scoped);
+        assert_eq!(envelope["data"]["page"]["items"][0]["id"], "inv-1");
+
+        let denied = r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#;
+        let state = state_with(Arc::new(EchoBackend {
+            context: Some(serde_json::json!({
+                "companyId": "acme-co",
+                "permissions": ["finance.write"],
+                "role": "treasurer",
+                "userId": "user-9",
+            })),
+        }));
+        let (status, _headers, body) = body_text(state.sales_workspace(&headers(), "acme", None).await).await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+        assert!(!body.contains("\"data\""));
+        assert!(!body.contains("\"context\""));
+
+        let state = state_with(Arc::new(EchoBackend {
+            context: Some(serde_json::json!({
+                "companyId": "acme-co",
+                "permissions": [],
+                "role": "treasurer",
+                "userId": "user-9",
+            })),
+        }));
+        let (status, _headers, body) = body_text(state.sales_workspace(&headers(), "acme", None).await).await;
+        assert_eq!((status, body.as_str()), (StatusCode::FORBIDDEN, denied));
+        assert!(!body.contains("\"data\""));
+        assert!(!body.contains("\"context\""));
+
+        let invalid = r#"{"error":{"code":"FINANCE_SALES_WORKSPACE_CONTEXT_INVALID","message":"The Finance sales workspace context is unavailable."}}"#;
+        for context in [
+            serde_json::json!({"companyId": "other-co", "permissions": ["finance.read"], "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"permissions": ["finance.read"], "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read"], "role": "", "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read"], "role": "treasurer"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": "finance.read", "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": [7], "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "role": "treasurer", "userId": "user-9"}),
+            Value::Null,
+            serde_json::json!("finance.read"),
+            serde_json::json!(["finance.read"]),
+            serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read", ""], "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read", 7], "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"companyId": 7, "permissions": ["finance.read"], "role": "treasurer", "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read"], "role": 7, "userId": "user-9"}),
+            serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read"], "role": "treasurer", "userId": ""}),
+        ] {
+            let state = state_with(Arc::new(EchoBackend {
+                context: Some(context),
+            }));
+            let (status, _headers, body) =
+                body_text(state.sales_workspace(&headers(), "acme", None).await).await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::SERVICE_UNAVAILABLE, invalid)
+            );
+            assert!(!body.contains("\"data\""));
+            assert!(!body.contains("\"context\""));
+        }
     }
 
     #[test]

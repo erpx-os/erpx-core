@@ -108,10 +108,6 @@ pub fn positive_integer(value: i64) -> Result<(), BusinessError> {
     Ok(())
 }
 
-fn digits(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
-}
-
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
@@ -147,12 +143,18 @@ pub fn billing_month(now: i64) -> String {
 
 /// `monthBounds(month)`: the exact Bangkok month interval in UTC millis.
 pub fn month_bounds(month: &str) -> Result<(i64, i64), BusinessError> {
-    let bytes = month.as_bytes();
-    if bytes.len() != 7 || bytes[4] != b'-' || !digits(&month[..4]) || !digits(&month[5..]) {
+    let chars: Vec<char> = month.chars().collect();
+    if chars.len() != 7
+        || chars[4] != '-'
+        || !chars[..4].iter().all(|character| character.is_ascii_digit())
+        || !chars[5..].iter().all(|character| character.is_ascii_digit())
+    {
         return Err(month_invalid());
     }
-    let year: i64 = month[..4].parse().map_err(|_| month_invalid())?;
-    let month_number: i64 = month[5..].parse().map_err(|_| month_invalid())?;
+    let year_text: String = chars[..4].iter().collect();
+    let month_text: String = chars[5..].iter().collect();
+    let year: i64 = year_text.parse().map_err(|_| month_invalid())?;
+    let month_number: i64 = month_text.parse().map_err(|_| month_invalid())?;
     if !(1..=12).contains(&month_number) {
         return Err(month_invalid());
     }
@@ -168,12 +170,11 @@ pub fn month_bounds(month: &str) -> Result<(i64, i64), BusinessError> {
 }
 
 pub fn currency_valid(currency: &str) -> bool {
-    let bytes = currency.as_bytes();
-    bytes.len() == 3 && bytes.iter().all(u8::is_ascii_uppercase)
+    currency.chars().count() == 3 && currency.chars().all(|character| character.is_ascii_uppercase())
 }
 
 pub fn digest_valid(digest: &str) -> bool {
-    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    digest.chars().count() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,6 +312,16 @@ pub struct AiGatewayRow {
     pub reconciled_at: Option<i64>,
 }
 
+fn spend_fits(policy: &AiPolicyFacts) -> bool {
+    positive_integer(policy.monthly_reserved_or_verified_satang).is_ok()
+        && positive_integer(policy.reservation_satang).is_ok()
+        && positive_integer(policy.monthly_spend_cap_satang).is_ok()
+        && policy
+            .monthly_reserved_or_verified_satang
+            .checked_add(policy.reservation_satang)
+            .is_some_and(|total| total <= policy.monthly_spend_cap_satang)
+}
+
 /// The retained reservation eligibility predicate. The retained TypeScript
 /// reservation still consumes this decision until `ai-transport` moves.
 pub fn reservation_allowed(
@@ -326,9 +337,7 @@ pub fn reservation_allowed(
         && !already_reserved
         && (policy.platform_enabled || funding != "erpx")
         && policy.monthly_requests < policy.monthly_request_limit
-        && (funding != "erpx"
-            || policy.monthly_reserved_or_verified_satang + policy.reservation_satang
-                <= policy.monthly_spend_cap_satang)
+        && (funding != "erpx" || spend_fits(policy))
 }
 
 #[cfg(test)]
@@ -368,6 +377,17 @@ mod tests {
         };
         assert!(!reservation_allowed(Some(&policy), "erpx", true, false));
         assert!(reservation_allowed(Some(&policy), "byok", true, false));
+        assert!(reservation_allowed(Some(&policy), "local", true, false));
+        assert!(!reservation_allowed(
+            Some(&AiPolicyFacts {
+                platform_enabled: true,
+                monthly_requests: 10,
+                ..policy.clone()
+            }),
+            "local",
+            true,
+            false
+        ));
         assert!(!reservation_allowed(Some(&policy), "byok", false, false));
         assert!(!reservation_allowed(Some(&policy), "byok", true, true));
         assert!(!reservation_allowed(
@@ -387,6 +407,95 @@ mod tests {
                 ..policy
             }),
             "erpx",
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn local_byok_reservation_allowed_blocks_at_global_limit() {
+        let at_limit = AiPolicyFacts {
+            platform_enabled: true,
+            monthly_request_limit: 10,
+            monthly_spend_cap_satang: 100,
+            reservation_satang: 10,
+            updated_by: "owner".into(),
+            updated_at: 42,
+            monthly_requests: 10,
+            monthly_reserved_or_verified_satang: 0,
+            pending_platform_cost_requests: 0,
+        };
+        for funding in ["local", "byok", "erpx"] {
+            assert!(!reservation_allowed(Some(&at_limit), funding, true, false));
+        }
+        let below = AiPolicyFacts {
+            monthly_requests: 9,
+            ..at_limit
+        };
+        assert!(reservation_allowed(Some(&below), "local", true, false));
+        assert!(reservation_allowed(Some(&below), "byok", true, false));
+    }
+
+    #[test]
+    fn spend_check_rejects_negative_unsafe_and_overflowing_inputs() {
+        let base = AiPolicyFacts {
+            platform_enabled: true,
+            monthly_request_limit: 10,
+            monthly_spend_cap_satang: 100,
+            reservation_satang: 10,
+            updated_by: "owner".into(),
+            updated_at: 42,
+            monthly_requests: 1,
+            monthly_reserved_or_verified_satang: 90,
+            pending_platform_cost_requests: 0,
+        };
+        assert!(reservation_allowed(Some(&base), "erpx", true, false));
+        for invalid in [
+            AiPolicyFacts {
+                reservation_satang: -1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: -1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_spend_cap_satang: -1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                reservation_satang: MAX_SAFE_INTEGER + 1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: MAX_SAFE_INTEGER + 1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_spend_cap_satang: MAX_SAFE_INTEGER + 1,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: MAX_SAFE_INTEGER,
+                reservation_satang: MAX_SAFE_INTEGER,
+                monthly_spend_cap_satang: MAX_SAFE_INTEGER,
+                ..base.clone()
+            },
+            AiPolicyFacts {
+                monthly_reserved_or_verified_satang: i64::MAX,
+                reservation_satang: 1,
+                monthly_spend_cap_satang: i64::MAX,
+                ..base.clone()
+            },
+        ] {
+            assert!(!reservation_allowed(Some(&invalid), "erpx", true, false));
+        }
+        assert!(reservation_allowed(
+            Some(&AiPolicyFacts {
+                reservation_satang: -1,
+                ..base
+            }),
+            "byok",
             true,
             false
         ));

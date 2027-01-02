@@ -410,9 +410,31 @@ async fn an_expired_previous_invitation_is_marked_expired_by_a_new_invite() {
         )
         .unwrap();
         let later = NOW + 8 * 86_400_000;
+        let expired_context = business(
+            run_issue_at(
+                &pool,
+                creator(),
+                "binding-1",
+                "invite-key-expired-context",
+                command(
+                    InvitationAction::Invite,
+                    2,
+                    "An expired work context cannot issue.",
+                ),
+                later,
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(expired_context.code, "WORK_CONTEXT_CHANGED");
+        let rows = invitations(&pool).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].2, "queued");
+        let mut current = creator();
+        current.expires_at = later + 60_000;
         let second = run_issue_at(
             &pool,
-            creator(),
+            current,
             "binding-1",
             "invite-key-2",
             command(

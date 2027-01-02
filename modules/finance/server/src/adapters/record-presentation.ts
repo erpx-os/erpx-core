@@ -5,7 +5,7 @@ import {withManufacturingInitialStockJournalRead} from '@erpx/finance-server/ada
 import {manufacturingInitialStockJournalMarked} from '@erpx/finance-server/adapters/manufacturing-initial-stock-journal-sources';
 import "server-only";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {financeDocumentFlowAccess,requireFinanceDocumentHistory,financeProductDocumentRecord,type FinanceDocumentKind} from "@erpx/finance-server/adapters/document-purchases";
 import {financeSourceAccess} from "@erpx/finance-server/adapters/source-purchases";
 import {requireFinanceCurrentAuthority} from "@erpx/finance-server/adapters/purchase-boundary";

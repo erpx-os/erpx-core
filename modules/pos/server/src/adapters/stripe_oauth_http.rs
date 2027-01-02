@@ -161,7 +161,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -170,7 +170,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -178,7 +178,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_redirect(location: &str) -> bool {
     !location.is_empty()
-        && location.len() <= 2048
+        && location.chars().count() <= 2048
         && location.bytes().all(|byte| byte > 0x20 && byte < 0x7f)
         && (location.starts_with("https://")
             || (location.starts_with('/') && !location.starts_with("//")))
@@ -249,10 +249,10 @@ impl PosStripeOAuthHttpState {
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
         let company = unique_header(headers, "x-erpx-context-company")?;
-        if let Some(value) = company {
-            if CompanyId::new(value).is_err() {
-                return Err(invalid_request());
-            }
+        if let Some(value) = company
+            && CompanyId::new(value).is_err()
+        {
+            return Err(invalid_request());
         }
         let mut candidates = self
             .targets

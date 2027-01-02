@@ -8,7 +8,8 @@
 mod fixture;
 
 use erpx_benefits_server::public::executive_evidence::{
-    BenefitEvidenceAction, BenefitEvidenceFilters, BenefitEvidenceRequest, read_benefit_evidence,
+    BenefitEvidenceAction, BenefitEvidenceFilters, BenefitEvidenceRequest, BenefitEvidenceScope,
+    read_benefit_evidence,
 };
 use erpx_benefits_server::public::payroll_source::{
     BenefitsPayrollQuery, BenefitsPayrollScope, BenefitsPayrollSourceRepository,
@@ -65,7 +66,8 @@ fn owner_worker() -> BenefitsWorker {
 }
 
 async fn setup(pool: &DatabasePool) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
     let files = load_migrations(root, MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -82,7 +84,7 @@ async fn setup(pool: &DatabasePool) {
          ('engagement-other','person-other','company','branch',NULL,'employee','salaried','active','2024-01-01','Designer','THB',1,'owner',10,10),\
          ('engagement-foreign','person-foreign','foreign','foreign-branch',NULL,'employee','salaried','active','2024-01-01','Operator','THB',1,'owner',10,10);\
          INSERT INTO benefit_plans(id,company_id,name,provider,coverage_type,currency,employee_deduction_minor,employer_cost_minor,effective_from,effective_to,status,created_by,reviewed_by,version,created_at,updated_at,required_eligibility_code) VALUES \
-         ('plan-a','company','Plan A','Synthetic provider','family','THB',12550,30000,'2026-01-01','2026-12-31','published','owner','reviewer',1,10,100,'PROBATION_COMPLETE'),\
+         ('plan-a','company','Plan A','Synthetic provider','family','THB',12550,30000,'2026-01-01','2099-12-31','published','owner','reviewer',1,10,100,'PROBATION_COMPLETE'),\
          ('plan-b','company','Plan B','Synthetic provider','employee','THB',5000,15000,'2026-01-01',NULL,'draft','owner',NULL,2,11,200,NULL),\
          ('plan-foreign','foreign','Foreign Plan','Foreign provider','employee','THB',1000,2000,'2026-01-01',NULL,'published','foreign-owner','reviewer',1,12,300,NULL);\
          INSERT INTO benefit_enrollment_windows(id,company_id,name,opens_on,closes_on,effective_on,status,created_by,reviewed_by,version,created_at,updated_at) VALUES \
@@ -766,13 +768,16 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
                     let open = open.clone();
                     let evidence_actor = evidence_actor.clone();
                     Box::pin(async move {
+                        let scope = BenefitEvidenceScope {
+                            assignment_id: "evidence-assignment",
+                            person_id: Some("person-owner"),
+                            reviewer: false,
+                            history_allowed: true,
+                        };
                         let found = read_benefit_evidence(
                             connection,
                             &evidence_actor,
-                            "evidence-assignment",
-                            Some("person-owner"),
-                            false,
-                            true,
+                            scope,
                             BenefitEvidenceAction::Search,
                             search,
                         )
@@ -780,10 +785,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
                         let detail = read_benefit_evidence(
                             connection,
                             &evidence_actor,
-                            "evidence-assignment",
-                            Some("person-owner"),
-                            false,
-                            true,
+                            scope,
                             BenefitEvidenceAction::Open,
                             open,
                         )
@@ -832,7 +834,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
         assert_eq!(result["search"]["items"][0]["summary"], "published");
         assert_eq!(result["search"]["hasMore"], false);
         assert_eq!(result["open"]["record"]["id"], "plan-a");
-        assert_eq!(result["open"]["record"]["effective_to"], "2026-12-31");
+        assert_eq!(result["open"]["record"]["effective_to"], "2099-12-31");
         let audits: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT metric_id,action,record_id FROM executive_evidence_access_events \
              WHERE company_id='company' AND provider_id='benefits-current-records' ORDER BY action,record_id",
@@ -852,7 +854,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
 // Benefits election work-queue port over real PostgreSQL: the shared
 // workspace elections read with per-election acknowledged_by, the
 // released/cancelled pre-filter, reviewer/self scope and deny-to-empty.
-use erpx_benefits_server::public::benefit_work::{benefit_work, BenefitWorkRows};
+use erpx_benefits_server::public::benefit_work::{BenefitWorkRows, benefit_work};
 
 async fn run_benefit_work(
     pool: &DatabasePool,
@@ -947,7 +949,7 @@ async fn benefit_work_reads_active_company_elections_with_acknowledgement() {
 // workspace dependents read, always self-scoped (reviewers included),
 // every status retained, deny-to-empty.
 use erpx_benefits_server::public::benefit_work::{
-    benefit_dependents_work, dependent_actor_person_id, BenefitDependentWorkRows,
+    BenefitDependentWorkRows, benefit_dependents_work, dependent_actor_person_id,
 };
 
 async fn run_benefit_dependent_work(

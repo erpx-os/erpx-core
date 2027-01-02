@@ -35,6 +35,15 @@ use crate::adapters::work_snapshot_sources::{
 };
 use crate::domain::work_card_availability::{WorkItemFact, WorkQueue, merge_work_items};
 use erpx_collaboration_server::public::collaboration_work::ActionWork;
+use erpx_commercial_server::public::asset_package_mode::{
+    ResolvedPackageEnvironment, resolve_assets_package_mode,
+};
+use erpx_commercial_server::public::capability_decision::{
+    PgCapabilityDecisionReader, PurchasedAccess,
+};
+use erpx_commercial_server::public::purchases::{
+    PackageEnforcementMode, current_package_catalogue,
+};
 use erpx_customer_authority_server::public::duplicates::DuplicateReviewRow;
 use erpx_customer_authority_server::public::identity::IdentityChangeRow;
 use erpx_field_service_server::public::field_financial_work::FieldFinancialWorkActor;
@@ -46,7 +55,9 @@ use erpx_identity_access_server::public::command_metadata::project_command_iam;
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_identity_access_server::public::work_context::WorkScopeKind;
 use erpx_learning_server::public::learning::AssignmentRow;
-use erpx_maintenance_server::public::read::{read_maintenance_plans, read_maintenance_workspace};
+use erpx_maintenance_server::public::read::{
+    MaintenanceProjectionMode, read_maintenance_plans, read_maintenance_workspace,
+};
 use erpx_marketing_server::public::lead_candidate::MarketingLeadCandidateRow;
 use erpx_operations_server::public::field_exceptions::ExceptionWork;
 use erpx_organization_server::public::company_business_acceptance_work::{
@@ -1063,11 +1074,64 @@ fn approval_actor(current: &AuthorizedWorkContext) -> ApprovalOversightActor {
         .to_owned(),
         permissions: current
             .command_iam_metadata()
-            .permissions
-            .iter()
-            .cloned()
-            .collect(),
+            .permissions.to_vec(),
     }
+}
+
+fn maintenance_mode(access: &PurchasedAccess) -> MaintenanceProjectionMode {
+    MaintenanceProjectionMode {
+        history: access.history,
+        new_work: access.new_work,
+        settle_existing: access.settle_existing,
+    }
+}
+
+async fn maintenance_projection_modes(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    now: TimestampMillis,
+) -> Result<(MaintenanceProjectionMode, MaintenanceProjectionMode), Error> {
+    let raw_mode = std::env::var_os("ERPX_ASSETS_PACKAGE_ENFORCEMENT");
+    let mode = resolve_assets_package_mode(
+        raw_mode
+            .as_deref()
+            .map(|value| value.to_str().unwrap_or("")),
+        || {
+            Ok(ResolvedPackageEnvironment::from_trusted_runtime(
+                std::env::var("ERPX_ENVIRONMENT").unwrap_or_default(),
+            ))
+        },
+    )?;
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok((
+            MaintenanceProjectionMode::default(),
+            MaintenanceProjectionMode::default(),
+        ));
+    }
+    let catalogue = current_package_catalogue()?;
+    let company_id = current.selection().workspace().company_id.clone();
+    let capabilities = ["assets.maintenance", "assets.preventive"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<String>>();
+    let mut reader = PgCapabilityDecisionReader::new(company_id, connection, &catalogue);
+    let accesses = reader.accesses(&capabilities, mode, now).await?;
+    let missing = || {
+        PgTransactionError::Business(BusinessError::new(
+            FailureKind::Unavailable,
+            "WORK_PROJECTION_MAINTENANCE_ACCESS_MISSING",
+            "The maintenance package access was not resolved.",
+        ))
+    };
+    let maintenance = accesses
+        .get("assets.maintenance")
+        .map(maintenance_mode)
+        .ok_or_else(missing)?;
+    let preventive = accesses
+        .get("assets.preventive")
+        .map(maintenance_mode)
+        .ok_or_else(missing)?;
+    Ok((maintenance, preventive))
 }
 
 /// Compose the native snapshot from current owner public reads.
@@ -1135,42 +1199,65 @@ pub async fn read_native_work_snapshot_with_options(
     };
     let mut items = approval_items(&approvals);
 
-    if current
-        .modules()
-        .iter()
-        .any(|module| module == "maintenance")
+    if !current.beta()
+        && current
+            .modules()
+            .iter()
+            .any(|module| module == "maintenance")
         && current.has_permission("records.read")
     {
-        let workspace = match read_maintenance_workspace(&mut *connection, current, now).await {
-            Ok(workspace) => Some(workspace),
-            Err(error) if source_unavailable(&error) => {
-                degraded_sources.push("maintenanceWork");
-                None
+        let (maintenance_mode, preventive_mode) =
+            match maintenance_projection_modes(&mut *connection, current, now).await {
+                Ok(modes) => (Some(modes.0), Some(modes.1)),
+                Err(error) if source_unavailable(&error) => {
+                    degraded_sources.push("maintenanceWork");
+                    degraded_sources.push("preventivePlanWork");
+                    (None, None)
+                }
+                Err(error) => return Err(error),
+            };
+        let workspace = match maintenance_mode {
+            Some(mode) if mode.history => {
+                match read_maintenance_workspace(&mut *connection, current, now).await {
+                    Ok(workspace) => Some((workspace, mode)),
+                    Err(error) if source_unavailable(&error) => {
+                        degraded_sources.push("maintenanceWork");
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            Err(error) => return Err(error),
+            _ => None,
         };
-        let plans = match read_maintenance_plans(&mut *connection, current, now).await {
-            Ok(plans) => Some(plans),
-            Err(error) if source_unavailable(&error) => {
-                degraded_sources.push("preventivePlanWork");
-                None
+        let plans = match preventive_mode {
+            Some(mode) if mode.history => {
+                match read_maintenance_plans(&mut *connection, current, now).await {
+                    Ok(plans) => Some((plans, mode)),
+                    Err(error) if source_unavailable(&error) => {
+                        degraded_sources.push("preventivePlanWork");
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            Err(error) => return Err(error),
+            _ => None,
         };
-        if let Some(workspace) = workspace {
+        if let Some((workspace, mode)) = workspace {
             items.extend(maintenance_items(
                 &workspace.items,
                 current.user_id().as_str(),
                 current.has_permission("records.review"),
+                mode,
             ));
         }
-        if let Some(plans) = plans {
+        if let Some((plans, mode)) = plans {
             items.extend(preventive_plan_items(
                 &plans,
                 current.user_id().as_str(),
                 current.has_permission("records.write"),
                 current.has_permission("records.review"),
                 now.get(),
+                mode,
             ));
         }
     }
@@ -1995,6 +2082,41 @@ mod tests {
             let error = BusinessError::new(kind, "TENANT_FAILURE", "tenant failure");
             assert!(!source_unavailable(&PgTransactionError::Business(error)));
         }
+    }
+
+    #[test]
+    fn maintenance_modes_keep_each_capability_axes_independent() {
+        use erpx_commercial_server::public::capability_decision::PurchasedAccessCodes;
+        use erpx_commercial_server::public::purchases::PackageDecisionCode;
+        let access = |history: bool, new_work: bool, settle_existing: bool| PurchasedAccess {
+            history,
+            new_work,
+            settle_existing,
+            revision: "rev".into(),
+            codes: PurchasedAccessCodes {
+                history: PackageDecisionCode::Granted,
+                new_work: PackageDecisionCode::Granted,
+                settle_existing: PackageDecisionCode::Granted,
+            },
+        };
+        let maintenance = maintenance_mode(&access(true, true, false));
+        let preventive = maintenance_mode(&access(false, false, true));
+        assert_eq!(
+            maintenance,
+            MaintenanceProjectionMode {
+                history: true,
+                new_work: true,
+                settle_existing: false,
+            }
+        );
+        assert_eq!(
+            preventive,
+            MaintenanceProjectionMode {
+                history: false,
+                new_work: false,
+                settle_existing: true,
+            }
+        );
     }
 
     /// The retained TypeScript work reader union. Composed sources are removed

@@ -382,7 +382,109 @@ impl MetricSourceResolver for MetricSourcesResolver {
                         BindValue::Int(number) => json!(*number),
                     })
                     .collect::<Vec<Value>>();
-                (values == self.values).then(|| (spec.sql, values))
+                (values == self.values).then_some((spec.sql, values))
+            }
+            #[cfg(feature = "existing-business")]
+            "manufacturing" => {
+                use erpx_manufacturing_server::public::executive_metric::{
+                    DAY_MS, MetricActor, MetricFilters, MetricId, exec_plan,
+                };
+                let enforced = kind.ends_with("-enforced");
+                let base = kind.strip_suffix("-enforced").unwrap_or(kind);
+                let (metric, breakdown) = match base {
+                    "metric-orders-month" => (MetricId::CompletedOrders, "month"),
+                    "metric-orders-branch" => (MetricId::CompletedOrders, "branch"),
+                    "metric-orders-month-scrap" => (MetricId::OrdersWithScrap, "month"),
+                    "metric-orders-branch-scrap" => (MetricId::OrdersWithScrap, "branch"),
+                    "metric-production-cost-month" => (MetricId::ProductionCost, "month"),
+                    "metric-production-cost-branch" => (MetricId::ProductionCost, "branch"),
+                    "metric-production-cost-product" => (MetricId::ProductionCost, "product"),
+                    "metric-production-cost-warehouse" => (MetricId::ProductionCost, "warehouse"),
+                    "metric-production-cost-total" => (MetricId::ProductionCost, "total"),
+                    _ => return None,
+                };
+                let text: fn(&Value) -> Option<Option<&str>> = |value| match value {
+                    Value::String(text) if !text.is_empty() => Some(Some(text.as_str())),
+                    Value::Null => Some(None),
+                    _ => None,
+                };
+                let cost = metric == MetricId::ProductionCost;
+                let width = match (cost, enforced) {
+                    (true, true) => 10,
+                    (true, false) => 6,
+                    (false, true) => 9,
+                    (false, false) => 5,
+                };
+                if self.values.len() != width {
+                    return None;
+                }
+                let at = width - 4;
+                if self.values[at] != self.values[at + 1] {
+                    return None;
+                }
+                let branch = text(&self.values[at])?;
+                let from_ms = self.values[width - 2].as_i64()?;
+                let to_ms = self.values[width - 1].as_i64()?.checked_sub(DAY_MS)?;
+                let (department, assignment, user, role) = if enforced {
+                    (
+                        text(&self.values[0])?,
+                        self.values[1].as_str().filter(|value| !value.is_empty()),
+                        self.values[2].as_str().filter(|value| !value.is_empty()),
+                        self.values[3].as_str().filter(|value| !value.is_empty()),
+                    )
+                } else {
+                    (None, None, None, None)
+                };
+                let required = |index: usize| {
+                    self.values[index]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                };
+                let (currency, company) = if cost {
+                    (
+                        required(if enforced { 4 } else { 0 })?,
+                        required(if enforced { 5 } else { 1 })?,
+                    )
+                } else {
+                    ("", required(if enforced { 4 } else { 0 })?)
+                };
+                let actor = MetricActor {
+                    company_id: company,
+                    branch_id: branch,
+                    department_id: department,
+                    assignment_id: assignment.unwrap_or_default(),
+                    user_id: user.unwrap_or_default(),
+                    role: role.unwrap_or_default(),
+                };
+                let filters = MetricFilters {
+                    currency,
+                    from_ms,
+                    to_ms,
+                };
+                let plan = exec_plan(&actor, &filters, enforced, metric, breakdown).ok()?;
+                if plan.kind != kind {
+                    return None;
+                }
+                let tail = plan.values.len() - 2;
+                let rebuilt = plan
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(index, value)| match (index >= tail, value) {
+                        (_, None) => Some(Value::Null),
+                        (true, Some(text)) => text
+                            .parse::<i64>()
+                            .ok()
+                            .map(|number| json!(number)),
+                        (false, Some(text)) => Some(Value::String(text.clone())),
+                    })
+                    .collect::<Option<Vec<Value>>>()?;
+                if rebuilt != self.values {
+                    return None;
+                }
+                let statement =
+                    erpx_manufacturing_server::public::native_command::read_statement(plan.kind)?;
+                Some((statement.sql.to_owned(), rebuilt))
             }
             #[cfg(feature = "existing-business")]
             "collaboration"
@@ -412,7 +514,33 @@ impl MetricSourceResolver for MetricSourcesResolver {
     }
 }
 
-type Targets = Arc<BTreeMap<(String, String), ExecutiveReadsTarget>>;
+type Targets = Arc<BTreeMap<(String, String, String), ExecutiveReadsTarget>>;
+
+fn pick<'a, V>(
+    targets: &'a BTreeMap<(String, String, String), V>,
+    headers: &HeaderMap,
+    slug: &str,
+) -> Result<&'a V, BusinessError> {
+    let host = unique_request_header(headers, "host")?.ok_or_else(missing)?;
+    if let Some(company) = unique_request_header(headers, "x-erpx-context-company")? {
+        targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+            .ok_or_else(missing)
+    } else {
+        let mut candidates = targets
+            .iter()
+            .filter(|((h, s, _), _)| h == host && s == slug);
+        let (_, value) = candidates.next().ok_or_else(missing)?;
+        if candidates.next().is_some() {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            ));
+        }
+        Ok(value)
+    }
+}
 
 /// Build the owner router bound to the configured Holding targets. Lead
 /// mounts the returned Router into the private gateway.
@@ -425,7 +553,14 @@ pub fn executive_reads_router(
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company.as_str().to_owned(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(unavailable());
@@ -476,12 +611,10 @@ async fn read_ezze_access(
 ) -> Response {
     let result = async {
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = targets
-            .get(&(host.to_string(), holding_slug))
-            .ok_or_else(missing)?;
+        let target = pick(&targets, &headers, &holding_slug)?;
         let (actor, context) = authorize(target, &headers, "executive/ezze-demo").await?;
         let dev = std::env::var("NODE_ENV").as_deref() == Ok("development");
-        if !can_view_ezze_demo(&actor, Some(&host), dev) {
+        if !can_view_ezze_demo(&actor, Some(host), dev) {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "EZZE_DEMO_ACCESS_REQUIRED",
@@ -501,10 +634,7 @@ async fn read_sources(
     body: Body,
 ) -> Response {
     let result = async {
-        let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = targets
-            .get(&(host.to_string(), holding_slug))
-            .ok_or_else(missing)?;
+        let target = pick(&targets, &headers, &holding_slug)?;
         let bytes = axum::body::to_bytes(body, MAX_BODY)
             .await
             .map_err(|_| BusinessError::invalid("BODY_TOO_LARGE", "This report request is too large."))?;
@@ -562,6 +692,7 @@ pub fn ezze_http_targets(
             Ok(ExecutiveReadsHttpTarget {
                 host: target.host.clone(),
                 holding_slug: target.holding_slug.clone(),
+                company: target.company.as_str().to_owned(),
                 backend: Arc::new(EzzeReadsBackend::new(target.clone())?),
             })
         })
@@ -642,7 +773,7 @@ struct EzzeDemoEntry {
 }
 
 pub struct EzzeDemoBackend {
-    targets: BTreeMap<(String, String), ExecutiveReadsTarget>,
+    targets: BTreeMap<(String, String, String), ExecutiveReadsTarget>,
     narrative: Arc<EzzeNarrativeHttpTransport>,
     cache: std::sync::Mutex<std::collections::HashMap<(String, String, i64), EzzeDemoEntry>>,
 }
@@ -655,7 +786,14 @@ pub fn executive_ezze_backend(
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company.as_str().to_owned(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(unavailable());
@@ -798,10 +936,7 @@ impl ExecutiveEzzeBackend for EzzeDemoBackend {
     ) -> ExecutiveEzzeFuture<'a, EzzeActor> {
         Box::pin(async move {
             let host = unique_request_header(headers, "host")?.ok_or_else(missing)?;
-            let target = self
-                .targets
-                .get(&(host.to_owned(), holding_slug.to_owned()))
-                .ok_or_else(missing)?;
+            let target = pick(&self.targets, headers, holding_slug)?;
             let (runtime_actor, context) =
                 authorize(target, headers, "executive/ezze-demo").await?;
             let actor = ezze_actor(&runtime_actor, &context);
@@ -822,5 +957,123 @@ impl ExecutiveEzzeBackend for EzzeDemoBackend {
                 .insert(key, entry);
             Ok(actor)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderName;
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "acme.example.test".parse().unwrap());
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                company.parse().unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn targets() -> BTreeMap<(String, String, String), &'static str> {
+        BTreeMap::from([
+            (
+                (
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "company-1".to_owned(),
+                ),
+                "company-1",
+            ),
+            (
+                (
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                    "company-2".to_owned(),
+                ),
+                "company-2",
+            ),
+        ])
+    }
+
+    #[test]
+    fn pick_selects_company_and_rejects_wrong_or_missing_selection() {
+        let targets = targets();
+        assert_eq!(
+            pick(&targets, &headers(Some("company-2")), "acme").unwrap(),
+            &"company-2"
+        );
+        assert_eq!(
+            pick(&targets, &headers(Some("company-1")), "acme").unwrap(),
+            &"company-1"
+        );
+        let wrong = match pick(&targets, &headers(Some("company-9")), "acme") {
+            Ok(_) => panic!("wrong company must not resolve"),
+            Err(error) => error,
+        };
+        assert_eq!(wrong.code, "NOT_FOUND");
+        let missing = match pick(&targets, &headers(None), "acme") {
+            Ok(_) => panic!("missing company must not resolve"),
+            Err(error) => error,
+        };
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        let single = BTreeMap::from([(
+            (
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+                "company-1".to_owned(),
+            ),
+            "company-1",
+        )]);
+        assert_eq!(pick(&single, &headers(None), "acme").unwrap(), &"company-1");
+    }
+
+    #[cfg(feature = "existing-business")]
+    #[test]
+    fn manufacturing_metric_sources_rebuild_and_fail_closed() {
+        use serde_json::json;
+        let day = 86_400_000_i64;
+        let cost = vec![
+            json!("d1"),
+            json!("a1"),
+            json!("u1"),
+            json!("operator"),
+            json!("THB"),
+            json!("c1"),
+            json!("b1"),
+            json!("b1"),
+            json!(1_000),
+            json!(2_000 + day),
+        ];
+        let resolved = MetricSourcesResolver::new(cost.clone())
+            .resolve("manufacturing", "metric-production-cost-month-enforced", None)
+            .unwrap();
+        assert!(resolved.0.starts_with("SELECT"));
+        assert_eq!(resolved.1, cost);
+        let orders = vec![json!("c1"), Value::Null, Value::Null, json!(1_000), json!(2_000 + day)];
+        let resolved = MetricSourcesResolver::new(orders.clone())
+            .resolve("manufacturing", "metric-orders-branch-scrap", None)
+            .unwrap();
+        assert!(resolved.0.starts_with("SELECT"));
+        assert_eq!(resolved.1, orders);
+        let tampered = vec![json!("c1"), json!("b1"), json!("b2"), json!(1_000), json!(2_000 + day)];
+        assert!(
+            MetricSourcesResolver::new(tampered)
+                .resolve("manufacturing", "metric-orders-month", None)
+                .is_none()
+        );
+        assert!(
+            MetricSourcesResolver::new(orders.clone())
+                .resolve("manufacturing", "metric-orders-month-enforced", None)
+                .is_none()
+        );
+        assert!(
+            MetricSourcesResolver::new(orders)
+                .resolve("manufacturing", "metric-unknown", None)
+                .is_none()
+        );
     }
 }

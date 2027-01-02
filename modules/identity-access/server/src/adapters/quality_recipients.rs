@@ -205,11 +205,11 @@ pub async fn inspect_quality_recipients(
     request: QualityRecipientRequest,
 ) -> Result<CurrentQualityRecipients, Error> {
     if request.creator.is_empty()
-        || request.creator.len() > 1024
+        || request.creator.chars().count() > 1024
         || request
             .cancellation_requester
             .as_ref()
-            .is_some_and(|s| s.is_empty() || s.len() > 1024)
+            .is_some_and(|s| s.is_empty() || s.chars().count() > 1024)
     {
         return Err(invalid());
     }
@@ -236,9 +236,9 @@ pub async fn inspect_quality_inspection_recipients(
     let inspector_valid = request
         .last_inspector
         .as_ref()
-        .is_none_or(|value| !value.is_empty() && value.len() <= 1024);
+        .is_none_or(|value| !value.is_empty() && value.chars().count() <= 1024);
     if request.creator.is_empty()
-        || request.creator.len() > 1024
+        || request.creator.chars().count() > 1024
         || !inspector_valid
         || (matches!(
             request.status,

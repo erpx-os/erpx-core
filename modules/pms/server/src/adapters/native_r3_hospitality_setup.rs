@@ -16,6 +16,11 @@
 //! Holding (see REPORT mount snippet). GET only, no Origin check, exactly
 //! as the TS handler.
 pub use crate::adapters::hospitality_setup_backend::{SetupActorResolver, SetupBackend, SetupWrap};
+use crate::adapters::hospitality_setup_facts_postgres::{
+    PgHospitalityCommerceFacts, PgHospitalityIdentityFacts, PgHospitalityOrganizationFacts,
+    PgHospitalityPosFacts,
+};
+use crate::application::hospitality_setup::{HospitalitySetup, PmsSetupRead};
 use crate::adapters::hospitality_setup_http::{
     HospitalitySetupHttpBackend, HospitalitySetupHttpTarget, hospitality_setup_router,
 };
@@ -91,6 +96,64 @@ impl HospitalitySetupR3Target {
         wrap: Option<SetupWrap>,
     ) -> Self {
         let backend = SetupBackend::new(pool, resolver);
+        let backend = match wrap {
+            Some(wrap) => backend.with_wrap(wrap),
+            None => backend,
+        };
+        Self::over_backend(host, holding_slug, Arc::new(backend))
+    }
+
+    pub fn over_pool_with_finance(
+        host: impl Into<String>,
+        holding_slug: impl Into<String>,
+        pool: DatabasePool,
+        resolver: Arc<dyn SetupActorResolver>,
+        finance: Arc<dyn HospitalityFinanceFacts>,
+    ) -> Self {
+        Self::over_pool_with_finance_wrapped(host, holding_slug, pool, resolver, finance, None)
+    }
+
+    pub fn over_pool_with_finance_wrapped(
+        host: impl Into<String>,
+        holding_slug: impl Into<String>,
+        pool: DatabasePool,
+        resolver: Arc<dyn SetupActorResolver>,
+        finance: Arc<dyn HospitalityFinanceFacts>,
+        wrap: Option<SetupWrap>,
+    ) -> Self {
+        Self::over_finance_ports(
+            host,
+            holding_slug,
+            Arc::new(PgPmsSetupRead::new(pool.clone())),
+            Arc::new(PgHospitalityOrganizationFacts::new(pool.clone())),
+            Arc::new(PgHospitalityCommerceFacts::new(pool.clone())),
+            Arc::new(PgHospitalityPosFacts::new(pool.clone())),
+            Arc::new(PgHospitalityIdentityFacts::new(pool.clone())),
+            finance,
+            resolver,
+            wrap,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn over_finance_ports(
+        host: impl Into<String>,
+        holding_slug: impl Into<String>,
+        pms: Arc<dyn PmsSetupRead>,
+        organization: Arc<dyn HospitalityOrganizationFacts>,
+        commerce: Arc<dyn HospitalityCommerceFacts>,
+        pos: Arc<dyn HospitalityPosFacts>,
+        identity: Arc<dyn HospitalityIdentityFacts>,
+        finance: Arc<dyn HospitalityFinanceFacts>,
+        resolver: Arc<dyn SetupActorResolver>,
+        wrap: Option<SetupWrap>,
+    ) -> Self {
+        let facts =
+            PgHospitalitySetupFacts::from_ports(organization, commerce, pos, identity, finance);
+        let backend = SetupBackend::from_setup(
+            Arc::new(HospitalitySetup::new(pms, Arc::new(facts), setup_ports())),
+            resolver,
+        );
         let backend = match wrap {
             Some(wrap) => backend.with_wrap(wrap),
             None => backend,
@@ -283,5 +346,169 @@ mod tests {
         );
         assert!(SETUP_ROLES_SQL.contains("FROM assignments"));
         assert!(SETUP_PERIODS_SQL.contains("FROM finance_periods"));
+    }
+
+    use crate::application::hospitality_setup::{HospitalitySetupFacts, PmsSetupRead, SetupFuture};
+    use crate::domain::hospitality_setup::{HotelSnapshot, Row, SetupActor, SetupProperty, hotel_missing};
+    use erpx_platform_runtime_server::public::http_support::HeaderMap;
+
+    struct StubOrg;
+    struct StubCommerce;
+    struct StubPos;
+    struct StubIdentity;
+    struct StubFinance {
+        seen: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    fn hit(seen: &Arc<Mutex<Vec<&'static str>>>, name: &'static str) {
+        seen.lock().unwrap().push(name);
+    }
+
+    impl HospitalityOrganizationFacts for StubOrg {
+        fn branches<'a>(&'a self, _c: &'a str, _b: Option<&'a str>, _b2: Option<&'a str>) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move {
+                let mut row = Row::new();
+                row.insert("id".into(), Value::String("branch-1".into()));
+                Ok(vec![row])
+            })
+        }
+        fn company_name<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Option<Row>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    impl HospitalityCommerceFacts for StubCommerce {
+        fn commerce<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Option<Row>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn warehouses<'a>(&'a self, _c: &'a str, _b: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn products<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn stock<'a>(&'a self, _c: &'a str, _b: &'a str) -> SetupFuture<'a, Option<Row>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    impl HospitalityPosFacts for StubPos {
+        fn settings<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Option<Row>> {
+            Box::pin(async move { Ok(None) })
+        }
+        fn registers<'a>(&'a self, _c: &'a str, _b: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn tables<'a>(&'a self, _c: &'a str, _b: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    impl HospitalityIdentityFacts for StubIdentity {
+        fn roles<'a>(&'a self, _c: &'a str, _n1: i64, _n2: i64, _b: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    impl HospitalityFinanceFacts for StubFinance {
+        fn periods<'a>(&'a self, _c: &'a str, _d: &'a str, _d2: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            hit(&self.seen, "periods");
+            Box::pin(async move {
+                let mut row = Row::new();
+                row.insert("id".into(), Value::String("period-1".into()));
+                Ok(vec![row])
+            })
+        }
+        fn charts<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            hit(&self.seen, "charts");
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn accounts<'a>(&'a self, _c: &'a str) -> SetupFuture<'a, Vec<Row>> {
+            hit(&self.seen, "accounts");
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn isolated_finance_port_supplies_periods() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let facts = PgHospitalitySetupFacts::from_ports(
+            Arc::new(StubOrg),
+            Arc::new(StubCommerce),
+            Arc::new(StubPos),
+            Arc::new(StubIdentity),
+            Arc::new(StubFinance { seen: seen.clone() }),
+        );
+        let rows = facts.periods("company-1", "2026-01-01", "2026-01-01").await.unwrap();
+        assert_eq!(rows[0]["id"], "period-1");
+        facts.charts("company-1").await.unwrap();
+        facts.accounts("company-1").await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec!["periods", "charts", "accounts"]);
+    }
+
+    struct StubPms {
+        branch: Arc<Mutex<String>>,
+    }
+
+    impl PmsSetupRead for StubPms {
+        fn properties<'a>(&'a self, _c: &'a str, branch: &'a str) -> SetupFuture<'a, Vec<SetupProperty>> {
+            *self.branch.lock().unwrap() = branch.to_owned();
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn hotel<'a>(&'a self, _a: &'a SetupActor, _id: &'a str) -> SetupFuture<'a, HotelSnapshot> {
+            Box::pin(async move { Err(hotel_missing()) })
+        }
+    }
+
+    struct StubResolver(SetupActor);
+
+    impl SetupActorResolver for StubResolver {
+        fn resolve<'a>(&'a self, _r: &'a HospitalitySetupHttpRequest<'a>) -> SetupActorFuture<'a> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    #[tokio::test]
+    async fn over_finance_wrapped_supplies_finance_through_wrapper() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let branch = Arc::new(Mutex::new(String::new()));
+        let actor = SetupActor {
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            beta: false,
+            permissions: vec!["pms.configure".into(), "pms.accounting.prepare".into()],
+        };
+        let target = HospitalitySetupR3Target::over_finance_ports(
+            HOST,
+            "acme",
+            Arc::new(StubPms { branch: branch.clone() }),
+            Arc::new(StubOrg),
+            Arc::new(StubCommerce),
+            Arc::new(StubPos),
+            Arc::new(StubIdentity),
+            Arc::new(StubFinance { seen: seen.clone() }),
+            Arc::new(StubResolver(actor)),
+            Some(Arc::new(|data: &mut Value| {
+                data.as_object_mut().unwrap().insert("wrapped".into(), Value::Bool(true));
+            })),
+        );
+        let headers = HeaderMap::new();
+        let data = target
+            .backend
+            .hospitality_setup(HospitalitySetupHttpRequest {
+                host: HOST,
+                holding_slug: "acme",
+                headers: &headers,
+                branch: None,
+                property: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(data["companyId"], "company-1");
+        assert_eq!(data["wrapped"], true);
+        assert_eq!(*branch.lock().unwrap(), "branch-1");
+        assert_eq!(*seen.lock().unwrap(), vec!["periods", "charts", "accounts"]);
     }
 }

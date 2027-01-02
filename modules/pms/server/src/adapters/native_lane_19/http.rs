@@ -26,8 +26,10 @@ pub struct LaneTarget {
     pub holding_slug: String,
 }
 
+type Targets = BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>;
+
 struct Lane19State {
-    targets: BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>,
+    targets: Targets,
 }
 
 fn missing() -> BusinessError {
@@ -43,7 +45,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -98,7 +100,7 @@ fn bounded(body: serde_json::Value) -> Response {
 /// duplicate rejection cannot drift between them.
 fn configured_targets(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn GuestAccountEvidenceRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -117,7 +119,7 @@ fn configured_targets(
 }
 
 fn read_router_from(
-    configured: BTreeMap<(String, String), Arc<dyn GuestAccountEvidenceRead>>,
+    configured: Targets,
 ) -> Router {
     Router::new()
         .route(

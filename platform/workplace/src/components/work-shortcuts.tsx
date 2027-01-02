@@ -6,7 +6,7 @@ import { defaultWorkCardIds, newWorkHref, workCardIds, type WorkActionCard, type
 import { workCardTone } from "@erpx/work-projection-ui/lib/work-category-tone";
 import type { QuickAccessItem } from "@erpx/work-projection-ui/lib/quick-access";
 import { selfServiceActions } from "@erpx/work-projection-ui/lib/self-service";
-import { usePathname } from "next/navigation";
+import { useWorkspacePathname } from "./product-link-context";
 import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";
@@ -72,7 +72,7 @@ export function WorkShortcuts({ base, role, placement = "sidebar", onNavigate }:
   base: string; role?: string; placement?: "sidebar" | "panel"; onNavigate?: () => void;
 }) {
   const { quickAccess, quickAccessLoading, quickAccessError, refresh, saveQuickAccess } = useShortcutSummary(base);
-  const pathname = usePathname();
+  const pathname = useWorkspacePathname();
   const search = useSearchParams();
   const current = pathname === canonicalUiHref(`${base}/work`) ? search.toString() : "";
   const cards = quickAccess?.cards ?? [];

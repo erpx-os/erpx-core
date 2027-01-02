@@ -1,7 +1,7 @@
 //! Native Finance statement-package commands
 //! (`prepareStatementPackage` / `decideStatementPackage`).
 pub use crate::adapters::finance_statement_package::{
-    decide_statement_package, lock_finance_statement_package_command_sources,
+    DecideStatementPackageParams, decide_statement_package, lock_finance_statement_package_command_sources,
     prepare_statement_package,
 };
 pub use crate::application::finance_statement_package::{

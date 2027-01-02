@@ -4,5 +4,5 @@
 mod http;
 mod postgres;
 
-pub use http::{configured, router, router_for_holdings, ViewTarget};
+pub use http::{ViewConfiguredTarget, ViewTarget, configured, router, router_for_holdings};
 pub use postgres::PgHandoverVersionsSource;

@@ -718,6 +718,9 @@ async fn campaign_source_bounds_reject_excess_rows() {
 mod lead_candidate_commands {
     use super::fixture;
     use super::setup;
+    use erpx_marketing_server::public::feature_engagement::{
+        EngagementTimelineQuery, engagement_timeline,
+    };
     use erpx_marketing_server::public::lead_candidate::{
         MarketingAssetReviewInput, MarketingCampaignCreateInput, MarketingCrmHandoffPort,
         MarketingCrmLeadRequest, MarketingCrmLeadResult, MarketingLeadActionInput,
@@ -725,6 +728,11 @@ mod lead_candidate_commands {
         create_asset, create_campaign, create_candidate, handoff_candidate, lead_candidates,
         lead_detail, record_engagement, review_asset,
     };
+    use erpx_marketing_server::public::link_cost::{
+        CampaignCostLink, MarketingCostLinkCommitPort, MarketingFinanceLinkGuard,
+        campaign_cost_link_command, link_campaign_cost_on_connection,
+    };
+    use erpx_marketing_server::public::native_commit_http::NativeCommitCommand;
     use erpx_platform_runtime_server::public::postgres::{
         PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
     };
@@ -755,6 +763,92 @@ mod lead_candidate_commands {
                 })
             })
         }
+    }
+
+    #[derive(Default)]
+    struct CountingLinkGuard {
+        calls: Arc<Mutex<i64>>,
+    }
+
+    impl MarketingFinanceLinkGuard for CountingLinkGuard {
+        fn guard_link_cost<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _company_id: &'a str,
+            _campaign_id: &'a str,
+            _journal_line_id: &'a str,
+            _key: &'a str,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                *calls.lock().unwrap() += 1;
+                Ok(())
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingLinkCommit {
+        calls: Arc<Mutex<i64>>,
+    }
+
+    impl MarketingCostLinkCommitPort for CountingLinkCommit {
+        fn commit_cost_link<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            command: &'a NativeCommitCommand,
+            _key: &'a str,
+            _user_id: &'a str,
+            _assignment_id: &'a str,
+            _company_id: &'a str,
+            _now: i64,
+        ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
+            let calls = self.calls.clone();
+            let result = command.result.clone();
+            Box::pin(async move {
+                *calls.lock().unwrap() += 1;
+                Ok(result)
+            })
+        }
+    }
+
+    async fn link_cost_once(
+        pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+        actor: MarketingLeadActor,
+        campaign_id: &'static str,
+        key: &'static str,
+        guard_calls: Arc<Mutex<i64>>,
+        commit_calls: Arc<Mutex<i64>>,
+    ) -> Result<serde_json::Value, PgTransactionError<BusinessError>> {
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                let guard_calls = guard_calls.clone();
+                let commit_calls = commit_calls.clone();
+                Box::pin(async move {
+                    let link = CampaignCostLink {
+                        company_id: "company",
+                        reviewer_id: "owner",
+                        campaign_id,
+                        journal_line_id: "journal-1",
+                        evidence: "Finance evidence for link",
+                        command_key: key,
+                    };
+                    let guard = CountingLinkGuard { calls: guard_calls };
+                    let commit = CountingLinkCommit { calls: commit_calls };
+                    link_campaign_cost_on_connection(
+                        &actor,
+                        &link,
+                        &guard,
+                        &commit,
+                        c,
+                        NOW,
+                        serde_json::json!({"companyId": "company"}),
+                    )
+                    .await
+                })
+            })
+            .await
     }
 
     fn lead_actor(user: &str, assignment: &str) -> MarketingLeadActor {
@@ -820,6 +914,7 @@ mod lead_candidate_commands {
              ('assignment-stale','stale','sales_manager','[\"marketing\"]','company','branch',0,9000000000000,1,'branch','branch','manual');\
              INSERT INTO marketing_assets(id,company_id,kind,name,configuration_json,preview_json,status,created_by,reviewed_by,version,created_at,updated_at) VALUES \
              ('form-files','company','form','Files form','{\"consentRequired\":true,\"contentAssetId\":\"content-1\",\"contentVersion\":1}','{}','active','owner','reviewer',1,10,10),\
+             ('form-missing-content','company','form','Missing content form','{\"consentRequired\":true,\"contentAssetId\":\"content-missing\",\"contentVersion\":1}','{}','active','owner','reviewer',1,10,10),\
              ('form-inactive','company','form','Inactive form','{\"consentRequired\":true}','{}','draft','owner',NULL,1,10,10),\
              ('content-1','company','content','Approved content','{}','{\"headline\":\"Headline\"}','active','owner','reviewer',1,10,10),\
              ('domain-1','company','domain','Domain readiness','{}','{}','draft','owner',NULL,1,10,10),\
@@ -827,6 +922,8 @@ mod lead_candidate_commands {
              ('content-foreign','foreign','content','Foreign content','{}','{}','active','owner','reviewer',1,10,10);\
              INSERT INTO marketing_asset_events(id,asset_id,version,action,actor_id,reason,status,created_at) VALUES \
              ('activation-company','form-company',1,'activate','reviewer','approved','active',10) ON CONFLICT DO NOTHING;\
+             INSERT INTO marketing_asset_events(id,asset_id,version,action,actor_id,reason,status,created_at) VALUES \
+             ('activation-files','form-files',1,'activate','reviewer','approved','active',10) ON CONFLICT DO NOTHING;\
              INSERT INTO marketing_engagement_events(id,candidate_id,version,event_type,channel,evidence,actor_id,created_at) VALUES \
              ('submission-1','candidate-1',1,'form_submit','web','evidence','owner',100),\
              ('submission-2','candidate-2',1,'form_submit','web','evidence','owner',101) ON CONFLICT DO NOTHING;",
@@ -1015,7 +1112,7 @@ mod lead_candidate_commands {
 
             let mut files = candidate_input();
             files.form_id = "form-files".into();
-            let boundary = PgUnitOfWork::new(pool.clone())
+            let files_receipt = PgUnitOfWork::new(pool.clone())
                 .run::<_, BusinessError, _>(TransactionOptions::default(), {
                     let actor = actor.clone();
                     let files = files.clone();
@@ -1030,9 +1127,31 @@ mod lead_candidate_commands {
                     }
                 })
                 .await
+                .unwrap();
+            assert_eq!(files_receipt.id, "marketing-candidate-candidate-files");
+            assert_eq!(files_receipt.status, "pending");
+            assert_eq!(files_receipt.version, 1);
+
+            let mut missing = candidate_input();
+            missing.form_id = "form-missing-content".into();
+            let missing_error = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let missing = missing.clone();
+                    move |c| {
+                        let actor = actor.clone();
+                        let missing = missing.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            create_candidate(&actor, &missing, "candidate-missing-content", &mut repository, c, NOW)
+                                .await
+                        })
+                    }
+                })
+                .await
                 .map_err(business)
                 .unwrap_err();
-            assert_eq!(boundary.code, "MARKETING_FORM_READINESS_PORT_REQUIRED");
+            assert_eq!(missing_error.code, "MARKETING_FORM_NOT_READY");
 
             let mut inactive = candidate_input();
             inactive.form_id = "form-inactive".into();
@@ -1157,6 +1276,122 @@ mod lead_candidate_commands {
                 .map_err(business)
                 .unwrap_err();
             assert_eq!(stale.code, "MARKETING_CANDIDATE_CHANGED");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn engagement_roi_excludes_forged_foreign_company_line() {
+        fixture::with_database(3, |pool| async move {
+            setup(&pool).await;
+            add_iam(&pool).await;
+            let actor = lead_actor("owner", "assignment-owner");
+            PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let input = candidate_input();
+                    move |c| {
+                        let actor = actor.clone();
+                        let input = input.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            create_candidate(
+                                &actor,
+                                &input,
+                                "candidate-roi",
+                                &mut repository,
+                                c,
+                                NOW,
+                            )
+                            .await
+                        })
+                    }
+                })
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+                 ('chart-company','company','Company chart','THB','owner',0,0),\
+                 ('chart-foreign','foreign','Foreign chart','THB','owner',0,0);\
+                 INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES \
+                 ('period-company','company','Company period','2026-01-01','2026-12-31',0),\
+                 ('period-foreign','foreign','Foreign period','2026-01-01','2026-12-31',0);\
+                 INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES \
+                 ('acct-expense-company','company','chart-company','600','Company expense','expense',0,0),\
+                 ('acct-cash-company','company','chart-company','100','Company cash','asset',0,0),\
+                 ('acct-expense-foreign','foreign','chart-foreign','600','Foreign expense','expense',0,0),\
+                 ('acct-cash-foreign','foreign','chart-foreign','100','Foreign cash','asset',0,0);\
+                 INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) VALUES \
+                 ('journal-company','company','chart-company','period-company','J-ROI-COMPANY','2026-01-01','THB','posted','owner',0,0),\
+                 ('journal-foreign','foreign','chart-foreign','period-foreign','J-ROI-FOREIGN','2026-01-01','THB','posted','owner',0,0);\
+                 INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) VALUES \
+                 ('line-expense-company','journal-company','acct-expense-company',1000,0,1000,0,0),\
+                 ('line-cash-company','journal-company','acct-cash-company',0,1000,0,1000,1),\
+                 ('line-expense-foreign-1','journal-foreign','acct-expense-foreign',500,0,500,0,0),\
+                 ('line-expense-foreign-2','journal-foreign','acct-expense-foreign',700,0,700,0,1),\
+                 ('line-cash-foreign','journal-foreign','acct-cash-foreign',0,1200,0,1200,2);\
+                 INSERT INTO marketing_campaign_costs(id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at) VALUES \
+                 ('cost-company','company','campaign-autumn','line-expense-company','Synthetic posted company cost','reviewer',10),\
+                 ('cost-foreign','foreign','campaign-autumn','line-expense-foreign-1','Synthetic posted foreign cost','reviewer',10);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let query =
+                EngagementTimelineQuery::new("marketing-candidate-candidate-roi", 50, None)
+                    .unwrap();
+            PgUnitOfWork::new(pool.clone())
+                .run::<(), BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let query = query.clone();
+                    move |c| {
+                        let actor = actor.clone();
+                        let query = query.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            let page = engagement_timeline(
+                                &actor,
+                                &query,
+                                &mut repository,
+                                c,
+                                NOW,
+                            )
+                            .await?;
+                            let roi = page.roi.expect("roi from company cost only");
+                            assert_eq!(roi.finance_posted_revenue_minor, None);
+                            assert_eq!(roi.linked_cost_minor, Some(1000));
+                            assert_eq!(roi.currency, "THB");
+                            Ok(())
+                        })
+                    }
+                })
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO marketing_campaign_costs(id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at) \
+                 VALUES('cost-forged','company','campaign-autumn','line-expense-foreign-2',\
+                 'Forged foreign line attributed to company','reviewer',11)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let forged = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let query = query.clone();
+                    move |c| {
+                        let actor = actor.clone();
+                        let query = query.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            engagement_timeline(&actor, &query, &mut repository, c, NOW).await
+                        })
+                    }
+                })
+                .await
+                .map_err(business)
+                .unwrap_err();
+            assert_eq!(forged.code, "MARKETING_SOURCE_INVALID");
         })
         .await;
     }
@@ -1734,6 +1969,7 @@ mod lead_candidate_commands {
                  ('domain-reject','company','domain','Rejected domain','{}','{}','draft','owner',NULL,1,10,10),\
                  ('domain-wrong','company','domain','Versioned domain','{}','{}','draft','owner',NULL,1,10,10),\
                  ('form-refs','company','form','Files form draft','{\"consentRequired\":true,\"contentAssetId\":\"content-1\"}','{}','draft','owner',NULL,1,10,10),\
+                 ('form-ready','company','form','Ready form draft','{\"consentRequired\":true,\"contentAssetId\":\"content-1\",\"contentVersion\":1}','{}','draft','owner',NULL,1,10,10),\
                  ('form-noconsent','company','form','No consent draft','{}','{}','draft','owner',NULL,1,10,10)",
             )
             .execute(pool.raw())
@@ -1818,6 +2054,28 @@ mod lead_candidate_commands {
             .unwrap_err();
             assert_eq!(independent.code, "MARKETING_INDEPENDENT_REVIEW_REQUIRED");
 
+            let own_reject = review_once(
+                &pool,
+                owner.clone(),
+                "domain-reject",
+                "reject",
+                1,
+                "asset-reject-own",
+            )
+            .await
+            .map_err(business)
+            .unwrap_err();
+            assert_eq!(own_reject.code, "MARKETING_INDEPENDENT_REVIEW_REQUIRED");
+            assert_eq!(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT status FROM marketing_assets WHERE id='domain-reject'",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+                "draft"
+            );
+
             let rejected = review_once(
                 &pool,
                 reviewer.clone(),
@@ -1830,6 +2088,36 @@ mod lead_candidate_commands {
             .unwrap();
             assert_eq!(rejected.status, "rejected");
             assert_eq!(rejected.version, 2);
+
+            let rejected_replay = review_once(
+                &pool,
+                reviewer.clone(),
+                "domain-reject",
+                "reject",
+                1,
+                "asset-reject",
+            )
+            .await
+            .unwrap();
+            assert_eq!(rejected_replay, rejected);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM marketing_asset_events WHERE asset_id='domain-reject'",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+                1
+            );
+            let reject_evidence: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='asset-reject'),\
+                 (SELECT count(*) FROM audit_events WHERE command_id='asset-reject'),\
+                 (SELECT count(*) FROM outbox_events WHERE command_id='asset-reject')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(reject_evidence, (1, 1, 1));
 
             let retired = review_once(
                 &pool,
@@ -1868,7 +2156,20 @@ mod lead_candidate_commands {
             .await
             .map_err(business)
             .unwrap_err();
-            assert_eq!(readiness.code, "MARKETING_FORM_READINESS_PORT_REQUIRED");
+            assert_eq!(readiness.code, "MARKETING_PRESENTATION_INVALID");
+            let ready = review_once(
+                &pool,
+                reviewer.clone(),
+                "form-ready",
+                "activate",
+                1,
+                "asset-form-ready",
+            )
+            .await
+            .unwrap();
+            assert_eq!(ready.id, "form-ready");
+            assert_eq!(ready.status, "active");
+            assert_eq!(ready.version, 2);
             let consent = review_once(
                 &pool,
                 reviewer.clone(),
@@ -1894,6 +2195,128 @@ mod lead_candidate_commands {
             .map_err(business)
             .unwrap_err();
             assert_eq!(foreign.code, "MARKETING_ASSET_NOT_FOUND");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn campaign_cost_link_denies_missing_cross_company_and_finance_denied_replay() {
+        fixture::with_database(3, |pool| async move {
+            setup(&pool).await;
+            let mut finance = lead_actor("owner", "assignment-owner");
+            finance.permissions.push("finance.read".into());
+            let denied = lead_actor("owner", "assignment-owner");
+            for (campaign_id, key) in [
+                ("campaign-missing", "cost-link-missing"),
+                ("campaign-foreign", "cost-link-cross"),
+            ] {
+                let guard_calls = Arc::new(Mutex::new(0));
+                let commit_calls = Arc::new(Mutex::new(0));
+                let error = link_cost_once(
+                    &pool,
+                    finance.clone(),
+                    campaign_id,
+                    key,
+                    guard_calls.clone(),
+                    commit_calls.clone(),
+                )
+                .await
+                .map_err(business)
+                .unwrap_err();
+                assert_eq!(error.code, "MARKETING_CAMPAIGN_NOT_FOUND");
+                assert_eq!(*guard_calls.lock().unwrap(), 0);
+                assert_eq!(*commit_calls.lock().unwrap(), 0);
+                let counts: (i64, i64, i64, i64) = sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM marketing_campaign_costs WHERE id=$1),\
+                     (SELECT count(*) FROM command_receipts WHERE command_id=$2),\
+                     (SELECT count(*) FROM audit_events WHERE command_id=$2),\
+                     (SELECT count(*) FROM outbox_events WHERE command_id=$2)",
+                )
+                .bind(format!("campaign-cost-{key}"))
+                .bind(key)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+                assert_eq!(counts, (0, 0, 0, 0));
+            }
+            let foreign: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM marketing_campaigns WHERE id='campaign-foreign' AND company_id='foreign'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(foreign, 1);
+            let seed_link = CampaignCostLink {
+                company_id: "company",
+                reviewer_id: "owner",
+                campaign_id: "campaign-autumn",
+                journal_line_id: "journal-1",
+                evidence: "Finance evidence for link",
+                command_key: "cost-link-replay",
+            };
+            let seeded = campaign_cost_link_command(
+                &seed_link,
+                NOW.get(),
+                serde_json::json!({"companyId": "company"}),
+            );
+            assert_eq!(seeded.record_id, "campaign-cost-cost-link-replay");
+            sqlx::query(
+                "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            )
+            .bind("cost-link-replay")
+            .bind("marketing.campaign.link-cost")
+            .bind("owner")
+            .bind(&seeded.request_hash)
+            .bind(&seeded.record_id)
+            .bind("{\"id\":\"campaign-cost-cost-link-replay\",\"version\":1}")
+            .bind(1_i64)
+            .bind("{\"companyId\":\"company\"}")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let guard_calls = Arc::new(Mutex::new(0));
+            let commit_calls = Arc::new(Mutex::new(0));
+            let error = link_cost_once(
+                &pool,
+                denied,
+                "campaign-autumn",
+                "cost-link-replay",
+                guard_calls.clone(),
+                commit_calls.clone(),
+            )
+            .await
+            .map_err(business)
+            .unwrap_err();
+            assert_eq!(error.code, "MARKETING_FINANCE_PERMISSION_REQUIRED");
+            assert_eq!(*guard_calls.lock().unwrap(), 0);
+            assert_eq!(*commit_calls.lock().unwrap(), 0);
+            let replay_guard = Arc::new(Mutex::new(0));
+            let replay_commit = Arc::new(Mutex::new(0));
+            let result = link_cost_once(
+                &pool,
+                finance,
+                "campaign-autumn",
+                "cost-link-replay",
+                replay_guard.clone(),
+                replay_commit.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result,
+                serde_json::json!({"id": "campaign-cost-cost-link-replay", "version": 1})
+            );
+            assert_eq!(*replay_guard.lock().unwrap(), 0);
+            assert_eq!(*replay_commit.lock().unwrap(), 1);
+            let replay_counts: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='cost-link-replay'),\
+                 (SELECT count(*) FROM marketing_campaign_costs WHERE id='campaign-cost-cost-link-replay')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(replay_counts, (1, 0));
         })
         .await;
     }

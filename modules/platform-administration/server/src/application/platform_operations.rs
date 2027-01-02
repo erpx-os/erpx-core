@@ -250,7 +250,7 @@ pub async fn run_holding_migration<S: PlatformAdministrationStore + ?Sized>(
                 "This command key belongs to a different migration request.",
             ));
         }
-        return migration_run_result(&receipt);
+        return migration_run_result(&receipt, &holding.id);
     }
     store
         .run_holding_migration(MigrationRunPlan {
@@ -835,6 +835,59 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.code, code);
         }
+        assert!(store.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn migration_replay_refuses_auditor_and_cross_holding_result_before_any_run() {
+        let store = Store::default();
+        let holding = holding();
+        let admin = actor("platform_admin");
+        let digest = migration_digest(
+            &admin,
+            "platform-migration-key-3",
+            &holding.id,
+            &validate_migration_run(&admin, &holding.id, &migration_input()).unwrap(),
+        );
+        let foreign = RunHoldingMigrationResult {
+            run_id: "migration-h002".into(),
+            holding_id: "h002".into(),
+            track: MIGRATION_TRACK.into(),
+            status: MigrationRunStatus::Succeeded,
+            applied_before: 4,
+            applied_after: 5,
+            pending: Vec::new(),
+            finished_at: 10,
+        };
+        *store.migration.lock().unwrap() = Some(MigrationRunReceipt {
+            request_hash: digest.clone(),
+            status: MigrationRunStatus::Succeeded,
+            result_json: Some(serde_json::to_string(&foreign).unwrap()),
+            error: None,
+        });
+        let cross = run_holding_migration(
+            &admin,
+            &store,
+            &holding,
+            &migration_input(),
+            "platform-migration-key-3",
+            10,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cross.code, "COMMAND_RECEIPT_INVALID");
+        let auditor = actor("platform_auditor");
+        let refused = run_holding_migration(
+            &auditor,
+            &store,
+            &holding,
+            &migration_input(),
+            "platform-migration-key-3",
+            10,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "FORBIDDEN");
         assert!(store.calls.lock().unwrap().is_empty());
     }
 }

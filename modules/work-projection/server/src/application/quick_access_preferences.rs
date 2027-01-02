@@ -7,6 +7,7 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::future::Future;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QuickAccessReceipt {
@@ -17,40 +18,44 @@ pub struct QuickAccessReceipt {
     pub result_json: String,
 }
 
+pub struct SaveReceipt<'a> {
+    pub request_key: &'a str,
+    pub user_id: &'a str,
+    pub surface: &'a str,
+    pub context_key: &'a str,
+    pub request_hash: &'a str,
+    pub result: &'a QuickAccessPreference,
+    pub now: i64,
+}
+
 pub trait QuickAccessRepository {
     type Error: From<BusinessError> + Send + 'static;
 
-    fn read<'a>(
-        &'a mut self,
-        user_id: &'a str,
-        surface: &'a str,
-        context_key: &'a str,
-    ) -> impl Future<Output = Result<Option<QuickAccessPreference>, Self::Error>> + Send + 'a;
+    fn read(
+        &mut self,
+        user_id: &str,
+        surface: &str,
+        context_key: &str,
+    ) -> impl Future<Output = Result<Option<QuickAccessPreference>, Self::Error>> + Send;
 
-    fn receipt<'a>(
-        &'a mut self,
-        request_key: &'a str,
-    ) -> impl Future<Output = Result<Option<QuickAccessReceipt>, Self::Error>> + Send + 'a;
+    fn receipt(
+        &mut self,
+        request_key: &str,
+    ) -> impl Future<Output = Result<Option<QuickAccessReceipt>, Self::Error>> + Send;
 
-    fn save_preference<'a>(
-        &'a mut self,
-        user_id: &'a str,
-        surface: &'a str,
-        context_key: &'a str,
-        result: &'a QuickAccessPreference,
+    fn save_preference(
+        &mut self,
+        user_id: &str,
+        surface: &str,
+        context_key: &str,
+        result: &QuickAccessPreference,
         now: i64,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-    fn save_receipt<'a>(
-        &'a mut self,
-        request_key: &'a str,
-        user_id: &'a str,
-        surface: &'a str,
-        context_key: &'a str,
-        request_hash: &'a str,
-        result: &'a QuickAccessPreference,
-        now: i64,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
+    fn save_receipt(
+        &mut self,
+        receipt: &SaveReceipt<'_>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 }
 
 #[derive(Serialize)]
@@ -177,15 +182,15 @@ pub async fn save_quick_access_preferences<R: QuickAccessRepository>(
         )
         .await?;
     repository
-        .save_receipt(
-            &input.request_key,
-            &input.user_id,
-            &input.surface,
-            &input.context_key,
-            &hash,
-            &result,
+        .save_receipt(&SaveReceipt {
+            request_key: &input.request_key,
+            user_id: &input.user_id,
+            surface: &input.surface,
+            context_key: &input.context_key,
+            request_hash: &hash,
+            result: &result,
             now,
-        )
+        })
         .await?;
     Ok(result)
 }

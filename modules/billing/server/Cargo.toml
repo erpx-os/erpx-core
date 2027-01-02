@@ -54,5 +54,9 @@ path = "../../../tests/integration/billing/rust-billing-invoice-postgres.test.rs
 name = "billing_postgres"
 path = "../../../tests/integration/billing/rust-billing-postgres.test.rs"
 
+[[test]]
+name = "billing_ai_charge_audit_postgres"
+path = "../../../tests/integration/billing/rust-ai-charge-audit-postgres.test.rs"
+
 [lints]
 workspace = true

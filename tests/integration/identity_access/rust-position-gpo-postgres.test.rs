@@ -19,7 +19,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, CompanyId, HoldingId, RecordId, UserId,
+    AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
@@ -144,6 +144,7 @@ struct FakeDirectory {
     inventory: Inventory,
     operations: Vec<(String, GpoAction)>,
     ignore_apply: bool,
+    fail_apply: bool,
 }
 
 impl FakeDirectory {
@@ -152,6 +153,7 @@ impl FakeDirectory {
             inventory: inventory(),
             operations: vec![],
             ignore_apply: false,
+            fail_apply: false,
         }
     }
 }
@@ -172,6 +174,13 @@ impl PositionGpoDirectory for FakeDirectory {
         before: &'a Inventory,
     ) -> GpoFuture<'a, (), BusinessError> {
         Box::pin(async move {
+            if self.fail_apply {
+                return Err(BusinessError::new(
+                    FailureKind::Unavailable,
+                    "DIRECTORY_UNAVAILABLE",
+                    "The approved directory endpoint is unavailable.",
+                ));
+            }
             if self.ignore_apply {
                 return Ok(());
             }
@@ -379,6 +388,17 @@ async fn publish_commits_revision_policy_receipt_audit_and_replays() {
             "pending"
         );
 
+        let overview = gpo_overview(&pool, &it_actor()).await;
+        let task = overview["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["positionId"] == json!("position-1"))
+            .unwrap()
+            .clone();
+        assert_eq!(task["policyVersion"], json!(1));
+        assert_eq!(task["mappingCount"], json!(1));
+
         let revision = sqlx::query(
             "SELECT affected_person_ids,published_by,command_id,directory_gpo_version \
              FROM position_gpo_revisions WHERE company_id='company' AND position_id='position-1'",
@@ -460,6 +480,7 @@ async fn publish_requires_it_authority_fresh_mfa_and_the_reviewed_preview() {
             inventory: changed,
             operations: vec![],
             ignore_apply: false,
+            fail_apply: false,
         };
         let mut tx = pool
             .raw()
@@ -572,6 +593,18 @@ async fn unmap_clears_the_mapping_and_records_an_immutable_revision() {
         .await
         .unwrap();
         assert!(!rule);
+
+        let overview = gpo_overview(&pool, &it_actor()).await;
+        let task = overview["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["positionId"] == json!("position-1"))
+            .unwrap()
+            .clone();
+        assert_eq!(task["policyVersion"], json!(2));
+        assert_eq!(task["mappingCount"], json!(0));
+        assert_eq!(task["verifiedCount"], json!(0));
 
         // A stale unmap precondition is rejected without a partial commit.
         let stale = UnmapInput::parse(&json!({
@@ -828,6 +861,7 @@ async fn an_unconfirmed_directory_write_blocks_the_configuration() {
             inventory: inventory(),
             operations: vec![],
             ignore_apply: true,
+            fail_apply: false,
         };
         let mut tx = pool
             .raw()
@@ -1031,6 +1065,15 @@ async fn overview_emits_oracle_fields_with_branch_department_scope_and_read_pari
         assert_eq!(head["status"], json!("completed"));
         assert_eq!(head["mappingCount"], json!(1));
         assert_eq!(head["verifiedCount"], json!(1));
+        for position in ["position-1", "position-2", "position-3"] {
+            let task = it["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|task| task["positionId"] == json!(position))
+                .unwrap();
+            assert_eq!(task["policyVersion"], json!(0), "{position} has no policy row");
+        }
         assert!(it["jobs"].is_array());
 
         let mut scoped = actor("hr_admin", &["people.read"]);
@@ -1044,6 +1087,7 @@ async fn overview_emits_oracle_fields_with_branch_department_scope_and_read_pari
         assert_eq!(hr["effectiveByPosition"]["position-2"][0]["id"], json!("rule-2"));
         assert_eq!(hr["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(hr["tasks"][0]["positionId"], json!("position-2"));
+        assert_eq!(hr["tasks"][0]["policyVersion"], json!(0));
 
         let unprivileged = actor("employee", &["iam.self"]);
         let mut tx = pool
@@ -1131,6 +1175,169 @@ async fn not_required_command_guards_task_version_and_replays_exactly() {
             .err()
             .map(business);
         assert_eq!(blocked.unwrap().code, "GPO_TASK_CHANGED");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn provider_failure_rolls_back_and_retry_applies_exactly_once() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let (_, token) = preview(&pool, 0).await;
+        publish(&pool, token, KEY, &it_actor()).await.unwrap();
+
+        let mut directory = FakeDirectory {
+            inventory: inventory(),
+            operations: vec![],
+            ignore_apply: false,
+            fail_apply: true,
+        };
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        {
+            let mut repository = PgPositionGpo::new(&mut tx);
+            drain_position_gpo_locked(&mut repository, &mut directory, 10, NOW)
+                .await
+                .unwrap();
+        }
+        tx.rollback().await.unwrap();
+
+        assert!(directory.operations.is_empty());
+        assert_eq!(directory.inventory, inventory());
+        let ownership: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM position_gpo_config_ownership \
+             WHERE connection_id='connection-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(ownership, 0);
+        let rule: String = sqlx::query_scalar(
+            "SELECT directory_config_status FROM organization_gpo_rules \
+             WHERE id='legacy-position:position-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(rule, "pending");
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM position_gpo_jobs WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(jobs, 0);
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM people_directory_membership_sources \
+             WHERE connection_id='connection-1' AND member_id='CN=Ada'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claims, 0);
+
+        directory.fail_apply = false;
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        {
+            let mut repository = PgPositionGpo::new(&mut tx);
+            drain_position_gpo_locked(&mut repository, &mut directory, 10, NOW)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        assert_eq!(directory.operations.len(), 3);
+        for kind in ["filter", "link", "members"] {
+            let count = directory
+                .operations
+                .iter()
+                .filter(|(_, action)| {
+                    let name = match action {
+                        GpoAction::Filter { .. } => "filter",
+                        GpoAction::Link { .. } => "link",
+                        GpoAction::Members { .. } => "members",
+                    };
+                    name == kind
+                })
+                .count();
+            assert_eq!(count, 1, "{kind} applied exactly once");
+        }
+        let rule: String = sqlx::query_scalar(
+            "SELECT directory_config_status FROM organization_gpo_rules \
+             WHERE id='legacy-position:position-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(rule, "directory_applied");
+        let ownership: Vec<String> = sqlx::query_scalar(
+            "SELECT kind||':'||target_id||':'||status FROM position_gpo_config_ownership \
+             ORDER BY kind,target_id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            ownership,
+            vec![
+                "filter_group:group-1:confirmed".to_owned(),
+                "ou_link:ou-1:confirmed".to_owned()
+            ]
+        );
+        let job: String = sqlx::query_scalar(
+            "SELECT status FROM position_gpo_jobs WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(job, "directory_applied");
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM people_directory_membership_sources \
+             WHERE connection_id='connection-1' AND member_id='CN=Ada' \
+             AND source_id='position-gpo:engagement-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claims, 1);
+
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        {
+            let mut repository = PgPositionGpo::new(&mut tx);
+            drain_position_gpo_locked(&mut repository, &mut directory, 10, NOW)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        assert_eq!(directory.operations.len(), 3);
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM position_gpo_jobs WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(jobs, 1);
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM people_directory_membership_sources \
+             WHERE connection_id='connection-1' AND member_id='CN=Ada' \
+             AND source_id='position-gpo:engagement-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(claims, 1);
     })
     .await;
 }

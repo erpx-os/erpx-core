@@ -395,7 +395,7 @@ it('Assets-only zero-ledger preparation reaches independent acquisition, physica
    const outgoing=request({protocol:pdaBase.protocol,hostname:pdaBase.hostname,port:pdaBase.port,path:pdaPath+suffix,method,agent:false,setHost:false,headers},response=>{
     const chunks:Buffer[]=[];response.on('data',(chunk:Buffer)=>chunks.push(chunk));
     response.on('end',()=>{const raw=Buffer.concat(chunks).toString('utf8');let payload:{data?:unknown;error?:{code?:string;message?:string}}|null=null;
-     try{payload=JSON.parse(raw) as typeof payload;}catch{payload=null;}
+     try{payload=JSON.parse(raw);}catch{payload=null;}
      if(response.statusCode!==200)reject(Object.assign(new Error(payload?.error?.message??'PDA_ASSETS_REQUEST_FAILED'),{code:payload?.error?.code,status:response.statusCode}));
      else resolve(payload?.data);});
    });

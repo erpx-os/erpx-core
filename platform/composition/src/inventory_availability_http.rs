@@ -2,7 +2,7 @@
 //! rendered work-context CAS are verified again inside the owner read; this
 //! layer supplies only the requested workspace path selectors.
 use crate::{
-    http_scope::{BusinessScopeSlugs, selected_company_target},
+    http_scope::{BusinessScopeSlugs, deferred_company_target},
     inventory_availability_read::InventoryAvailabilityReadService,
 };
 use axum::{
@@ -99,7 +99,8 @@ async fn read_movements<C: Clock + Send + Sync + 'static>(
             .into());
         }
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = selected_company_target(&state.targets, host, &slug, &headers)?;
+        let (target, target_selection) =
+            deferred_company_target(&state.targets, host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -122,7 +123,10 @@ async fn read_movements<C: Clock + Send + Sync + 'static>(
             .read_movements(
                 host,
                 inbound.into_proof(),
-                move || captured.resolve_read(company),
+                move || {
+                    target_selection?;
+                    captured.resolve_read(company)
+                },
                 query.cursor,
             )
             .await
@@ -168,7 +172,8 @@ async fn read<C: Clock + Send + Sync + 'static>(
 ) -> Response {
     let result = async {
         let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
-        let target = selected_company_target(&state.targets, host, &slug, &headers)?;
+        let (target, target_selection) =
+            deferred_company_target(&state.targets, host, &slug, &headers)?;
         let inbound = parse_inbound_account_request(&state.policy, &headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -189,6 +194,7 @@ async fn read<C: Clock + Send + Sync + 'static>(
         target
             .service
             .read(host, inbound.into_proof(), move || {
+                target_selection?;
                 captured.resolve_read(company)
             })
             .await

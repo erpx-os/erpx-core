@@ -141,16 +141,16 @@ fn lower_email(email: &str) -> String {
 
 fn valid_actor(actor: &PortalAttachmentActor) -> bool {
     !actor.user_id.is_empty()
-        && actor.user_id.len() <= 200
+        && actor.user_id.chars().count() <= 200
         && !actor.user_id.chars().any(char::is_control)
         && !actor.email.is_empty()
-        && actor.email.len() <= 320
+        && actor.email.chars().count() <= 320
         && !actor.email.chars().any(char::is_control)
 }
 
 fn valid_object_key(key: &str) -> bool {
     !key.is_empty()
-        && key.len() <= 4096
+        && key.chars().count() <= 4096
         && !key.chars().any(char::is_control)
         && key.split('/').all(|segment| segment != "..")
 }

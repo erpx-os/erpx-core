@@ -6,10 +6,11 @@
 //! their owning ports. No journal is created or posted here; cost reads only
 //! prepare the posted Finance expense facts a Project allocation may reference.
 use crate::domain::project_actuals::{
-    ActualCommandReceipt, ActualReviewAction, CostAllocationFact, CostAllocationRow, CostPlan,
-    CostSourceRow, CreateCostAllocationCommand, DecideCostAllocationCommand, DecideWorkLogCommand,
-    ExpenseLineFact, ProjectActualsActor, SaveWorkLogCommand, StoredActualReceipt, WorkLogFact,
-    WorkLogPlan, WorkLogRow, authority, cost_cap_exceeded, cost_not_editable, cost_not_found,
+    ActualCommandReceipt, ActualReviewAction, ActualsTotals, CostAllocationFact, CostAllocationRow,
+    CostPlan, CostSourceRow, CreateCostAllocationCommand, DecideCostAllocationCommand,
+    DecideWorkLogCommand, ExpenseLineFact, ProjectActualsActor, SaveWorkLogCommand,
+    StoredActualReceipt, WorkLogFact, WorkLogPlan, WorkLogRow, approved_cost_by_currency,
+    approved_work_log_minutes, authority, cost_cap_exceeded, cost_not_editable, cost_not_found,
     cost_review_stale, cost_source_invalid, cost_source_stale, fingerprint, idempotency_conflict,
     incomplete_receipt, invalid_receipt, invalid_work_date, minor_to_decimal,
     missing_project, owner_required, parse_amount_minor, self_review_forbidden, structure_frozen,
@@ -38,6 +39,14 @@ pub trait ProjectActualsCommandRepository: Send {
         user_id: &'a str,
         lock: bool,
     ) -> ProjectActualsFuture<'a, Option<ProjectCommandProject>, Self::Error>;
+    fn same_person<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        user_id: &'a str,
+        other_id: &'a str,
+    ) -> ProjectActualsFuture<'a, bool, Self::Error> {
+        Box::pin(async move { Ok(user_id == other_id) })
+    }
     fn work_log_for_date<'a>(
         &'a mut self,
         company: &'a CompanyId,
@@ -368,7 +377,10 @@ pub async fn decide_work_log<R: ProjectActualsCommandRepository>(
         .work_log(&actor.company_id, project_id.as_str(), log_id.as_str())
         .await?
         .ok_or_else(time_not_found)?;
-    if log.user_id == actor.user_id {
+    if repository
+        .same_person(&actor.company_id, &log.user_id, &actor.user_id)
+        .await?
+    {
         return Err(self_review_forbidden().into());
     }
     if log.state != "submitted" || log.version != input.expected_version {
@@ -626,7 +638,10 @@ pub async fn decide_cost_allocation<R: ProjectActualsCommandRepository>(
     {
         return Err(cost_not_found().into());
     }
-    if row.created_by == actor.user_id {
+    if repository
+        .same_person(&actor.company_id, &row.created_by, &actor.user_id)
+        .await?
+    {
         return Err(self_review_forbidden().into());
     }
     if row.state != "draft" || row.version != input.expected_version {
@@ -782,4 +797,30 @@ pub async fn list_cost_sources<R: ProjectActualsCommandRepository>(
         }
     }
     Ok(rows)
+}
+
+pub async fn project_actuals_totals<R: ProjectActualsCommandRepository>(
+    actor: &ProjectActualsActor,
+    repository: &mut R,
+    project_id: &str,
+    now: TimestampMillis,
+) -> Result<ActualsTotals, R::Error> {
+    let project = visible_project(actor, repository, project_id, now).await?;
+    let logs = repository
+        .work_logs(&actor.company_id, &project.id, &actor.user_id)
+        .await?;
+    let approved_minutes = approved_work_log_minutes(&logs)?;
+    if !actor.cost_access(project.branch_id.as_deref(), project.department_id.as_deref()) {
+        return Ok(ActualsTotals {
+            approved_minutes,
+            cost_by_currency: Default::default(),
+        });
+    }
+    let costs = repository
+        .cost_allocations(&actor.company_id, &project.id, &actor.user_id)
+        .await?;
+    Ok(ActualsTotals {
+        approved_minutes,
+        cost_by_currency: approved_cost_by_currency(&costs)?,
+    })
 }

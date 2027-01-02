@@ -131,6 +131,30 @@ async fn source_union_reads_records_transfers_and_corrections() {
                 .unwrap()
                 .is_none()
         );
+        assert!(
+            pms_social_source(&mut connection, Some("transfer"), "other", "property")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pms_social_source(&mut connection, Some("correction"), "other", "property")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            pms_social_source_for_company(&mut connection, "transfer", "other")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            pms_social_source(&mut connection, Some("transfer"), "company", "property")
+                .await
+                .unwrap(),
+            Some(transfer)
+        );
     })
     .await;
 }

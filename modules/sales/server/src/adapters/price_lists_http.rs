@@ -136,7 +136,7 @@ impl PriceListHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -196,7 +196,7 @@ impl PriceListHttpState {
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
         let key = CommandKey::new(raw)?;
-        if key.as_str().len() > COMMAND_KEY_MAX {
+        if key.as_str().chars().count() > COMMAND_KEY_MAX {
             return Err(request_invalid());
         }
         Ok(key.as_str().to_owned())
@@ -408,7 +408,7 @@ fn integer(
 
 fn price_minor(value: &Value) -> Result<i64, BusinessError> {
     let value = value.as_str().ok_or_else(request_invalid)?;
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || value.chars().count() > 32 {
         return Err(request_invalid());
     }
     let mut parts = value.split('.');
@@ -418,7 +418,7 @@ fn price_minor(value: &Value) -> Result<i64, BusinessError> {
         || whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || fraction.is_some_and(|part| {
-            part.is_empty() || part.len() > 2 || !part.bytes().all(|byte| byte.is_ascii_digit())
+            part.is_empty() || part.chars().count() > 2 || !part.bytes().all(|byte| byte.is_ascii_digit())
         })
     {
         return Err(request_invalid());
@@ -426,7 +426,7 @@ fn price_minor(value: &Value) -> Result<i64, BusinessError> {
     let whole: i64 = whole.parse().map_err(|_| request_invalid())?;
     let fraction = match fraction {
         None => 0,
-        Some(part) if part.len() == 1 => part.parse::<i64>().map_err(|_| request_invalid())? * 10,
+        Some(part) if part.chars().count() == 1 => part.parse::<i64>().map_err(|_| request_invalid())? * 10,
         Some(part) => part.parse::<i64>().map_err(|_| request_invalid())?,
     };
     whole
@@ -449,7 +449,7 @@ fn items(
         .map(|row| {
             let row = object_ref(row, &["productId", "price", "taxBps"])?;
             let product_id = text(row, "productId")?.to_owned();
-            if product_id.is_empty() || product_id.len() > 200 {
+            if product_id.is_empty() || product_id.chars().count() > 200 {
                 return Err(request_invalid());
             }
             Ok(PriceListItemInput {
@@ -471,7 +471,7 @@ fn object_ref<'a>(
 fn input(object: &serde_json::Map<String, Value>) -> Result<PriceListInput, BusinessError> {
     let customer_id = match object.get("customerId") {
         Some(Value::Null) | None => None,
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => {
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 200 => {
             Some(value.clone())
         }
         _ => return Err(request_invalid()),
@@ -547,7 +547,7 @@ fn valid_receipt(value: &Value) -> bool {
         let id = object.get("id").and_then(Value::as_str);
         let status = object.get("status").and_then(Value::as_str);
         let version = object.get("version").and_then(Value::as_i64);
-        id.is_some_and(|value| !value.is_empty() && value.len() <= 200)
+        id.is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
             && status.is_some_and(|value| PriceListStatus::parse(value).is_some())
             && version.is_some_and(|value| value >= 1)
     })

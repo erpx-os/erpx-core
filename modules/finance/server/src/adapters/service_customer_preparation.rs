@@ -335,7 +335,7 @@ pub fn prepare_service_customer(
         }
     }
     if !id.starts_with("party-")
-        || id.len() > 200
+        || id.chars().count() > 200
         || !(0..=9_007_199_254_740_991).contains(&now)
         || before.image.parties.iter().any(|(old, _)| old == &id)
     {

@@ -29,17 +29,17 @@ const GENERATED = {
 const RENDERED = {
   'pos-hotel-charge': {
     accounts: ['00e9b8413ac71016a3e54e8cb8d6a6040b2405191c2a73c36151916de5e43e41', 3425, 17],
-    postings: ['b8dadaefff7e18d4e0bdc168489a51f329f10dae85a2c85ffdfbd873427ff8d6', 3780, 19],
+    postings: ['1a01de1732b3d67c7ed553b268dbfc663db1cb990f8c9c254869990eb940a0a5', 3794, 19],
     requiredPostings: ['430ef11ce916b125598df8c9d69b58564a997a650a5fc026a916efe78460eeb3', 4598, 21],
     payments: ['da8e4c9f1bf89ef50fc28306052ab7a9e097ce003c9156c05a3458d76ea3f590', 5486, 19],
-    stockMoves: ['f59aa289ae401b69ce57ca32b152c8a9ee95e0897945fadda48371af5bab8675', 3657, 17],
+    stockMoves: ['19524b96a741b553897d0792692f8c96069b33a5044afb8ed4992a2e20098f6f', 9007, 27],
   },
   'pms-minibar-linen': {
     accounts: ['ae42e0c60e170f5630d36b4b9a3c445ad8d1c30cbfc6e39fbec1852265549636', 2711, 11],
-    postings: ['3912b698c64bc16e75cc4c04b9fe4bdd041f7b82cbc9171d60922b02235cf36d', 3066, 13],
+    postings: ['f8a7bb208c589c46313bf7abc4771736d14492b9e37576de3916ac3d11eeffec', 3080, 13],
     requiredPostings: ['4052d8104001a8821c60fb47b81938ef1bc675db30b321a511679fb95a2f9f15', 3884, 15],
     payments: ['1319e098759b5fde0c9d4212bd308efe2d6ab2453eaadba15a797a9a0891c10b', 4772, 13],
-    stockMoves: ['29e99d3bafcd278457b361ff5366a0c69842b45e58206c7d3e77b0b78f9f53a2', 2943, 11],
+    stockMoves: ['1497315f65f629065669291c65cc58e1cee80cb79861c0178d1ba47bfb56ea1e', 8293, 21],
   },
 } as const;
 const PACKAGES = Object.keys(RENDERED) as (keyof typeof RENDERED)[];

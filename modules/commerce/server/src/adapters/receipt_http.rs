@@ -104,7 +104,7 @@ impl CommerceReceiptHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -280,7 +280,7 @@ pub(crate) fn parse_milli(value: &str) -> Option<i64> {
     milli = milli.checked_mul(1_000)?;
     if let Some(fraction) = fraction {
         if fraction.is_empty()
-            || fraction.len() > 3
+            || fraction.chars().count() > 3
             || !fraction.bytes().all(|byte| byte.is_ascii_digit())
         {
             return None;
@@ -289,7 +289,7 @@ pub(crate) fn parse_milli(value: &str) -> Option<i64> {
         for byte in fraction.bytes() {
             part = part * 10 + i64::from(byte - b'0');
         }
-        let scale = match fraction.len() {
+        let scale = match fraction.chars().count() {
             1 => 100,
             2 => 10,
             _ => 1,

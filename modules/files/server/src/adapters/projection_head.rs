@@ -85,6 +85,9 @@ mod tests {
             assert!(!sql.contains("UPDATE "));
             assert!(!sql.contains("FOR UPDATE"));
         }
+        assert_ne!(distinct_set_row(), event_id());
+        assert_ne!(distinct_set_row(), source_state());
+        assert_ne!(event_id(), source_state());
     }
 
     #[test]
@@ -104,8 +107,8 @@ mod tests {
     fn native_port_reexports_the_three_frozen_heads() {
         let port = include_str!("../public/projection_head.rs");
         assert!(port.contains("pub use crate::adapters::projection_head::"));
-        for symbol in ["distinct_set_row", "event_id", "source_state"] {
-            assert!(port.contains(symbol));
-        }
+        assert!(
+            port.contains("PROJECTION_HEAD_SOURCES_JSON, distinct_set_row, event_id, source_state")
+        );
     }
 }

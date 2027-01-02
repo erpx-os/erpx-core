@@ -236,33 +236,45 @@ impl Default for SupportInboxTargets {
     }
 }
 
-/// Retained `supportPackageEnforcementMode`, mirrored from the TypeScript
-/// oracle: disabled opens the read, a non-local environment fails with the
-/// environment code, and an unknown value fails closed with the
-/// configuration code.
-fn enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
-    match std::env::var("ERPX_SUPPORT_PACKAGE_ENFORCEMENT")
-        .unwrap_or_else(|_| "disabled".to_owned())
-        .as_str()
-    {
-        "disabled" => Ok(PackageEnforcementMode::Disabled),
-        "shadow" => Ok(PackageEnforcementMode::Shadow),
-        "enforced" => {
-            if std::env::var("ERPX_ENVIRONMENT").ok().as_deref() != Some("local") {
-                return Err(BusinessError::new(
-                    FailureKind::Unavailable,
-                    "PACKAGE_ENFORCEMENT_ENVIRONMENT",
-                    "Package enforcement is unavailable in this environment.",
-                ));
-            }
-            Ok(PackageEnforcementMode::Enforced)
-        }
-        _ => Err(BusinessError::new(
-            FailureKind::Unavailable,
-            "PACKAGE_ENFORCEMENT_CONFIGURATION",
-            "Package enforcement is unavailable.",
-        )),
+fn gate_mode(
+    pinned: Option<PackageEnforcementMode>,
+    source_type: &str,
+    raw_mode: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    if !is_support_inbox_target(source_type) {
+        return Ok(PackageEnforcementMode::Disabled);
     }
+    match pinned {
+        Some(mode) => Ok(mode),
+        None => resolve_enforcement_mode(raw_mode, environment),
+    }
+}
+
+fn resolve_enforcement_mode(
+    raw_mode: Option<&str>,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match raw_mode.unwrap_or("disabled") {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
 }
 
 /// Retained purchase-history gate through the native Commercial capability
@@ -691,10 +703,14 @@ impl InboxTargetPort for SupportInboxTargets {
     ) -> InboxTargetFuture<'a> {
         Box::pin(async move {
             let company = CompanyId::new(company_id).map_err(|_| storage())?;
-            let mode = match self.enforcement {
-                Some(mode) => mode,
-                None => enforcement_mode()?,
-            };
+            let raw_mode = std::env::var("ERPX_SUPPORT_PACKAGE_ENFORCEMENT").ok();
+            let environment = std::env::var("ERPX_ENVIRONMENT").ok();
+            let mode = gate_mode(
+                self.enforcement,
+                source_type,
+                raw_mode.as_deref(),
+                environment.as_deref(),
+            )?;
             let now: i64 = sqlx::query_scalar(
                 "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
             )
@@ -729,6 +745,7 @@ impl InboxTargetPort for SupportInboxTargets {
 mod tests {
     use super::*;
     use crate::adapters::inbox_targets::source_record_label;
+    use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
 
     #[test]
     fn routing_covers_only_the_support_slice() {
@@ -837,5 +854,121 @@ mod tests {
         assert_eq!(session.kind, FailureKind::NotFound);
         assert_eq!(session.code, "SUPPORT_SESSION_NOT_FOUND");
         assert_eq!(session.message, "Support session not found in this scope.");
+    }
+
+    #[test]
+    fn enforcement_mode_requires_local_for_every_non_disabled_mode() {
+        assert_eq!(
+            resolve_enforcement_mode(None, None).unwrap(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            resolve_enforcement_mode(Some("disabled"), Some("production")).unwrap(),
+            PackageEnforcementMode::Disabled
+        );
+        assert_eq!(
+            resolve_enforcement_mode(Some("shadow"), Some("local")).unwrap(),
+            PackageEnforcementMode::Shadow
+        );
+        assert_eq!(
+            resolve_enforcement_mode(Some("enforced"), Some("local")).unwrap(),
+            PackageEnforcementMode::Enforced
+        );
+        for raw in ["shadow", "enforced"] {
+            for environment in [None, Some("production"), Some("development")] {
+                let denied = resolve_enforcement_mode(Some(raw), environment).unwrap_err();
+                assert_eq!(denied.kind, FailureKind::Unavailable, "{raw}");
+                assert_eq!(denied.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT", "{raw}");
+                assert_eq!(
+                    denied.message,
+                    "Package enforcement is unavailable in this environment.",
+                    "{raw}"
+                );
+            }
+        }
+        let misconfigured = resolve_enforcement_mode(Some("bogus"), Some("local")).unwrap_err();
+        assert_eq!(misconfigured.kind, FailureKind::Unavailable);
+        assert_eq!(misconfigured.code, "PACKAGE_ENFORCEMENT_CONFIGURATION");
+        assert_eq!(
+            misconfigured.message,
+            "Package enforcement is unavailable."
+        );
+        let misconfigured = resolve_enforcement_mode(Some(""), Some("local")).unwrap_err();
+        assert_eq!(misconfigured.code, "PACKAGE_ENFORCEMENT_CONFIGURATION");
+    }
+
+    #[test]
+    fn gate_mode_defers_non_support_and_fails_owned_outside_local() {
+        for source_type in [
+            "support_sla_alert",
+            "support_incident",
+            "support_policy",
+            "support_ticket",
+            "support_session",
+        ] {
+            let denied = gate_mode(None, source_type, Some("shadow"), Some("production"))
+                .unwrap_err();
+            assert_eq!(denied.kind, FailureKind::Unavailable, "{source_type}");
+            assert_eq!(
+                denied.code, "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+                "{source_type}"
+            );
+            let denied =
+                gate_mode(None, source_type, Some("bogus"), Some("local")).unwrap_err();
+            assert_eq!(
+                denied.code, "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "{source_type}"
+            );
+            assert_eq!(
+                gate_mode(
+                    Some(PackageEnforcementMode::Enforced),
+                    source_type,
+                    Some("bogus"),
+                    None,
+                )
+                .unwrap(),
+                PackageEnforcementMode::Enforced,
+                "{source_type}"
+            );
+        }
+        for source_type in ["notice", "invoice", "future_source", ""] {
+            assert_eq!(
+                gate_mode(None, source_type, Some("shadow"), Some("production")).unwrap(),
+                PackageEnforcementMode::Disabled,
+                "{source_type}"
+            );
+            assert_eq!(
+                gate_mode(None, source_type, Some("bogus"), None).unwrap(),
+                PackageEnforcementMode::Disabled,
+                "{source_type}"
+            );
+            assert_eq!(
+                gate_mode(
+                    Some(PackageEnforcementMode::Enforced),
+                    source_type,
+                    Some("shadow"),
+                    Some("production"),
+                )
+                .unwrap(),
+                PackageEnforcementMode::Disabled,
+                "{source_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn purchase_gate_permits_shadow_denial_and_protects_enforced_denial() {
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
     }
 }

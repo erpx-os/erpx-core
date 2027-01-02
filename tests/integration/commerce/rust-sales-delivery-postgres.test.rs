@@ -5,7 +5,10 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
-use erpx_commerce_server::public::order::CommerceOrderActor;
+use erpx_commerce_server::public::commerce_invoicing::invoice_fulfillment;
+use erpx_commerce_server::public::order::{
+    CommerceOrderActor, PgCommerceOrders, SalesFulfillmentRow, order_fulfillments,
+};
 use erpx_commerce_server::public::receipt::{
     CommerceReceipt, GoodsValuation, GoodsValuationRequest,
 };
@@ -752,6 +755,22 @@ async fn goods_delivery_posts_stock_journal_order_state_and_exact_replay() {
         .unwrap();
         assert_eq!(counts, (1, 1, 1, 1, 3_000));
 
+        assert_eq!(
+            code(run(&pool, owner(), goods_command("delivery-goods-one", 3)).await.unwrap_err()),
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let denied_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM commerce_fulfillments WHERE order_id='sales-1'),\
+             (SELECT count(*) FROM finance_journals WHERE source_type='delivery'),\
+             (SELECT count(*) FROM commerce_goods_valuations),\
+             (SELECT count(*) FROM command_receipts WHERE command_id='delivery-goods-one'),\
+             (SELECT quantity_milli FROM commerce_stock WHERE product_id='product-stock' AND warehouse_id='warehouse-1')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_counts, (1, 1, 1, 1, 3_000));
+
         let mut changed = goods_command("delivery-goods-one", 3);
         changed.lines[0].quantity_milli = 1_000;
         assert_eq!(
@@ -1001,6 +1020,213 @@ async fn quarantined_or_unallocated_lot_delivery_rolls_back_the_unit() {
         .await
         .unwrap();
         assert_eq!(stock, 1_000);
+    })
+    .await;
+}
+fn reopen(
+    pool: &DatabasePool,
+    actor: CommerceOrderActor,
+    order_id: &str,
+) -> impl std::future::Future<
+    Output = Result<Vec<SalesFulfillmentRow>, PgTransactionError<BusinessError>>,
+> {
+    let pool = pool.clone();
+    let order_id = order_id.to_owned();
+    async move {
+        PgUnitOfWork::new(pool)
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let actor = actor.clone();
+                let order_id = order_id.clone();
+                Box::pin(async move {
+                    let mut repository = PgCommerceOrders::new(connection);
+                    order_fulfillments(
+                        &actor,
+                        &order_id,
+                        &mut repository,
+                        TimestampMillis::new(NOW),
+                    )
+                    .await
+                })
+            })
+            .await
+    }
+}
+
+fn invoice(
+    pool: &DatabasePool,
+    company_id: &str,
+    actor_id: &str,
+    fulfillment_id: &str,
+    key: &str,
+) -> impl std::future::Future<
+    Output = Result<serde_json::Value, PgTransactionError<BusinessError>>,
+> {
+    let pool = pool.clone();
+    let company_id = company_id.to_owned();
+    let actor_id = actor_id.to_owned();
+    let fulfillment_id = fulfillment_id.to_owned();
+    let key = key.to_owned();
+    async move {
+        PgUnitOfWork::new(pool)
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company_id = company_id.clone();
+                let actor_id = actor_id.clone();
+                let fulfillment_id = fulfillment_id.clone();
+                let key = key.clone();
+                Box::pin(async move {
+                    let raw = serde_json::json!({
+                        "expectedVersion": 1,
+                        "date": "2026-11-05",
+                        "dueDate": "2026-12-05",
+                    });
+                    invoice_fulfillment(
+                        &mut *connection,
+                        &company_id,
+                        &actor_id,
+                        &fulfillment_id,
+                        &raw,
+                        &key,
+                        NOW,
+                    )
+                    .await
+                })
+            })
+            .await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sales_fulfillment_reopens_cross_session_and_invoices_once() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping sales delivery: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(4, |pool| async move {
+        setup(&pool).await;
+        let receipt =
+            run(&pool, seller(), goods_command("delivery-cross-session", 3))
+                .await
+                .unwrap();
+        assert_eq!(receipt.fulfillment_id, "delivery-delivery-cross-session");
+        let persisted: (i64, Option<String>) = sqlx::query_as(
+            "SELECT version,invoice_id FROM commerce_fulfillments \
+             WHERE id='delivery-delivery-cross-session'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(persisted, (1, None));
+
+        let rows = reopen(&pool, owner(), "sales-1").await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "delivery-delivery-cross-session");
+        assert_eq!(rows[0].order_id, "sales-1");
+        assert_eq!(rows[0].fulfillment_date, "2026-11-05");
+        assert_eq!(rows[0].version, 1);
+        assert_eq!(rows[0].invoice_id, None);
+
+        let mut no_read = owner();
+        no_read.permissions = vec![];
+        assert_eq!(
+            code(reopen(&pool, no_read, "sales-1").await.unwrap_err()),
+            "COMMERCE_PERMISSION_REQUIRED"
+        );
+        sqlx::query(
+            "INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,tax_account_id,source_type,source_id,source_version,status,created_by,created_at,updated_at) \
+             VALUES('invoice-cross-session-invoice','company','party-1','receivable',erpx_sales_document_number('company','INV','2026-11-05'),'2026-11-05','2026-12-05','THB',2500,0,2500,2500,'coa-1','coa-3','coa-8','commerce_fulfillment','delivery-delivery-cross-session',2,'draft','owner',1800000000000,1800000000000)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            code(
+                invoice(
+                    &pool,
+                    "company-other",
+                    "owner",
+                    "delivery-delivery-cross-session",
+                    "cross-session-invoice",
+                )
+                .await
+                .unwrap_err()
+            ),
+            "DELIVERY_NOT_FOUND"
+        );
+        let denied: (i64, Option<String>, i64) = sqlx::query_as(
+            "SELECT (SELECT version FROM commerce_fulfillments \
+             WHERE id='delivery-delivery-cross-session'),\
+             (SELECT invoice_id FROM commerce_fulfillments \
+             WHERE id='delivery-delivery-cross-session'),\
+             (SELECT count(*) FROM command_receipts \
+             WHERE command_id='cross-session-invoice')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied, (1, None, 0));
+
+        let invoiced = invoice(
+            &pool,
+            "company",
+            "owner",
+            "delivery-delivery-cross-session",
+            "cross-session-invoice",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            invoiced,
+            serde_json::json!({
+                "id": "sales-1",
+                "invoiceId": "invoice-cross-session-invoice",
+            })
+        );
+        let linked: (i64, Option<String>) = sqlx::query_as(
+            "SELECT version,invoice_id FROM commerce_fulfillments \
+             WHERE id='delivery-delivery-cross-session'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            linked,
+            (2, Some("invoice-cross-session-invoice".into()))
+        );
+
+        let retried = invoice(
+            &pool,
+            "company",
+            "owner",
+            "delivery-delivery-cross-session",
+            "cross-session-invoice",
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried, invoiced);
+        let after_retry: (i64, Option<String>, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT version FROM commerce_fulfillments \
+             WHERE id='delivery-delivery-cross-session'),\
+             (SELECT invoice_id FROM commerce_fulfillments \
+             WHERE id='delivery-delivery-cross-session'),\
+             (SELECT count(*) FROM command_receipts \
+             WHERE command_id='cross-session-invoice'),\
+             (SELECT count(*) FROM commerce_fulfillments WHERE order_id='sales-1')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            after_retry,
+            (2, Some("invoice-cross-session-invoice".into()), 1, 1)
+        );
+
+        let reopened = reopen(&pool, owner(), "sales-1").await.unwrap();
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(reopened[0].version, 2);
+        assert_eq!(
+            reopened[0].invoice_id.as_deref(),
+            Some("invoice-cross-session-invoice")
+        );
     })
     .await;
 }

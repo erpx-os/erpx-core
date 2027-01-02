@@ -36,18 +36,24 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::flow_purchase_guard::{
     InventoryEnforcementMode, InventoryPurchaseAccessPort, InventoryPurchasedAccess,
 };
-use erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort;
+use erpx_inventory_server::public::marked_count_authority::{
+    MarkedCountKind, PgMarkedCountAuthorityPort,
+};
 use erpx_inventory_server::public::native_initial_physical_commands::{
     chain_seed_capture, require_seed_receipt, seed_proof_invalid,
 };
 use erpx_inventory_server::public::native_initial_physical_reads::{
-    CAPABILITIES, InitialFlowHttpRequest, InitialFlowReadPort, InitialHttpFuture,
+    capture_manufacturing_initial_physical_seed_pg, read_manufacturing_initial_physical_flow_pg,
+    read_manufacturing_initial_physical_workspace_pg, InitialFlowHttpRequest, InitialFlowReadPort, InitialHttpFuture,
     InitialSeedHttpRequest, InitialWorkspaceHttpRequest,
-    InitialPhysicalActor, InitialPhysicalSourcePort, InitialSelection,
+    InitialPhysicalActor, InitialSelection,
     InventoryInitialPhysicalReadHttpBackend, PgInitialPhysicalSourcePort, SeedInput,
-    capture_initial_physical_seed_pg, capture_pos_initial_physical_seed_pg,
-    read_initial_physical_flow_pg, read_initial_physical_workspace_pg,
-    read_pos_initial_physical_flow_pg, record_unavailable, unavailable as initial_unavailable,
+    WorkspacePorts, capture_initial_physical_seed_pg, read_initial_physical_flow_pg,
+    read_initial_physical_workspace_pg, record_unavailable, unavailable as initial_unavailable,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_inventory_server::public::native_initial_physical_reads::{
+    capture_pos_initial_physical_seed_pg, read_pos_initial_physical_flow_pg,
 };
 use erpx_organization_server::public::journal_flow_department::journal_flow_team_name;
 use erpx_people_payroll_server::public::service_count_flow_people::{
@@ -83,7 +89,7 @@ fn business(error: Error) -> BusinessError {
 /// Retained `today` for the workspace fallback date: the TS oracle is
 /// `new Date().toISOString().slice(0, 10)` (UTC civil date), so no
 /// Bangkok shift here (unlike `work_probe::bangkok_today`).
-fn today_utc(now: TimestampMillis) -> String {
+pub(crate) fn today_utc(now: TimestampMillis) -> String {
     let days = now.get().div_euclid(86_400_000);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -239,6 +245,16 @@ impl HoldingWorkSourcePreparation for InitialReadSources {
     }
 }
 
+type FlowRecordRow = (
+    String,
+    Option<String>,
+    String,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 /// Scoped count row as the Workflow flow record (sales path; mirrors the
 /// service record loader's field set from `inventory_counts`).
 pub(crate) async fn load_flow_record(
@@ -246,15 +262,7 @@ pub(crate) async fn load_flow_record(
     actor: &InitialPhysicalActor,
     count_id: &str,
 ) -> Result<StockCountFlowRecord, Error> {
-    let row: Option<(
-        String,
-        Option<String>,
-        String,
-        i64,
-        String,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let row: Option<FlowRecordRow> = sqlx::query_as(
         "SELECT company_id,branch_id,status,version,created_by,prepared_by,approved_by \
          FROM inventory_counts WHERE id=$1 AND company_id=$2 \
          AND ($3::text IS NULL OR branch_id=$3)",
@@ -301,6 +309,7 @@ pub(crate) async fn flow_company_admin(
 }
 
 pub(crate) async fn flow_purchase_allowed(
+    kind: MarkedCountKind,
     connection: &mut PgConnection,
     record: &StockCountFlowRecord,
     holding: HoldingId,
@@ -312,7 +321,7 @@ pub(crate) async fn flow_purchase_allowed(
         .purchased_accesses(
             connection,
             &record.company_id,
-            &CAPABILITIES,
+            kind.capabilities(),
             InventoryEnforcementMode::Enforced,
             now,
         )
@@ -329,7 +338,7 @@ pub(crate) async fn flow_purchase_allowed(
             access.settle_existing
         }
     };
-    Ok(CAPABILITIES
+    Ok(kind.capabilities()
         .iter()
         .all(|capability| axis(accesses.get(*capability).copied().unwrap_or(denied))))
 }
@@ -526,14 +535,15 @@ pub(crate) fn flow_wire(
 
 /// Sales `InitialFlowReadPort`: basis + participants + pure resolver,
 /// carrying the sealed context the owner trait signature does not.
-struct SalesFlowReadPort<'a> {
+struct InitialFlowReadAdapter<'a> {
+    kind: MarkedCountKind,
     current: &'a AuthorizedWorkContext,
     holding: HoldingId,
     catalogue: Arc<CommercialCatalogue>,
     now: TimestampMillis,
 }
 
-impl InitialFlowReadPort for SalesFlowReadPort<'_> {
+impl InitialFlowReadPort for InitialFlowReadAdapter<'_> {
     fn flow<'a>(
         &'a self,
         connection: &'a mut PgConnection,
@@ -555,6 +565,7 @@ impl InitialFlowReadPort for SalesFlowReadPort<'_> {
             let company_admin =
                 flow_company_admin(connection, self.current, self.now.get()).await?;
             let allowed = flow_purchase_allowed(
+                self.kind,
                 connection,
                 &record,
                 self.holding.clone(),
@@ -577,21 +588,37 @@ impl InitialFlowReadPort for SalesFlowReadPort<'_> {
 }
 
 #[derive(Clone)]
-enum InitialOp {
+pub(crate) enum InitialOp {
+    ManufacturingWorkspace(InitialSelection),
+    ManufacturingFlow(String),
+    ManufacturingSeed(SeedInput, String),
     Workspace(InitialSelection),
     Flow(String),
     SeedCapture(SeedInput, String),
+    #[cfg(feature = "private-field-api")]
     PosFlow(String),
+    #[cfg(feature = "private-field-api")]
     PosSeedCapture(SeedInput, String),
 }
 
 impl InitialOp {
+    fn kind(&self) -> MarkedCountKind {
+        match self {
+            Self::ManufacturingWorkspace(_) | Self::ManufacturingFlow(_) | Self::ManufacturingSeed(..) => MarkedCountKind::Manufacturing,
+            #[cfg(feature = "private-field-api")]
+            Self::PosFlow(_) | Self::PosSeedCapture(..) => MarkedCountKind::Pos,
+            Self::Workspace(_) | Self::Flow(_) | Self::SeedCapture(..) => MarkedCountKind::Initial,
+        }
+    }
+
     fn destination(&self) -> &'static str {
         match self {
-            InitialOp::Workspace(_) => "inventory.count.read",
-            InitialOp::Flow(_) => "flow.read",
-            InitialOp::SeedCapture(..) => "inventory.count.create",
+            InitialOp::Workspace(_) | InitialOp::ManufacturingWorkspace(_) => "inventory.count.read",
+            InitialOp::Flow(_) | InitialOp::ManufacturingFlow(_) => "flow.read",
+            InitialOp::SeedCapture(..) | InitialOp::ManufacturingSeed(..) => "inventory.count.create",
+            #[cfg(feature = "private-field-api")]
             InitialOp::PosFlow(_) => "flow.read",
+            #[cfg(feature = "private-field-api")]
             InitialOp::PosSeedCapture(..) => "inventory.count.create",
         }
     }
@@ -614,7 +641,7 @@ pub struct InventoryInitialPhysicalReadBackend<C> {
 
 impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
     /// Same header-hint rule as `InventoryCountReadService::resolve_company`.
-    fn resolve_company(&self, headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
+    pub(crate) fn resolve_company(&self, headers: &HeaderMap) -> Result<CompanyId, BusinessError> {
         let requested = unique_request_header(headers, "x-erpx-context-company")?;
         if let Some(hint) = &requested {
             if let Some(company) = self
@@ -647,7 +674,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         }
     }
 
-    async fn execute(
+    pub(crate) async fn execute(
         &self,
         host: &str,
         headers: &HeaderMap,
@@ -710,13 +737,43 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
                         };
                         let marked = PgMarkedCountAuthorityPort::new();
                         let sources = PgInitialPhysicalSourcePort::new();
-                        let flow_port = SalesFlowReadPort {
+                        let flow_port = InitialFlowReadAdapter {
+                            kind: op.kind(),
                             current,
                             holding: holding.clone(),
                             catalogue: catalogue.clone(),
                             now,
                         };
                         match &op {
+                            InitialOp::ManufacturingWorkspace(selection) => {
+                                read_manufacturing_initial_physical_workspace_pg(
+                                    connection,
+                                    &actor,
+                                    selection,
+                                    &today_utc(now),
+                                    now,
+                                    WorkspacePorts {
+                                        facts: &facts,
+                                        authority: &marked,
+                                        sources: &sources,
+                                        flow_port: &flow_port,
+                                    },
+                                )
+                                .await
+                            }
+                            InitialOp::ManufacturingFlow(count_id) => {
+                                read_manufacturing_initial_physical_flow_pg(
+                                    connection, &actor, count_id, now, &facts, &marked,
+                                    &flow_port,
+                                )
+                                .await
+                            }
+                            InitialOp::ManufacturingSeed(input, key) => {
+                                capture_manufacturing_initial_physical_seed_pg(
+                                    connection, &actor, input, key, &sources,
+                                )
+                                .await
+                            }
                             InitialOp::Workspace(selection) => {
                                 read_initial_physical_workspace_pg(
                                     connection,
@@ -724,10 +781,12 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
                                     selection,
                                     &today_utc(now),
                                     now,
-                                    &facts,
-                                    &marked,
-                                    &sources,
-                                    &flow_port,
+                                    WorkspacePorts {
+                                        facts: &facts,
+                                        authority: &marked,
+                                        sources: &sources,
+                                        flow_port: &flow_port,
+                                    },
                                 )
                                 .await
                             }
@@ -743,12 +802,14 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
                                 )
                                 .await
                             }
+                            #[cfg(feature = "private-field-api")]
                             InitialOp::PosFlow(count_id) => {
                                 read_pos_initial_physical_flow_pg(
                                     connection, &actor, count_id, now, &facts, &marked, &flow_port,
                                 )
                                 .await
                             }
+                            #[cfg(feature = "private-field-api")]
                             InitialOp::PosSeedCapture(input, key) => {
                                 capture_pos_initial_physical_seed_pg(
                                     connection, &actor, input, key, &sources,
@@ -775,11 +836,20 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         key: &str,
         input: SeedInput,
     ) -> Result<serde_json::Value, BusinessError> {
+        self.save_seed(host, headers, key, InitialOp::SeedCapture(input, key.to_owned())).await
+    }
+
+    pub(crate) async fn save_seed(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        key: &str,
+        operation: InitialOp,
+    ) -> Result<serde_json::Value, BusinessError> {
         let company = self.resolve_company(headers)?;
-        let captured = self
-            .execute(host, headers, InitialOp::SeedCapture(input, key.to_owned()))
-            .await?;
-        let chained = chain_seed_capture(&captured, key)?;
+        let kind = operation.kind();
+        let captured = self.execute(host, headers, operation).await?;
+        let chained = chain_seed_capture(kind, &captured, key)?;
         let seed_value = captured
             .get("seed")
             .cloned()
@@ -803,7 +873,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         let outcome = command
             .save(
                 host,
-                inbound.into_proof(),
+                Some(inbound.into_proof()),
+                None,
                 move || captured_mutation.resolve(),
                 None,
                 chained,
@@ -820,6 +891,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
     /// POS workspace read: identical selection semantics and owner fn
     /// as the inventory workspace (TS `posInitialPhysicalStockCountWorkspace`
@@ -854,48 +926,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalReadBackend<C> {
         key: &str,
         input: SeedInput,
     ) -> Result<serde_json::Value, BusinessError> {
-        let company = self.resolve_company(headers)?;
-        let captured = self
-            .execute(host, headers, InitialOp::PosSeedCapture(input, key.to_owned()))
-            .await?;
-        let chained = chain_seed_capture(&captured, key)?;
-        let seed_value = captured
-            .get("seed")
-            .cloned()
-            .ok_or_else(seed_proof_invalid)?;
-        let seed_input: CountSeedInput =
-            serde_json::from_value(seed_value).map_err(|_| seed_proof_invalid())?;
-        let command = self
-            .commands
-            .iter()
-            .find(|(bound, _)| bound == &company)
-            .map(|(_, command)| command.clone())
-            .ok_or_else(initial_unavailable)?;
-        let inbound = parse_inbound_account_request(&self.policy, headers)?;
-        let (branch, department) = self.scopes.slugs(headers)?.clone();
-        let captured_mutation = CapturedHoldingMutation::capture(headers, branch, department);
-        let body_input = captured
-            .get("input")
-            .cloned()
-            .ok_or_else(seed_proof_invalid)?;
-        let wire = CommandJson::from_serializable(&body_input)?;
-        let outcome = command
-            .save(
-                host,
-                inbound.into_proof(),
-                move || captured_mutation.resolve(),
-                None,
-                chained,
-                Some(seed_input),
-                wire,
-                CommandKey::new(key)?,
-            )
-            .await
-            .map_err(business)?;
-        let data: serde_json::Value =
-            serde_json::from_str(outcome.as_str()).map_err(|_| initial_unavailable())?;
-        require_seed_receipt(&data, key)?;
-        Ok(data)
+        self.save_seed(host, headers, key, InitialOp::PosSeedCapture(input, key.to_owned())).await
     }
 }
 

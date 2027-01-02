@@ -1,5 +1,6 @@
 //! Real native Account session/IAM work-role response through TS transport and
 //! mapper only. This does not exercise Next requireWorkContext or mount routes.
+#[allow(dead_code)]
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
 use axum::{
@@ -9,7 +10,7 @@ use axum::{
 use erpx_identity_access_server::public::work_context::HoldingWorkContextInspector;
 use erpx_platform_composition::{
     field_service_reservation_read_http::FieldServiceReadScopeHeaders,
-    native_work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
+    work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
 };
 use erpx_platform_shared_server::public::{Clock, HoldingId};
 use std::{io::Write, sync::Arc};

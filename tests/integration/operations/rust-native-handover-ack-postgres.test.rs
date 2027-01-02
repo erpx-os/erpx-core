@@ -12,7 +12,7 @@ use axum::{
 use erpx_operations_server::public::native_r3_handover_ack_write::{
     AckWriteTarget, router_for_holdings,
 };
-use erpx_platform_composition::operations::native_handover_ack::PgAckCommandLedger;
+use erpx_platform_composition::operations::handover_acknowledgement::PgAckCommandLedger;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, load_migrations, migrate_database,
 };

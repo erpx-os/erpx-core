@@ -1,3 +1,3 @@
 {
-  "scanPending": "EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id={attachmentRef}.id AND scan.state IN ('pending','running','error'))"
+  "scanPending": "EXISTS(SELECT 1 FROM attachment_scan_attempts scan WHERE scan.attachment_id={attachmentRef}.id AND scan.state IN ('pending','running','error') AND NOT EXISTS(SELECT 1 FROM attachment_scan_attempts newer WHERE newer.attachment_id=scan.attachment_id AND newer.attempt>scan.attempt))"
 }

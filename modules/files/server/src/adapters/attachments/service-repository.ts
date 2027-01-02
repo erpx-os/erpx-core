@@ -1,27 +1,73 @@
 import { nativeFilesGuard, nativeFilesRead, nativeFilesReadAll, nativeWrite } from '../native-files-command';
+import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { hospitalityOwnerProjectionSources as legalProjectionSources } from "@erpx/legal-server/public/hospitality-owner-projection-sources";
 import "server-only";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { AttachmentSourceState, AttachmentComponentKind } from "@erpx/files-server/domain/attachments/types";
 import type { SetRow, LinkRow } from "@erpx/files-server/domain/attachments/service-models";
-export function repository(db: SqlDatabase) {
-    const advisory = (key: string) => nativeFilesRead('RD_FILES_ADVISORY', [key], db).then(() => ({ results: [] as Record<string, unknown>[] }));
-    const native = (kind: string, values: unknown[], companyId?: string) => ({
+export function repository(db: SqlDatabase, unit?: Readonly<{ companyId?: string; userId?: string; assignmentId?: string; holdingId?: string; holdingSlug?: string }>) {
+    const scopeError = () => new ApiError(503, 'NATIVE_FILES_OFFLINE_ACTOR_UNAVAILABLE', 'The native Files offline actor is unavailable.');
+    const unitCompany = unit?.companyId || undefined;
+    const unitActor = (() => { const userId = unit?.userId, assignmentId = unit?.assignmentId; if (!userId && !assignmentId) return undefined; if (!userId || !assignmentId) throw scopeError(); return { userId, assignmentId }; })();
+    const unitOptions = (unit?.holdingId || unit?.holdingSlug) ? { holdingId: unit.holdingId, holdingSlug: unit.holdingSlug } : undefined;
+    const resolveActor = (actor?: Readonly<{ userId?: string; assignmentId?: string }>) => {
+        if ((actor?.userId && unitActor?.userId && actor.userId !== unitActor.userId) || (actor?.assignmentId && unitActor?.assignmentId && actor.assignmentId !== unitActor.assignmentId)) throw scopeError();
+        const userId = actor?.userId ?? unitActor?.userId, assignmentId = actor?.assignmentId ?? unitActor?.assignmentId;
+        if ((userId || assignmentId) && (!userId || !assignmentId)) throw scopeError();
+        return (userId && assignmentId) ? { userId, assignmentId } : undefined;
+    };
+    const checkCompany = (companyId?: string) => { if (companyId && unitCompany && companyId !== unitCompany) throw scopeError(); };
+    const checkHolding = (holdingId?: string, holdingSlug?: string) => { if ((holdingId && unit?.holdingId && holdingId !== unit.holdingId) || (holdingSlug && unit?.holdingSlug && holdingSlug !== unit.holdingSlug)) throw scopeError(); };
+    const checkFacts = (facts: unknown) => {
+        if (!facts || typeof facts !== 'object') return;
+        const f = facts as { companyId?: unknown; company_id?: unknown; userId?: unknown; assignmentId?: unknown; holdingId?: unknown; holdingSlug?: unknown; actor?: { companyId?: unknown; userId?: unknown; assignmentId?: unknown; holdingId?: unknown; holdingSlug?: unknown } };
+        checkCompany(typeof f.companyId === 'string' ? f.companyId : typeof f.company_id === 'string' ? f.company_id : undefined);
+        checkCompany(typeof f.actor?.companyId === 'string' ? f.actor.companyId : undefined);
+        checkHolding(typeof f.holdingId === 'string' ? f.holdingId : undefined, typeof f.holdingSlug === 'string' ? f.holdingSlug : undefined);
+        checkHolding(typeof f.actor?.holdingId === 'string' ? f.actor.holdingId : undefined, typeof f.actor?.holdingSlug === 'string' ? f.actor.holdingSlug : undefined);
+        if ((typeof f.userId === 'string' && unitActor?.userId && f.userId !== unitActor.userId) || (typeof f.assignmentId === 'string' && unitActor?.assignmentId && f.assignmentId !== unitActor.assignmentId) || (typeof f.actor?.userId === 'string' && unitActor?.userId && f.actor.userId !== unitActor.userId) || (typeof f.actor?.assignmentId === 'string' && unitActor?.assignmentId && f.actor.assignmentId !== unitActor.assignmentId)) throw scopeError();
+    };
+    const guard = <T extends object>(repo: T): T => { const record = repo as Record<string, unknown>; for (const key of Object.keys(record)) { const fn = record[key]; if (typeof fn !== 'function') continue; record[key] = (facts?: unknown) => { checkFacts(facts); return (fn as (facts?: unknown) => unknown)(facts); }; } return repo; };
+    const advisory = (key: string, actor?: Readonly<{ userId?: string; assignmentId?: string }>) => nativeFilesRead('RD_FILES_ADVISORY', [key], db, unitCompany, resolveActor(actor), unitOptions).then(() => ({ results: [] as Record<string, unknown>[] }));
+    const native = (kind: string, values: unknown[], companyId?: string, actor?: Readonly<{ userId?: string; assignmentId?: string }>, options?: Readonly<{ systemActor?: boolean; holdingId?: string; holdingSlug?: string }>) => { checkCompany(companyId); return {
         first: <T = Record<string, unknown>>(column?: string): Promise<T | null> =>
-            nativeFilesRead<T & Record<string, unknown>>(kind, values, db, companyId).then(row => {
+            nativeFilesRead<T & Record<string, unknown>>(kind, values, db, companyId || unitCompany, resolveActor(actor), options ?? unitOptions).then(row => {
                 if (!row) return null;
                 return (column ? (row as Record<string, unknown>)[column] : row) as T;
             }),
-        all: <T = Record<string, unknown>>() => nativeFilesReadAll<T>(kind, values, db, companyId),
-    });
-    return {
-        readAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string}) => native('RD_FILES_SET_ALIAS', [`set-alias-${facts.id}`,facts.companyId,facts.userId,facts.id], facts.companyId).first<SetRow>(),
+        all: <T = Record<string, unknown>>() => nativeFilesReadAll<T>(kind, values, db, companyId || unitCompany, resolveActor(actor), options ?? unitOptions),
+    }; };
+    const systemCleanupOptions = () => { if (unitCompany || unitActor) throw scopeError(); const holdingId = unit?.holdingId, holdingSlug = unit?.holdingSlug; if (!holdingId || !holdingSlug) throw scopeError(); return { systemActor: true, holdingId, holdingSlug }; };
+    const scanOptions = (facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean}) => {
+        if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); return systemCleanupOptions(); }
+        checkHolding(facts.holdingId, facts.holdingSlug);
+        const holdingId = facts.holdingId ?? unit?.holdingId, holdingSlug = facts.holdingSlug ?? unit?.holdingSlug;
+        if ((holdingId || holdingSlug) && !unitCompany) throw scopeError();
+        return (holdingId || holdingSlug) ? {holdingId, holdingSlug} : undefined;
+    };
+    const scanWrite = (kind: string, values: unknown[], facts: {holdingId?: string; holdingSlug?: string; systemActor?: boolean; company_id?: unknown}) => {
+        if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); const options = systemCleanupOptions(); const companyId = typeof facts.company_id === 'string' && facts.company_id ? facts.company_id : undefined; return nativeWrite(kind, values).withContext(companyId ? {...options, companyId} : options); }
+        checkHolding(facts.holdingId, facts.holdingSlug);
+        const effect = nativeWrite(kind, values);
+        const holdingId = facts.holdingId ?? unit?.holdingId, holdingSlug = facts.holdingSlug ?? unit?.holdingSlug;
+        if (!unitCompany && (holdingId || holdingSlug || unitActor)) throw scopeError();
+        if (!holdingId && !holdingSlug && !unitCompany && !unitActor) return effect;
+        const actor = resolveActor();
+        return effect.withContext({companyId: unitCompany, userId: actor?.userId, assignmentId: actor?.assignmentId, holdingId, holdingSlug});
+    };
+    const cleanupWrite = (kind: string, values: unknown[]) => { const options = systemCleanupOptions(); return nativeWrite(kind, values).withContext({ db, ...options }); };
+    const publicationWrite = (kind: string, values: unknown[]) => { const actor = resolveActor(); if (!unitCompany || !actor) throw scopeError(); return nativeWrite(kind, values).withContext({ db, companyId: unitCompany, userId: actor.userId, assignmentId: actor.assignmentId, holdingId: unit?.holdingId, holdingSlug: unit?.holdingSlug }); };
+    const accessContext = (companyId: string, userId: string) => { if (!unitActor || typeof companyId !== 'string' || !companyId || (unitCompany && companyId !== unitCompany) || userId !== unitActor.userId) throw scopeError(); return { db, companyId, holdingId: unit?.holdingId, holdingSlug: unit?.holdingSlug, userId: unitActor.userId, assignmentId: unitActor.assignmentId }; };
+    const repo = {
+        readAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;assignmentId?:string}) => native('RD_FILES_SET_ALIAS', [`set-alias-${facts.id}`,facts.companyId,facts.userId,facts.id], facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}).first<SetRow>(),
         stepAttachmentSetAlias: (facts:{id:string;companyId:string;userId:string;setId:string;now:number}) => nativeWrite('SR_001', [`set-alias-${facts.id}`,facts.userId,facts.id,facts.now,facts.setId,facts.companyId,facts.userId]),
         readAttachmentSets1: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+            userId?: string;
+            assignmentId?: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId, resolveActor({userId: facts.userId, assignmentId: facts.assignmentId}), unitOptions); },
         readAttachmentLinks5: (facts: {
             id: string;
             companyId: string;
@@ -35,7 +81,7 @@ export function repository(db: SqlDatabase) {
             id: string;
             company_id: string;
         }) => {
-            return nativeFilesRead<Record<string, unknown>>('RD_FILES_SANITIZATION_ATTESTED', [facts.id, facts.company_id], db, facts.company_id);
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_SANITIZATION_ATTESTED', [facts.id, facts.company_id], db, facts.company_id, unitActor, unitOptions);
         },
         readAttachmentSets7: (facts: {
             actor: WorkContext;
@@ -59,11 +105,15 @@ export function repository(db: SqlDatabase) {
         },
         lock8: (facts: {
             arg1: string;
-        }) => { return advisory(facts.arg1); },
+            userId?: string;
+            assignmentId?: string;
+        }) => { return advisory(facts.arg1, {userId: facts.userId, assignmentId: facts.assignmentId}); },
         readAttachmentSets9: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+            userId?: string;
+            assignmentId?: string;
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID', [facts.id, facts.companyId], db, facts.companyId, resolveActor({userId: facts.userId, assignmentId: facts.assignmentId}), unitOptions); },
         readAttachmentEvents10: (facts: {
             id: string;
             companyId: string;
@@ -77,9 +127,10 @@ export function repository(db: SqlDatabase) {
             purposeKey: string;
             expectedTargetVersion: number;
             userId: string;
+            assignmentId?: string;
             arg9: boolean;
         }) => {
-            return native('RD_FILES_DRAFT_SET', [facts.companyId, facts.targetType, facts.targetId, facts.componentKind, facts.componentRef, facts.purposeKey, facts.expectedTargetVersion, facts.userId, facts.arg9], facts.companyId).first<SetRow>();
+            return native('RD_FILES_DRAFT_SET', [facts.companyId, facts.targetType, facts.targetId, facts.componentKind, facts.componentRef, facts.purposeKey, facts.expectedTargetVersion, facts.userId, facts.arg9], facts.companyId, {userId: facts.userId, assignmentId: facts.assignmentId}).first<SetRow>();
         },
         stepAttachmentSets12: (facts: {
             id: string;
@@ -144,14 +195,14 @@ export function repository(db: SqlDatabase) {
         readAttachmentLinks17: (facts: {
             setId: string;
             companyId: string;
-        }) => { return nativeFilesRead<{ count: number | string }>('RD_FILES_DRAFT_LINK_COUNT', [facts.setId, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ count: number | string }>('RD_FILES_DRAFT_LINK_COUNT', [facts.setId, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         readAttachmentStorageLedger18: (facts: {
             companyId: string;
-        }) => { return nativeFilesRead<Record<string,unknown>>('RD_FILES_USED_STORAGE',[facts.companyId],db,facts.companyId); },
+        }) => { return nativeFilesRead<Record<string,unknown>>('RD_FILES_USED_STORAGE',[facts.companyId],db,facts.companyId,unitActor,unitOptions); },
         readUploadIntents19: (facts: {
             companyId: string;
             now: number;
-        }) => { return nativeFilesRead<Record<string,unknown>>('RD_FILES_PENDING_STORAGE',[facts.companyId,facts.now],db,facts.companyId); },
+        }) => { return nativeFilesRead<Record<string,unknown>>('RD_FILES_PENDING_STORAGE',[facts.companyId,facts.now],db,facts.companyId,unitActor,unitOptions); },
         stepAttachmentLinks21: (facts: {
             linkId: string;
             setId: string;
@@ -206,7 +257,7 @@ export function repository(db: SqlDatabase) {
         readAttachments26: (facts: {
             attachmentId: string;
             companyId: string;
-        }) => { return nativeFilesRead<{ checksum_sha256: string; source_state: AttachmentSourceState }>('RD_FILES_ATTACHMENT_CHECKSUM', [facts.attachmentId, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ checksum_sha256: string; source_state: AttachmentSourceState }>('RD_FILES_ATTACHMENT_CHECKSUM', [facts.attachmentId, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         lock27: (facts: {
             arg1: string;
         }) => { return advisory(facts.arg1); },
@@ -218,7 +269,7 @@ export function repository(db: SqlDatabase) {
         readAttachments29: (facts: {
             attachmentId: string;
             companyId: string;
-        }) => { return nativeFilesRead<{ checksum_sha256: string; source_state: AttachmentSourceState }>('RD_FILES_ATTACHMENT_CHECKSUM', [facts.attachmentId, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ checksum_sha256: string; source_state: AttachmentSourceState }>('RD_FILES_ATTACHMENT_CHECKSUM', [facts.attachmentId, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         readAttachmentLinks30: (facts: {
             attachment_link_id: unknown;
             attachment_set_id: unknown;
@@ -241,7 +292,7 @@ export function repository(db: SqlDatabase) {
         readAttachmentSets32: (facts: {
             attachment_set_id: unknown;
             companyId: string;
-        }) => { return nativeFilesRead<{ state: string }>('RD_FILES_SET_LOCK', [facts.attachment_set_id, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ state: string }>('RD_FILES_SET_LOCK', [facts.attachment_set_id, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         stepAttachments33: (facts: {
             attachmentId: string;
             uploadIntentId: string;
@@ -311,7 +362,7 @@ export function repository(db: SqlDatabase) {
         },
         readAttachmentScanAttempts40: (facts: {
             attachment_id: unknown;
-        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_SCAN_ATTEMPT', [facts.attachment_id], db); },
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_SCAN_ATTEMPT', [facts.attachment_id], db, unitCompany, unitActor, unitOptions); },
         writeAttachmentAccessEvents41: (facts: {
             arg1: string;
             companyId: string;
@@ -319,7 +370,7 @@ export function repository(db: SqlDatabase) {
             linkId: string;
             userId: string;
             arg6: number;
-        }) => { return nativeWrite('SR_013', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.arg6, facts.attachment_id]).withContext({db}).run(); },
+        }) => { const ctx = accessContext(facts.companyId, facts.userId); return nativeWrite('SR_013', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.arg6, facts.attachment_id]).withContext(ctx).run(); },
         readAttachmentLinks42: (facts: {
             linkId: string;
             companyId: string;
@@ -334,7 +385,7 @@ export function repository(db: SqlDatabase) {
             userId: string;
             variant: "original" | "preview";
             arg7: number;
-        }) => { return nativeWrite('SR_014', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.variant, facts.arg7]).withContext({db}).run(); },
+        }) => { const ctx = accessContext(facts.companyId, facts.userId); return nativeWrite('SR_014', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.variant, facts.arg7]).withContext(ctx).run(); },
         writeAttachmentAccessEvents44: (facts: {
             arg1: string;
             companyId: string;
@@ -344,7 +395,7 @@ export function repository(db: SqlDatabase) {
             variant: "original" | "preview";
             arg7: string;
             arg8: number;
-        }) => { return nativeWrite('SR_015', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.variant, facts.arg7, facts.arg8]).withContext({db}).run(); },
+        }) => { const ctx = accessContext(facts.companyId, facts.userId); return nativeWrite('SR_015', [facts.arg1, facts.companyId, facts.attachment_id, facts.linkId, facts.userId, facts.variant, facts.arg7, facts.arg8]).withContext(ctx).run(); },
         lock49: (facts: {
             arg1: string;
         }) => { return advisory(facts.arg1); },
@@ -359,7 +410,7 @@ export function repository(db: SqlDatabase) {
         readAttachmentSets51: (facts: {
             setId: string;
             companyId: string;
-        }) => { return nativeFilesRead<{ state: string }>('RD_FILES_SET_LOCK', [facts.setId, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ state: string }>('RD_FILES_SET_LOCK', [facts.setId, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         readAttachmentLinks52: (facts: {
             setId: string;
             companyId: string;
@@ -401,7 +452,7 @@ export function repository(db: SqlDatabase) {
         readAttachmentSets57: (facts: {
             setId: string;
             companyId: string;
-        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID_FOR_UPDATE', [facts.setId, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<SetRow>('RD_FILES_SET_BY_ID_FOR_UPDATE', [facts.setId, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         readAttachmentLinks58: (facts: {
             id: string;
             companyId: string;
@@ -420,7 +471,7 @@ export function repository(db: SqlDatabase) {
         readAttachmentLinks60: (facts: {
             setId: string;
             companyId: string;
-        }) => { return nativeFilesRead<{ count: number | string }>('RD_FILES_DRAFT_LINK_COUNT', [facts.setId, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ count: number | string }>('RD_FILES_DRAFT_LINK_COUNT', [facts.setId, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         stepAttachmentLinks61: (facts: {
             id: string;
             setId: string;
@@ -464,7 +515,7 @@ export function repository(db: SqlDatabase) {
             id: string;
             companyId: string;
         }) => {
-            return nativeFilesRead<Record<string, unknown>>('RD_FILES_SANITIZATION_ATTESTED', [facts.id, facts.companyId], db, facts.companyId);
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_SANITIZATION_ATTESTED', [facts.id, facts.companyId], db, facts.companyId, unitActor, unitOptions);
         },
         stepAttachmentLinks66: (facts: {
             now: number;
@@ -497,14 +548,14 @@ export function repository(db: SqlDatabase) {
         readAttachmentPublications76: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID', [facts.id, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         lock77: (facts: {
             arg1: string;
         }) => { return advisory(facts.arg1); },
         readAttachmentPublications78: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID', [facts.id, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID', [facts.id, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         readAttachmentPublications79: (facts: {
             companyId: string;
             targetType: string;
@@ -526,7 +577,7 @@ export function repository(db: SqlDatabase) {
             userId: string;
             now: number;
         }) => {
-            return nativeWrite('SR_022', [facts.id, facts.companyId, facts.sourceLinkId, facts.targetType, facts.targetId, facts.key, facts.preview_media_type, facts.checksum, facts.byteLength, facts.alt, facts.ordinal, facts.revision, facts.userId, facts.now]);
+            return publicationWrite('SR_022', [facts.id, facts.companyId, facts.sourceLinkId, facts.targetType, facts.targetId, facts.key, facts.preview_media_type, facts.checksum, facts.byteLength, facts.alt, facts.ordinal, facts.revision, facts.userId, facts.now]);
         },
         stepAttachmentPublicationOrders81: (facts: {
             companyId: string;
@@ -534,7 +585,7 @@ export function repository(db: SqlDatabase) {
             targetId: string;
             userId: string;
             now: number;
-        }) => { return nativeWrite('SR_023', [facts.companyId, facts.targetType, facts.targetId, facts.userId, facts.now]); },
+        }) => { return publicationWrite('SR_023', [facts.companyId, facts.targetType, facts.targetId, facts.userId, facts.now]); },
         stepAttachmentStorageLedger82: (facts: {
             arg1: string;
             companyId: string;
@@ -542,7 +593,7 @@ export function repository(db: SqlDatabase) {
             key: string;
             byteLength: number;
             now: number;
-        }) => { return nativeWrite('SR_024', [facts.arg1, facts.companyId, facts.attachment_id, facts.key, facts.byteLength, facts.now]); },
+        }) => { return publicationWrite('SR_024', [facts.arg1, facts.companyId, facts.attachment_id, facts.key, facts.byteLength, facts.now]); },
         stepAttachmentEvents83: (facts: {
             arg1: string;
             companyId: string;
@@ -552,7 +603,7 @@ export function repository(db: SqlDatabase) {
             arg6: "publication.created";
             arg7: string;
             now: number;
-        }) => { return nativeWrite('SR_025', [facts.arg1, facts.companyId, facts.attachment_id, facts.sourceLinkId, facts.userId, facts.arg6, facts.arg7, facts.now]); },
+        }) => { return publicationWrite('SR_025', [facts.arg1, facts.companyId, facts.attachment_id, facts.sourceLinkId, facts.userId, facts.arg6, facts.arg7, facts.now]); },
         readAttachmentPublications84: (facts: {
             id: string;
         }) => { return native('RD_FILES_PUBLICATION_DERIVATIVE_BY_ID', [facts.id], undefined).first<Record<string, unknown>>(); },
@@ -570,7 +621,7 @@ export function repository(db: SqlDatabase) {
             companyId: string;
             targetType: string;
             targetId: string;
-        }) => { return nativeFilesRead<{ version: number }>('RD_FILES_PUBLICATION_ORDER_VERSION', [facts.companyId, facts.targetType, facts.targetId], db, facts.companyId); },
+        }) => { return nativeFilesRead<{ version: number }>('RD_FILES_PUBLICATION_ORDER_VERSION', [facts.companyId, facts.targetType, facts.targetId], db, facts.companyId, unitActor, unitOptions); },
         readPublicationRevocation: (facts:{eventId:string;companyId:string;userId:string;publicationId:string;reason:string;}) => native('RD_FILES_PUBLICATION_REVOCATION_EVENT', [facts.publicationId,facts.reason,facts.eventId,facts.companyId,facts.userId], facts.companyId).first<{id:string}>(),
         readAttachmentPublications87: (facts: {
             id: string;
@@ -581,14 +632,14 @@ export function repository(db: SqlDatabase) {
         readAttachmentPublications88: (facts: {
             id: string;
             companyId: string;
-        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE', [facts.id, facts.companyId], db, facts.companyId); },
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_PUBLICATION_BY_ID_FOR_UPDATE', [facts.id, facts.companyId], db, facts.companyId, unitActor, unitOptions); },
         stepAttachmentPublications89: (facts: {
             userId: string;
             now: number;
             text: string;
             id: string;
             companyId: string;
-        }) => { return nativeWrite('SR_026', [facts.userId, facts.now, facts.text, facts.id, facts.companyId]); },
+        }) => { return publicationWrite('SR_026', [facts.userId, facts.now, facts.text, facts.id, facts.companyId]); },
         stepAttachmentEvents90: (facts: {
             arg1: string;
             companyId: string;
@@ -597,7 +648,7 @@ export function repository(db: SqlDatabase) {
             arg5: "publication.revoked";
             arg6: string;
             now: number;
-        }) => { return nativeWrite('SR_027', [facts.arg1, facts.companyId, facts.source_link_id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
+        }) => { return publicationWrite('SR_027', [facts.arg1, facts.companyId, facts.source_link_id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
         lock92: (facts: {
             arg1: string;
         }) => { return advisory(facts.arg1); },
@@ -672,27 +723,33 @@ export function repository(db: SqlDatabase) {
         }) => { return nativeWrite('SR_032', [facts.arg1, facts.companyId, facts.source_link_id, facts.userId, facts.arg5, facts.arg6, facts.now]); },
         readAttachmentPublications105: (facts: {
             id: string;
-        }) => { return native('RD_FILES_PUBLICATION_APPROVED_DERIVATIVE', [facts.id], undefined).first<{
+        }) => { return native('RD_FILES_PUBLICATION_APPROVED_DERIVATIVE', [facts.id], undefined, undefined, {systemActor:true}).first<{
             derivative_object_key: string;
             derivative_media_type: string;
             derivative_checksum_sha256: string;
             alt_text: string;
             revision: number;
         }>(); },
-        legacyScanGuard: (facts: {sourceId:string;jobId:string;lease:string}) => nativeWrite('RD_FILES_ASSERT_LEGACY_SCAN',[facts.sourceId,facts.jobId,facts.lease]).withContext({db}),
-        legacyScanMark: (facts: {sourceId:string}) => nativeWrite('SR_033', [facts.sourceId]),
+        legacyScanGuard: (facts: {sourceId:string;jobId:string;lease:string;holdingId?:string;holdingSlug?:string;systemActor?:boolean}) => { if (facts.systemActor) { checkHolding(facts.holdingId, facts.holdingSlug); const options = systemCleanupOptions(); return nativeWrite('RD_FILES_ASSERT_LEGACY_SCAN',[facts.sourceId,facts.jobId,facts.lease]).withContext({db, ...options}); } const effect = nativeWrite('RD_FILES_ASSERT_LEGACY_SCAN',[facts.sourceId,facts.jobId,facts.lease]).withContext({db}); checkHolding(facts.holdingId, facts.holdingSlug); const holdingId = facts.holdingId ?? unit?.holdingId, holdingSlug = facts.holdingSlug ?? unit?.holdingSlug; if (!unitCompany && (holdingId || holdingSlug || unitActor)) throw scopeError(); if (!holdingId && !holdingSlug && !unitCompany && !unitActor) return effect; const actor = resolveActor(); return effect.withContext({companyId: unitCompany, userId: actor?.userId, assignmentId: actor?.assignmentId, holdingId, holdingSlug}); },
+        legacyScanMark: (facts: {sourceId:string;holdingId?:string;holdingSlug?:string;systemActor?:boolean}) => scanWrite('SR_033', [facts.sourceId], facts),
         readAttachmentScanAttempts106: (facts: {
             now: number;
             arg2: number;
             lease: string;
             arg4: string | null;
             arg5: string | null;
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
         }) => {
-            return nativeFilesRead<Record<string, unknown>>('RD_FILES_CLAIM_LEGACY_SCAN',[facts.now, facts.arg2, facts.lease, facts.arg4],db);
+            return nativeFilesRead<Record<string, unknown>>('RD_FILES_CLAIM_LEGACY_SCAN',[facts.now, facts.arg2, facts.lease, facts.arg4],db,unitCompany,unitActor,scanOptions(facts));
         },
         readAttachments107: (facts: {
             attachment_id: unknown;
-        }) => { return native('RD_FILES_ATTACHMENT_STAR', [facts.attachment_id], undefined).first<Record<string, unknown>>(); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_ATTACHMENT_STAR', [facts.attachment_id], db, unitCompany, unitActor, scanOptions(facts)); },
         stepAttachmentScanAttempts109: (facts: {
             engine: string;
             signature: string | null;
@@ -700,13 +757,19 @@ export function repository(db: SqlDatabase) {
             arg4: number;
             id: unknown;
             lease: string;
-        }) => { return nativeWrite('SR_034', [facts.engine, facts.signature, facts.definitionUpdatedAt, facts.arg4, facts.id, facts.lease]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_034', [facts.engine, facts.signature, facts.definitionUpdatedAt, facts.arg4, facts.id, facts.lease], facts); },
         stepAttachments110: (facts: {
             detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             arg2: number;
             definitionUpdatedAt: number;
             id: unknown;
-        }) => { return nativeWrite('SR_035', [facts.detected, facts.arg2, facts.definitionUpdatedAt, facts.id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_035', [facts.detected, facts.arg2, facts.definitionUpdatedAt, facts.id], facts); },
         stepAttachmentEvents111: (facts: {
             arg1: string;
             company_id: unknown;
@@ -715,14 +778,20 @@ export function repository(db: SqlDatabase) {
             arg5: "scan.malware_rejected";
             arg6: string;
             arg7: number;
-        }) => { return nativeWrite('SR_036', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.arg7]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_036', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.arg7], facts); },
         stepAttachmentScanAttempts112: (facts: {
             engine: string;
             definitionUpdatedAt: number;
             completed: number;
             id: unknown;
             lease: string;
-        }) => { return nativeWrite('SR_037', [facts.engine, facts.definitionUpdatedAt, facts.completed, facts.id, facts.lease]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_037', [facts.engine, facts.definitionUpdatedAt, facts.completed, facts.id, facts.lease], facts); },
         stepAttachments113: (facts: {
             detected: "image/png" | "image/jpeg" | "image/webp" | "image/heic" | "image/heif" | "application/pdf" | "text/csv" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             completed: number;
@@ -732,15 +801,24 @@ export function repository(db: SqlDatabase) {
             previewChecksum: string | null;
             arg7: number | null;
             id: unknown;
-        }) => { return nativeWrite('SR_038', [facts.detected, facts.completed, facts.definitionUpdatedAt, facts.previewKey, facts.arg5, facts.previewChecksum, facts.arg7, facts.id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_038', [facts.detected, facts.completed, facts.definitionUpdatedAt, facts.previewKey, facts.arg5, facts.previewChecksum, facts.arg7, facts.id], facts); },
         stepUploadIntents114: (facts: {
             completed: number;
             upload_id: unknown;
-        }) => { return nativeWrite('SR_039', [facts.completed, facts.upload_id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_039', [facts.completed, facts.upload_id], facts); },
         stepAttachmentLinks115: (facts: {
             arg1: number;
             upload_id: unknown;
-        }) => { return nativeWrite('SR_040', [facts.arg1, facts.upload_id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_040', [facts.arg1, facts.upload_id], facts); },
         stepAttachmentEvents116: (facts: {
             arg1: string;
             company_id: unknown;
@@ -749,7 +827,10 @@ export function repository(db: SqlDatabase) {
             arg5: "scan.available";
             arg6: string;
             completed: number;
-        }) => { return nativeWrite('SR_041', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_041', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed], facts); },
         stepAttachmentStorageLedger117: (facts: {
             arg1: string;
             company_id: unknown;
@@ -757,16 +838,25 @@ export function repository(db: SqlDatabase) {
             previewKey: string;
             byteLength: number;
             completed: number;
-        }) => { return nativeWrite('SR_042', [facts.arg1, facts.company_id, facts.id, facts.previewKey, facts.byteLength, facts.completed]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_042', [facts.arg1, facts.company_id, facts.id, facts.previewKey, facts.byteLength, facts.completed], facts); },
         stepAttachmentScanAttempts118: (facts: {
             code: string;
             completed: number;
             id: unknown;
             lease: string;
-        }) => { return nativeWrite('SR_043', [facts.code, facts.completed, facts.id, facts.lease]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_043', [facts.code, facts.completed, facts.id, facts.lease], facts); },
         stepAttachments119: (facts: {
             id: unknown;
-        }) => { return nativeWrite('SR_044', [facts.id]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_044', [facts.id], facts); },
         stepAttachmentEvents120: (facts: {
             arg1: string;
             company_id: unknown;
@@ -775,111 +865,95 @@ export function repository(db: SqlDatabase) {
             arg5: "scan.error";
             arg6: string;
             completed: number;
-        }) => { return nativeWrite('SR_045', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_045', [facts.arg1, facts.company_id, facts.id, facts.arg4, facts.arg5, facts.arg6, facts.completed], facts); },
         stepAttachmentScanAttempts121: (facts: {
             arg1: string;
             id: unknown;
             arg3: number;
             arg4: number;
-        }) => { return nativeWrite('SR_046', [facts.arg1, facts.id, facts.arg3, facts.arg4]); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => { return scanWrite('SR_046', [facts.arg1, facts.id, facts.arg3, facts.arg4], facts); },
         readAttachments122: (facts: {
             attachmentId: string;
-        }) => { return native('RD_FILES_SOURCE_STATE', [facts.attachmentId], undefined).first<{
-            source_state: AttachmentSourceState;
-        }>(); },
+            holdingId?: string;
+            holdingSlug?: string;
+            systemActor?: boolean;
+        }) => {
+            if (facts.systemActor || (!unitCompany && !unitActor && unit?.holdingId && unit?.holdingSlug)) { checkHolding(facts.holdingId, facts.holdingSlug); return nativeFilesRead<{source_state: AttachmentSourceState}>('RD_FILES_SOURCE_STATE', [facts.attachmentId], db, undefined, undefined, systemCleanupOptions()); }
+            return native('RD_FILES_SOURCE_STATE', [facts.attachmentId], undefined).first<{
+                source_state: AttachmentSourceState;
+            }>();
+        },
         readAttachments123: (facts: {
             attachmentId: string;
-        }) => { return native('RD_FILES_SOURCE_STATE_HOLD', [facts.attachmentId], undefined).first<{
-            source_state: string;
-            legal_hold: number;
-        }>(); },
+        }) => { return nativeFilesRead<{source_state: string; legal_hold: number}>('RD_FILES_SOURCE_STATE_HOLD', [facts.attachmentId], db, undefined, undefined, systemCleanupOptions()); },
         readAttachmentLinks124: (facts: {
             now: number;
             attachmentId: string;
-        }) => {
-            return native('RD_FILES_LINK_RETENTION', [facts.now, facts.attachmentId], undefined).first<{
-                active_links: number;
-                closed_due_links: number;
-                review_obligations: number;
-                retain_until: number | null;
-            }>();
-        },
+        }) => nativeFilesRead<{active_links: number; closed_due_links: number; review_obligations: number; retain_until: number | null}>('RD_FILES_LINK_RETENTION', [facts.now, facts.attachmentId], db, undefined, undefined, systemCleanupOptions()),
         readAttachmentSets126: (facts: {
             now: number;
             arg2: number;
         }) => {
-            return native('RD_FILES_DRAFT_SET_TARGETS', [facts.now, facts.arg2], undefined).all<{
-                company_id: string;
-                target_id: string;
-            }>();
+            return nativeFilesReadAll<{company_id: string; target_id: string}>('RD_FILES_DRAFT_SET_TARGETS', [facts.now, facts.arg2], db, undefined, undefined, systemCleanupOptions());
         },
         readAttachments138: (facts: {
             now: number;
         }) => {
-            return nativeFilesReadAll<{id:string}>('RD_FILES_ORPHAN_CLEANUP_CANDIDATES',[facts.now, facts.now],db);;
+            return nativeFilesReadAll<{id:string}>('RD_FILES_ORPHAN_CLEANUP_CANDIDATES',[facts.now, facts.now],db,undefined,undefined,systemCleanupOptions());
         },
         lock139: (facts: {
             arg1: string;
-        }) => { return advisory(facts.arg1); },
-        lock140: () => { return nativeFilesRead('RD_FILES_LEGAL_ADVISORY', [], db).then(() => ({ results: [] as Record<string, unknown>[] })); },
+        }) => { return nativeFilesRead('RD_FILES_ADVISORY', [facts.arg1], db, undefined, undefined, systemCleanupOptions()).then(() => ({ results: [] as Record<string, unknown>[] })); },
+        lock140: () => { return nativeFilesRead('RD_FILES_LEGAL_ADVISORY', [], db, undefined, undefined, systemCleanupOptions()).then(() => ({ results: [] as Record<string, unknown>[] })); },
         readAttachments141: (facts: {
             id: string;
-        }) => { return native('RD_FILES_ATTACHMENT_AVAILABLE_LOCK', [facts.id], undefined).first<{
-            id: string;
-        }>(); },
+        }) => { return nativeFilesRead<{id: string}>('RD_FILES_ATTACHMENT_AVAILABLE_LOCK', [facts.id], db, undefined, undefined, systemCleanupOptions()); },
         readAttachments142: (facts: {
             now: number;
             id: string;
-        }) => { return nativeWrite('SR_051', [facts.now, facts.id]).withContext({db}).first<{
+        }) => { return cleanupWrite('SR_051', [facts.now, facts.id]).first<{
             company_id: string;
         }>(); },
         writeAttachmentStorageLedger143: (facts: {
             now: number;
             id: string;
-        }) => { return nativeWrite('SR_052', [facts.now, facts.id]).withContext({db}).run(); },
+        }) => { return cleanupWrite('SR_052', [facts.now, facts.id]).run(); },
         writeAttachmentEvents144: (facts: {
             arg1: string;
             company_id: string;
             id: string;
             now: number;
-        }) => { return nativeWrite('SR_053', [facts.arg1, facts.company_id, facts.id, facts.now]).withContext({db}).run(); },
+        }) => { return cleanupWrite('SR_053', [facts.arg1, facts.company_id, facts.id, facts.now]).run(); },
         readAttachments145: () => {
-            return native('RD_FILES_ATTACHMENT_OBJECT_KEYS', [], undefined).all<{
-                id: string;
-                company_id: string;
-                object_key: string;
-                preview_object_key: string | null;
-            }>();
+            return nativeFilesReadAll<{id: string; company_id: string; object_key: string; preview_object_key: string | null}>('RD_FILES_ATTACHMENT_OBJECT_KEYS', [], db, undefined, undefined, systemCleanupOptions());
         },
         readAttachments148: (facts: {
             id: string;
-        }) => { return native('RD_FILES_ATTACHMENT_LOCK', [facts.id], undefined).first<{
-            company_id: string;
-            object_key: string;
-            preview_object_key: string | null;
-            source_state: string;
-            legal_hold: number;
-        }>(); },
+        }) => { return nativeFilesRead<{company_id: string; object_key: string; preview_object_key: string | null; source_state: string; legal_hold: number}>('RD_FILES_ATTACHMENT_LOCK', [facts.id], db, undefined, undefined, systemCleanupOptions()); },
         readAttachmentEvents149: (facts: {
             id: string;
-        }) => { return native('RD_FILES_SOURCE_BYTES_DELETED', [facts.id], undefined).first(); },
+        }) => { return nativeFilesRead<Record<string, unknown>>('RD_FILES_SOURCE_BYTES_DELETED', [facts.id], db, undefined, undefined, systemCleanupOptions()); },
         readAttachmentStorageLedger150: (facts: {
             id: string;
-        }) => { return native('RD_FILES_LEDGER_OBJECT_KEYS', [facts.id], undefined).all<{
-            object_key: string;
-        }>(); },
+        }) => { return nativeFilesReadAll<{object_key: string}>('RD_FILES_LEDGER_OBJECT_KEYS', [facts.id], db, undefined, undefined, systemCleanupOptions()); },
         writeAttachmentEvents151: (facts: {
             eventId: string;
             company_id: string;
             id: string;
             arg4: number;
-        }) => { return nativeWrite('SR_054', [facts.eventId, facts.company_id, facts.id, facts.arg4]).withContext({db}).run(); },
+        }) => { return cleanupWrite('SR_054', [facts.eventId, facts.company_id, facts.id, facts.arg4]).run(); },
         writeAttachmentEvents152: (facts: {
             arg1: string;
             id: string;
             arg3: string;
             arg4: number;
-        }) => { return nativeWrite('SR_055', [facts.arg1, facts.id, facts.arg3, facts.arg4, facts.id]).withContext({db}).run(); },
+        }) => { return cleanupWrite('SR_055', [facts.arg1, facts.id, facts.arg3, facts.arg4, facts.id]).run(); },
         bindingGuard1: (facts: {
             commandId: string;
             step: string;
@@ -896,4 +970,5 @@ export function repository(db: SqlDatabase) {
             step: string;
             values: (string | number | null)[];
         }) => nativeFilesGuard('files_guard_binding_link_attachment', facts.commandId, facts.step, facts.values) };
+    return guard(repo);
 }

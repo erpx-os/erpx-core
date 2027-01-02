@@ -71,8 +71,8 @@ export function createUsageProjectionApplication(ports:{repository:UsageProjecti
     const sourceKey = ports.hash(`${binding.id}\0${month}\0${item.type}\0${item.id}`);
     const funding = item.fundingSource ?? "unknown";
     const status = item.pricingStatus;
-    if (!["erpx", "byok", "simulation", "unknown"].includes(funding) ||
-        !["byok", "simulation", "unpriced"].includes(status))
+    if (!["erpx", "byok", "local", "simulation", "unknown"].includes(funding) ||
+        !["byok", "local", "simulation", "unpriced"].includes(status))
       throw new Error("INVALID_USAGE_PROJECTION_STATUS");
     const row: MeterRow = {
       holding_id: binding.id, month, source_key: sourceKey,

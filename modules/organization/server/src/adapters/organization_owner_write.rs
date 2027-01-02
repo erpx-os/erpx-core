@@ -511,6 +511,8 @@ pub const MEMBER_PROFILE_LEVEL_HISTORY: &str = "member_profile_level_history";
 pub const MEMBER_PROFILE: &str = "member_profile";
 pub const MEMBER_PROFILE_MEDIA_AVATAR: &str = "member_profile_media_avatar";
 pub const MEMBER_PROFILE_MEDIA_COVER: &str = "member_profile_media_cover";
+const SQL_MEMBER_PROFILE_MEDIA_AVATAR: &str = "SELECT avatar_key AS key,avatar_media_type AS media_type FROM member_profiles WHERE user_id=?";
+const SQL_MEMBER_PROFILE_MEDIA_COVER: &str = "SELECT cover_key AS key,cover_media_type AS media_type FROM member_profiles WHERE user_id=?";
 /// Native-owned profile-media image-at-version read. SELECT-only.
 pub const PROFILE_MEDIA_IMAGE_AVATAR: &str = "profile_media_image_avatar";
 pub const PROFILE_MEDIA_IMAGE_COVER: &str = "profile_media_image_cover";
@@ -1095,7 +1097,7 @@ pub fn statement_supported(kind: &str) -> bool {
 
 /// Tables admitted for the generic attachment owner version step. Column is
 /// always `version`; only a table from this list can be interpolated.
-const ATTACHMENT_VERSION_TABLES: &[&str] = &[
+pub(crate) const ATTACHMENT_VERSION_TABLES: &[&str] = &[
     "organization_node_changes",
     "finance_bank_statements",
     "finance_periods",
@@ -1695,12 +1697,8 @@ fn sql(kind: &str) -> Option<&'static str> {
         MEMBER_PROFILE => {
             "SELECT user_id,bio,links_json,avatar_key,cover_key,avatar_media_type,cover_media_type,version FROM member_profiles WHERE user_id=?"
         }
-        MEMBER_PROFILE_MEDIA_AVATAR => {
-            "SELECT avatar_key AS key,avatar_media_type AS media_type FROM member_profiles WHERE user_id=?"
-        }
-        MEMBER_PROFILE_MEDIA_COVER => {
-            "SELECT cover_key AS key,cover_media_type AS media_type FROM member_profiles WHERE user_id=?"
-        }
+        MEMBER_PROFILE_MEDIA_AVATAR => SQL_MEMBER_PROFILE_MEDIA_AVATAR,
+        MEMBER_PROFILE_MEDIA_COVER => SQL_MEMBER_PROFILE_MEDIA_COVER,
         PROFILE_MEDIA_IMAGE_AVATAR => {
             "SELECT avatar_key AS key FROM member_profiles WHERE user_id=? AND version=?"
         }
@@ -1985,25 +1983,25 @@ fn sql(kind: &str) -> Option<&'static str> {
         | ORG_GUARD_CONVERSATION_ROLLOUT_BUILT
         | ORG_GUARD_CONVERSATION_ROLLOUT_ENG => "", // dynamic in sql_for
         ATTACHMENT_ACTOR_SCOPE_PLAIN => {
-            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#
         }
         ATTACHMENT_ACTOR_SCOPE_HR => {
-            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#
         }
         ATTACHMENT_ACTOR_SCOPE_AUTHORITY => {
-            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"#
         }
         ATTACHMENT_ACTOR_SCOPE_AUTHORITY_HR => {
-            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))
+            r#"SELECT 1 FROM(SELECT ?::text company_id,?::text branch_id,?::text department_id)workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?::bigint) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?::bigint)))
  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)
  AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)
  AND (?::bigint IS NULL OR ?::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=? AND c.company_id=? AND c.user_id=? AND c.assignment_id=? AND c.revision=? AND c.assignment_version=? AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM (SELECT "company_id","kind","scope_id","version","position_id","person_id","effective_at" FROM authority_seats) s JOIN (SELECT "id", "user_id", "company_id", "legal_name", "preferred_name", "email", "phone", "country_code", "status", "version", "created_by", "created_at", "updated_at", "merged_into_id", "work_email", "work_phone" FROM hr_people) p ON p.id=s.person_id AND p.company_id=s.company_id AND p.status='active' AND p.merged_into_id IS NULL JOIN (SELECT "id", "person_id", "company_id", "branch_id", "department_id", "worker_type", "employment_type", "status", "start_date", "end_date", "manager_person_id", "job_title", "currency", "version", "created_by", "created_at", "updated_at", "pay_group_id", "level_id", "position_id", "self_service_top_level" FROM hr_engagements) e ON e.person_id=p.id AND e.company_id=p.company_id AND e.status='active' WHERE s.company_id=? AND s.kind='hr' AND s.scope_id=? AND s.version=? AND s.effective_at<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND iam_same_person(p.user_id,?,s.company_id))"#
@@ -2158,7 +2156,7 @@ fn validate_roster_identity(identity: &str) -> bool {
 /// segment's accepted arm as the literal FALSE. Fails closed (None) on any
 /// mismatch, including an unbuilt artifact.
 fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String> {
-    if fragment.is_empty() || fragment.len() > 32768 || artifact == "unbuilt" {
+    if fragment.is_empty() || fragment.chars().count() > 32768 || artifact == "unbuilt" {
         return None;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -2187,9 +2185,7 @@ fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String>
     if version != format!("release-{fingerprint}") || version != artifact {
         return None;
     }
-    let Some(rest) = fragment.strip_prefix('(') else {
-        return None;
-    };
+    let rest = fragment.strip_prefix('(')?;
     const ENG_MARKER: &str =
         " AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE ";
     let eng_idx = fragment.find(ENG_MARKER)?;
@@ -2219,7 +2215,7 @@ fn eng_guard_sql(module: &str, fragment: &str, artifact: &str) -> Option<String>
     ))
 }
 
-fn eng_guard_module(kind: &str) -> Option<&'static str> {
+pub(crate) fn eng_guard_module(kind: &str) -> Option<&'static str> {
     match kind {
         ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG => Some("operations"),
         ORG_GUARD_CONVERSATION_ROLLOUT_ENG => Some("collaboration"),
@@ -2250,7 +2246,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
         if values.is_empty() || values.len() > 64 || values.iter().any(|value| value.as_str().is_none()) {
             return None;
         }
-        let placeholders = std::iter::repeat("?").take(values.len()).collect::<Vec<_>>().join(",");
+        let placeholders = std::iter::repeat_n("?", values.len()).collect::<Vec<_>>().join(",");
         return Some(match kind {
             FRONT_ACTIVE_COMPANIES => format!(
                 "SELECT id,slug FROM organization_nodes WHERE kind='company' AND status='active' AND id IN ({placeholders})"
@@ -2280,7 +2276,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
             return None;
         }
         let company = values[0].as_str()?;
-        if company.is_empty() || company.len() > 200 {
+        if company.is_empty() || company.chars().count() > 200 {
             return None;
         }
         let fragment = values[1].as_str()?;
@@ -2293,7 +2289,7 @@ pub fn sql_for(kind: &str, values: &[Value]) -> Option<String> {
             return None;
         }
         let company = values[0].as_str()?;
-        if company.is_empty() || company.len() > 200 {
+        if company.is_empty() || company.chars().count() > 200 {
             return None;
         }
         return built_guard_sql(kind, artifact_version());
@@ -2326,19 +2322,19 @@ pub struct CallerReceiptEnvelope {
 /// Validate the caller envelope before any business or ledger I/O.
 pub fn admit_caller_receipt(envelope: &CallerReceiptEnvelope) -> Result<(), BusinessError> {
     if envelope.operation.is_empty()
-        || envelope.operation.len() > 180
+        || envelope.operation.chars().count() > 180
         || !envelope
             .operation
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || envelope.record_id.is_empty()
-        || envelope.record_id.len() > 200
+        || envelope.record_id.chars().count() > 200
         || envelope.record_id.bytes().any(|byte| byte.is_ascii_control())
-        || envelope.request_hash.len() != 64
+        || envelope.request_hash.chars().count() != 64
         || !envelope.request_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !envelope.authority.is_object()
-        || envelope.result.to_string().len() > 64 * 1024
-        || envelope.authority.to_string().len() > 16 * 1024
+        || envelope.result.to_string().chars().count() > 64 * 1024
+        || envelope.authority.to_string().chars().count() > 16 * 1024
     {
         return Err(invalid());
     }
@@ -2379,6 +2375,54 @@ pub fn owner_statement(kind: &str, values: &[Value]) -> Result<(String, Vec<Valu
         return Err(invalid().into());
     }
     Ok((statement, bound))
+}
+
+pub fn is_dynamic_guard(kind: &str) -> bool {
+    matches!(
+        kind,
+        ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT
+            | ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG
+            | ORG_GUARD_CONVERSATION_ROLLOUT_BUILT
+            | ORG_GUARD_CONVERSATION_ROLLOUT_ENG
+    )
+}
+
+fn dynamic_assertion_insert(
+    key: &str,
+    step: &str,
+    condition: &str,
+    bound: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    if key.is_empty()
+        || key.chars().count() > 200
+        || step.is_empty()
+        || step.chars().count() > 120
+        || bound.len() != 1
+    {
+        return None;
+    }
+    let sql = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+    );
+    if sql.matches('?').count() != bound.len() + 2 {
+        return None;
+    }
+    let mut values = vec![Value::String(key.to_owned()), Value::String(step.to_owned())];
+    values.extend(bound.iter().cloned());
+    Some((sql, values))
+}
+
+pub fn plan_dynamic_guard(
+    kind: &str,
+    key: &str,
+    step: &str,
+    values: &[Value],
+) -> Option<(String, Vec<Value>)> {
+    if !is_dynamic_guard(kind) {
+        return None;
+    }
+    let (condition, bound) = owner_statement(kind, values).ok()?;
+    dynamic_assertion_insert(key, step, &condition, &bound)
 }
 
 async fn ready(connection: &mut PgConnection) -> Result<(), Error> {
@@ -2532,7 +2576,7 @@ async fn ledger_caller(
         values
             .get(index)
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= max)
+            .filter(|value| !value.is_empty() && value.chars().count() <= max)
             .map(str::to_owned)
             .ok_or_else(|| invalid().into())
     };
@@ -2548,7 +2592,7 @@ async fn ledger_caller(
         return Err(invalid().into());
     }
     let request_hash = text(2, 64)?;
-    if request_hash.len() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if request_hash.chars().count() != 64 || !request_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid().into());
     }
     let result_json = text(3, 64 * 1024)?;
@@ -2636,7 +2680,7 @@ async fn ledger_caller(
 /// Only `values` are caller supplied; the SQL is always selected here.
 pub async fn execute_owner_write(
     connection: &mut PgConnection,
-    company: &CompanyId,
+    _company: &CompanyId,
     actor: &OwnerWriteActor,
     kind: &str,
     values: &[Value],
@@ -2661,6 +2705,9 @@ pub async fn execute_owner_write(
     let mut bound = values.to_vec();
     if kind == ATTACHMENT_OWNER_VERSION_STEP {
         bound.remove(0); // allow-listed table identifier is consumed here
+    }
+    if eng_guard_module(kind).is_some() {
+        bound.pop();
     }
     let expected = statement.matches('?').count();
     if bound.len() != expected {
@@ -2737,6 +2784,24 @@ mod tests {
         ] {
             assert!(admit_caller_receipt(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn caller_receipt_text_bounds_count_unicode_scalars_not_bytes() {
+        let good = CallerReceiptEnvelope {
+            operation: "organization.draft.submit".to_owned(),
+            record_id: "ก".repeat(200),
+            request_hash: "a".repeat(64),
+            result: serde_json::json!({"x": "ก".repeat(30_000)}),
+            authority: serde_json::json!({"companyId": "acme"}),
+        };
+        assert!(good.record_id.len() > 200);
+        assert!(admit_caller_receipt(&good).is_ok());
+        let too_long = CallerReceiptEnvelope {
+            record_id: "ก".repeat(201),
+            ..good.clone()
+        };
+        assert!(admit_caller_receipt(&too_long).is_err());
     }
 
     #[test]
@@ -4874,10 +4939,10 @@ mod tests {
             (ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_PROD, "2a3cadddc3ecfe77b8e5963541618ace0861b172b2690f7d0813e74354fb3334", 1, false),
             (ORG_GUARD_CONVERSATION_ROLLOUT_OPEN, "303dd57f05978aaeaa3582052dee3b7e4255505601ed2588bc4419804183c530", 1, false),
             (ORG_GUARD_CONVERSATION_ROLLOUT_PROD, "d74293e7a7efff0cb576f31fe08bb898fec1033ca512162ab53642edf6529e5e", 1, false),
-            (ATTACHMENT_ACTOR_SCOPE_PLAIN, "16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb", 19, false),
-            (ATTACHMENT_ACTOR_SCOPE_HR, "0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8", 23, false),
-            (ATTACHMENT_ACTOR_SCOPE_AUTHORITY, "044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291", 25, false),
-            (ATTACHMENT_ACTOR_SCOPE_AUTHORITY_HR, "5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149", 29, false),
+            (ATTACHMENT_ACTOR_SCOPE_PLAIN, "c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6", 19, false),
+            (ATTACHMENT_ACTOR_SCOPE_HR, "9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b", 23, false),
+            (ATTACHMENT_ACTOR_SCOPE_AUTHORITY, "9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25", 25, false),
+            (ATTACHMENT_ACTOR_SCOPE_AUTHORITY_HR, "e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147", 29, false),
         ];
         assert_eq!(CASES.len(), 17);
         for (kind, expected_sha, binds, unbound) in CASES {
@@ -5047,6 +5112,121 @@ mod tests {
         assert!(crate::public::unbound_statement_supported(
             ORG_READ_SYSTEM_COMMERCIAL_COMPANIES
         ));
+    }
+
+    #[test]
+    fn dynamic_guard_plans_assertion_insert_and_fails_closed() {
+        let fp = "f".repeat(64);
+        let artifact = format!("release-{fp}");
+        let run = "0123456789ab";
+        let manifest = "e".repeat(64);
+        let identity = format!(
+            "current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')"
+        );
+        let fragment = eng_test_fragment(&identity, run, &fp, &artifact, &manifest);
+        let condition =
+            eng_guard_sql("collaboration", &fragment, &artifact).expect("eng condition");
+        let (sql, values) = dynamic_assertion_insert(
+            "cmd-1",
+            "conversation-rollout",
+            &condition,
+            &[Value::from("co1")],
+        )
+        .expect("dynamic insert");
+        assert_eq!(
+            sql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(
+            values,
+            vec![
+                Value::from("cmd-1"),
+                Value::from("conversation-rollout"),
+                Value::from("co1")
+            ]
+        );
+        assert_eq!(sql.matches('?').count(), 3);
+        let built = built_guard_sql(ORG_GUARD_CONVERSATION_ROLLOUT_BUILT, &artifact)
+            .expect("built condition");
+        let (bsql, bvalues) = dynamic_assertion_insert(
+            "cmd-2",
+            "conversation-rollout",
+            &built,
+            &[Value::from("co1")],
+        )
+        .expect("built insert");
+        assert_eq!(
+            bsql,
+            format!(
+                "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({built}) THEN 1 ELSE 0 END)"
+            )
+        );
+        assert_eq!(bvalues.len(), 3);
+        assert!(dynamic_assertion_insert("", "s", &condition, &[Value::from("co1")]).is_none());
+        assert!(dynamic_assertion_insert("k", "", &condition, &[Value::from("co1")]).is_none());
+        assert!(
+            dynamic_assertion_insert(&"k".repeat(201), "s", &condition, &[Value::from("co1")])
+                .is_none()
+        );
+        assert!(
+            dynamic_assertion_insert("k", &"s".repeat(121), &condition, &[Value::from("co1")])
+                .is_none()
+        );
+        assert!(dynamic_assertion_insert("k", "s", &condition, &[]).is_none());
+        assert_eq!(artifact_version(), "unbuilt");
+        for kind in [
+            ORG_GUARD_CONVERSATION_ROLLOUT_ENG,
+            ORG_GUARD_CONVERSATION_ROLLOUT_BUILT,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_ENG,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_BUILT,
+        ] {
+            assert!(is_dynamic_guard(kind), "{kind}");
+            assert!(
+                plan_dynamic_guard(
+                    kind,
+                    "cmd-1",
+                    "conversation-rollout",
+                    &[Value::from("co1"), Value::from(fragment.clone())]
+                )
+                .is_none(),
+                "{kind}"
+            );
+            assert!(
+                plan_dynamic_guard(
+                    kind,
+                    "cmd-1",
+                    "conversation-rollout",
+                    &[Value::from("co1")]
+                )
+                .is_none(),
+                "{kind}"
+            );
+        }
+        for kind in [
+            ORG_GUARD_CONVERSATION_ROLLOUT_OPEN,
+            ORG_GUARD_CONVERSATION_ROLLOUT_PROD,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_OPEN,
+            ORG_GUARD_EXECUTIVE_WORKSPACE_ROLLOUT_PROD,
+            ORG_LOCK_LEGACY_AUTHORITY,
+        ] {
+            assert!(!is_dynamic_guard(kind), "{kind}");
+            assert!(
+                plan_dynamic_guard(kind, "cmd-1", "conversation-rollout", &[Value::from("co1")])
+                    .is_none(),
+                "{kind}"
+            );
+        }
+        assert!(
+            plan_dynamic_guard(
+                ORG_GUARD_CONVERSATION_ROLLOUT_ENG,
+                "",
+                "conversation-rollout",
+                &[Value::from("co1"), Value::from(fragment)]
+            )
+            .is_none()
+        );
     }
 
 }

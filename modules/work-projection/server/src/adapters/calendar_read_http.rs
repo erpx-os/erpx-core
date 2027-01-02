@@ -112,7 +112,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -121,7 +121,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -190,7 +190,7 @@ async fn decode(request: Request) -> Result<CalendarReadCommandInput, BusinessEr
         serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if !supported(&command.kind)
         || validate(&command.kind, command.values.len()).is_err()
-        || command.company_id.len() > 200
+        || command.company_id.chars().count() > 200
     {
         return Err(invalid());
     }

@@ -8,15 +8,13 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub type FailedMetricsReadFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-/// Owner query port. A shared reader can itself be injected, so a router may
-/// hold one independently backed reader per Holding.
 pub trait FailedMetricsRead: Send + Sync {
-    fn failed<'a>(&'a self) -> FailedMetricsReadFuture<'a, i64>;
+    fn failed<'a>(&'a self, company_id: &'a str) -> FailedMetricsReadFuture<'a, i64>;
 }
 
 impl FailedMetricsRead for Arc<dyn FailedMetricsRead> {
-    fn failed<'a>(&'a self) -> FailedMetricsReadFuture<'a, i64> {
-        (**self).failed()
+    fn failed<'a>(&'a self, company_id: &'a str) -> FailedMetricsReadFuture<'a, i64> {
+        (**self).failed(company_id)
     }
 }
 
@@ -33,8 +31,11 @@ impl<R: FailedMetricsRead> ReadFailedMetrics<R> {
         &self.0
     }
 
-    pub async fn execute(&self) -> Result<FailedMetrics, BusinessError> {
-        let count = self.0.failed().await?;
+    pub async fn execute(&self, company_id: &str) -> Result<FailedMetrics, BusinessError> {
+        if company_id.is_empty() || company_id.chars().count() > 200 {
+            return Err(super::domain::unauthenticated());
+        }
+        let count = self.0.failed(company_id).await?;
         FailedMetrics::new(count)
     }
 }

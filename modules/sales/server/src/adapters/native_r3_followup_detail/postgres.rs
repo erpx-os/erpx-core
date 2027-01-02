@@ -2,21 +2,19 @@
 use super::application::{DetailFuture, DetailInput, DetailRows, FollowupDetailStore};
 use super::domain::{history_sql, row_sql};
 use crate::adapters::native_r3_followup_workspace::recipients_sql;
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{
+    DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row, types::Json};
 
-/// Kept for source compatibility; unbound pool reads must not become authority.
-pub struct PgFollowupDetailStore;
-impl PgFollowupDetailStore {
-    pub fn new() -> Self {
-        Self
-    }
+pub struct PgFollowupDetailStore {
+    pool: DatabasePool,
 }
-impl Default for PgFollowupDetailStore {
-    fn default() -> Self {
-        Self
+impl PgFollowupDetailStore {
+    pub fn new(pool: DatabasePool) -> Self {
+        Self { pool }
     }
 }
 fn unavailable() -> BusinessError {
@@ -51,8 +49,51 @@ fn safe_row(value: Value) -> Result<Value, BusinessError> {
     Ok(value)
 }
 impl FollowupDetailStore for PgFollowupDetailStore {
-    fn read<'a>(&'a self, _input: DetailInput<'a>) -> DetailFuture<'a, DetailRows> {
-        Box::pin(async { Err(unavailable()) })
+    fn read<'a>(&'a self, input: DetailInput<'a>) -> DetailFuture<'a, DetailRows> {
+        if input.company_id.is_empty() || input.user_id.is_empty() || input.followup_id.is_empty() {
+            return Box::pin(async { Err(super::domain::request_invalid()) });
+        }
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = input.company_id.to_owned();
+        let branch = input.branch_id.map(str::to_owned);
+        let department = input.department_id.map(str::to_owned);
+        let followup = input.followup_id.to_owned();
+        let user = input.user_id.to_owned();
+        let (can_sell, can_manage, quote_history, sales_history) = (
+            input.can_sell,
+            input.can_manage,
+            input.quote_history,
+            input.sales_history,
+        );
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let company = company.clone();
+                let branch = branch.clone();
+                let department = department.clone();
+                let followup = followup.clone();
+                let user = user.clone();
+                Box::pin(async move {
+                    let input = DetailInput {
+                        company_id: &company,
+                        branch_id: branch.as_deref(),
+                        department_id: department.as_deref(),
+                        followup_id: &followup,
+                        user_id: &user,
+                        can_read: true,
+                        can_sell,
+                        can_manage,
+                        quote_history,
+                        sales_history,
+                    };
+                    read_detail_on_connection(connection, input).await
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => unavailable(),
+            })
+        })
     }
 }
 
@@ -163,5 +204,75 @@ mod tests {
             "DATABASE_NUMBER_OUT_OF_RANGE"
         );
         assert!(safe_row(json!({"amount": 1.25, "text": "9007199254740992"})).is_ok());
+    }
+
+    use crate::adapters::native_r3_followup_detail::application::read_detail;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, PoolLimits, connect_pool_lazy,
+    };
+    use std::time::Duration;
+
+    fn store() -> PgFollowupDetailStore {
+        let config = DatabaseConfig::from_url("postgres://unused.invalid/erpx").unwrap();
+        let pool = connect_pool_lazy(
+            &config,
+            PoolLimits {
+                max_connections: 1,
+                acquire_timeout: Duration::from_secs(1),
+            },
+        )
+        .unwrap();
+        PgFollowupDetailStore::new(pool)
+    }
+
+    fn input() -> DetailInput<'static> {
+        DetailInput {
+            company_id: "company",
+            branch_id: Some("branch"),
+            department_id: None,
+            followup_id: "fu-1",
+            user_id: "owner",
+            can_read: true,
+            can_sell: true,
+            can_manage: true,
+            quote_history: true,
+            sales_history: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn store_rejects_unscoped_input_without_a_database() {
+        let mut unscoped = input();
+        unscoped.company_id = "";
+        let error = store().read(unscoped).await.unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+        let mut missing = input();
+        missing.followup_id = "";
+        let error = store().read(missing).await.unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+    }
+
+    #[tokio::test]
+    async fn application_denies_before_the_store_without_a_database() {
+        let mut denied = input();
+        denied.can_read = false;
+        let error = read_detail(&store(), denied).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "FOLLOWUP_ACCESS_REQUIRED");
+    }
+
+    #[test]
+    fn row_sql_is_company_scoped_and_read_only() {
+        let sql = row_sql();
+        assert!(sql.contains("o.company_id=$1"));
+        assert!(sql.contains("c.id=$4"));
+        assert!(history_sql().contains("followup_id=$1"));
+        let upper = sql.to_ascii_uppercase();
+        let words: Vec<&str> = upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .collect();
+        for word in ["INSERT", "UPDATE", "DELETE"] {
+            assert!(!words.contains(&word));
+        }
     }
 }

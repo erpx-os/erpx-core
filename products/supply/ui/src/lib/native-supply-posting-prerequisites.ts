@@ -1,7 +1,6 @@
 import 'server-only';
 import {Agent, request as httpRequest} from 'node:http';
 import {Readable} from 'node:stream';
-import {headers} from 'next/headers';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {SupplyPostingPrerequisitesView} from '@erpx/finance-server/public/supply-posting-prerequisites';
@@ -154,7 +153,7 @@ function validView(value: unknown, actor: WorkContext): value is SupplyPostingPr
   );
 }
 
-function pageHeaders(actor: WorkContext, incoming: Headers): Headers {
+function pageHeaders(actor: WorkContext, incoming: Pick<Headers, 'get'>): Headers {
   const authority = actor.authority;
   if (!authority || !integer(authority.revision) || !integer(authority.assignmentVersion)) throw unavailable();
   const out = new Headers({accept: 'application/json'});
@@ -234,10 +233,9 @@ async function readBody(response: Response): Promise<Uint8Array> {
  * and origin forward from the page request and the x-erpx-context facts are
  * bound to that verified actor. Absent config or any native failure fails
  * closed; no TypeScript reader is selected. */
-export async function nativeSupplyPostingPrerequisites(actor: WorkContext, holdingSlug: string): Promise<SupplyPostingPrerequisitesView> {
+export async function nativeSupplyPostingPrerequisites(incoming: Pick<Headers, 'get'>, actor: WorkContext, holdingSlug: string): Promise<SupplyPostingPrerequisitesView> {
   const config = settings(process.env.ERPX_NATIVE_FINANCE_SETUP_CONFIG);
   if (actor.holdingSlug !== holdingSlug) throw unavailable();
-  const incoming = await headers();
   const host = incoming.get('host');
   const target = host
     ? config.holdings.find((holding) => holding.holdingSlug === holdingSlug && new URL(holding.origin).host === host && holding.holdingId === actor.holdingId)

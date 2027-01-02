@@ -483,7 +483,9 @@ mod tests {
             "SUPPORT_SESSION_AUTHORITY_REQUIRED"
         );
         let mut fake = Fake::default();
-        *fake.session.lock().unwrap() = Some(snapshot());
+        let mut approved = snapshot();
+        approved.status = SessionStatus::Approved;
+        *fake.session.lock().unwrap() = Some(approved);
         *fake.capability.lock().unwrap() = false;
         assert_eq!(
             block_on(change_session(

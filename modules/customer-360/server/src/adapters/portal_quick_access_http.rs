@@ -11,7 +11,9 @@ use crate::application::portal_quick_access::{
     PortalQuickAccessVerified, PortalQuickAccessVerifyRequest, portal_quick_access_get,
     portal_quick_access_post,
 };
-use crate::domain::portal_quick_access::{BODY_LIMIT, QuickAccessPreferenceWire, valid_slug};
+use crate::domain::portal_quick_access::{
+    BODY_LIMIT, QuickAccessHeaders, QuickAccessPreferenceWire, valid_slug,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::get, serde_json,
@@ -78,6 +80,29 @@ pub(crate) fn configuration_invalid() -> BusinessError {
         "Use exact distinct registered portal targets.",
     )
 }
+
+pub fn portal_quick_access_headers(headers: &HeaderMap) -> QuickAccessHeaders {
+    QuickAccessHeaders(
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+            .collect(),
+    )
+}
+
+pub fn portal_quick_access_header_map(headers: &QuickAccessHeaders) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (name, value) in &headers.0 {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(value),
+        ) {
+            map.append(name, value);
+        }
+    }
+    map
+}
+
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -119,7 +144,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -181,6 +206,7 @@ async fn quick_read(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
+    let snapshot = portal_quick_access_headers(&headers);
     let result: Result<QuickAccessPreferenceWire, BusinessError> = async {
         let (host, _) = target(&state, &headers, &slug)?;
         portal_quick_access_get(
@@ -189,7 +215,7 @@ async fn quick_read(
             PortalQuickAccessReadRequest {
                 host: &host,
                 holding_slug: &slug,
-                headers: &headers,
+                headers: &snapshot,
             },
         )
         .await
@@ -230,6 +256,7 @@ async fn quick_command(
     if bytes.len() > BODY_LIMIT {
         return body_too_large_response();
     }
+    let snapshot = portal_quick_access_headers(&headers);
     let result = portal_quick_access_post(
         state.authority.as_ref(),
         state.source.as_ref(),
@@ -237,7 +264,7 @@ async fn quick_command(
         PortalQuickAccessSaveRequest {
             host: &host,
             holding_slug: &slug,
-            headers: &headers,
+            headers: &snapshot,
             body: &bytes,
             key,
         },

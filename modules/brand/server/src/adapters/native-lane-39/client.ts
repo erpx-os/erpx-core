@@ -47,11 +47,11 @@ const RESPONSE_LIMIT = 1024 * 1024;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown, max = 512): value is string =>
-  typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= max;
+  typeof value === "string" && value.length > 0 && [...value].length <= max;
 const validId = (value: unknown): value is string =>
   typeof value === "string" &&
   value.length > 0 &&
-  value.length <= MAX_ID_LEN &&
+  [...value].length <= MAX_ID_LEN &&
   !/[\u0000-\u001f\u007f/\\'"\s]/.test(value);
 
 const unavailable = (): never => {

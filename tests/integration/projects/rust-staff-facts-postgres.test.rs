@@ -108,5 +108,10 @@ async fn social_project_reads_use_membership_and_handover_owner_aliases() {
         assert!(social_project_reference(&mut connection, "company", "stranger", "project", SocialProjectAccess::Handover).await.unwrap().is_none());
         assert!(social_project_reference(&mut connection, "company", "owner-alias", "project", SocialProjectAccess::AudienceOrPreview).await.unwrap().is_none());
         assert!(social_project_reference(&mut connection, "company", "owner-alias", "project", SocialProjectAccess::Handover).await.unwrap().is_some());
+        assert!(social_project_reference(&mut connection, "company", "owner", "project", SocialProjectAccess::AudienceOrPreview).await.unwrap().is_some());
+        assert!(social_project_reference(&mut connection, "foreign", "member", "project", SocialProjectAccess::AudienceOrPreview).await.unwrap().is_none());
+        assert!(social_project_reference(&mut connection, "foreign", "owner", "project", SocialProjectAccess::AudienceOrPreview).await.unwrap().is_none());
+        assert!(social_project_reference(&mut connection, "foreign", "owner-alias", "project", SocialProjectAccess::Handover).await.unwrap().is_none());
+        assert_eq!(staff_project(&mut connection, "company", "project").await.unwrap(), Some(ProjectStaffFact { owner_user_id: "owner".into(), title: "Project Alpha".into() }));
     }).await;
 }

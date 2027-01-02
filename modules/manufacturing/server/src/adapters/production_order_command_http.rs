@@ -88,7 +88,11 @@ fn origin_forbidden() -> BusinessError {
 }
 
 fn command_key_required() -> BusinessError {
-    BusinessError::new(FailureKind::InvalidInput, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "COMMAND_KEY_REQUIRED",
+        "Idempotency-Key is required.",
+    )
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -109,9 +113,11 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -132,7 +138,7 @@ fn require_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, "idempotency-key")?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
-    if key.len() > MAX_KEY {
+    if key.chars().count() > MAX_KEY {
         return Err(request_invalid());
     }
     Ok(key.to_owned())
@@ -146,7 +152,9 @@ pub fn production_order_command_router(
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || !valid_origin(&target.origin)
-            || configured.insert((target.host.clone(), target.holding_slug.clone()), target).is_some()
+            || configured
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .is_some()
         {
             return Err(BusinessError::invalid(
                 "MANUFACTURING_CONFIGURATION_INVALID",
@@ -159,7 +167,9 @@ pub fn production_order_command_router(
             "/api/v1/holdings/{holding_slug}/production",
             post(change_order),
         )
-        .with_state(Arc::new(ProductionOrderHttpState { targets: configured })))
+        .with_state(Arc::new(ProductionOrderHttpState {
+            targets: configured,
+        })))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -179,9 +189,10 @@ fn error_response(error: BusinessError) -> Response {
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     response
 }
 
@@ -192,7 +203,9 @@ fn bounded(value: Value, status: StatusCode) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -205,11 +218,16 @@ fn target<'a>(
     let host = unique_header(headers, "host")?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state.targets.get(&(host.to_owned(), slug.to_owned())).ok_or_else(missing)
+    state
+        .targets
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(missing)
 }
 
 async fn input(request: Request) -> Result<Value, BusinessError> {
-    let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| request_invalid())?;
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| request_invalid())?;
     serde_json::from_slice(&bytes).map_err(|_| request_invalid())
 }
 
@@ -220,7 +238,11 @@ async fn change_order(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let (host, origin, holding_slug) = (target.host.clone(), target.origin.clone(), target.holding_slug.clone());
+        let (host, origin, holding_slug) = (
+            target.host.clone(),
+            target.origin.clone(),
+            target.holding_slug.clone(),
+        );
         check_origin(request.headers(), &origin)?;
         let key = require_key(request.headers())?;
         let headers = request.headers().clone();
@@ -233,7 +255,11 @@ async fn change_order(
         backend
             .backend
             .change_order(
-                ProductionOrderHttpRequest { host: &host, holding_slug: &holding_slug, headers: &headers },
+                ProductionOrderHttpRequest {
+                    host: &host,
+                    holding_slug: &holding_slug,
+                    headers: &headers,
+                },
                 &command,
                 body,
                 &key,
@@ -256,7 +282,10 @@ mod tests {
     #[test]
     fn envelope_is_exactly_data() {
         assert_eq!(
-            ProductionOrderHttpResponse { data: json!({"id": "order-1"}) }.value(),
+            ProductionOrderHttpResponse {
+                data: json!({"id": "order-1"})
+            }
+            .value(),
             json!({"data": {"id": "order-1"}})
         );
     }
@@ -265,11 +294,16 @@ mod tests {
     fn origin_and_key_guards_match_the_retained_route() {
         let headers = HeaderMap::new();
         assert!(check_origin(&headers, "https://acme.jesadakorn.com").is_ok());
-        assert_eq!(require_key(&headers).unwrap_err().code, "COMMAND_KEY_REQUIRED");
+        assert_eq!(
+            require_key(&headers).unwrap_err().code,
+            "COMMAND_KEY_REQUIRED"
+        );
         let mut headers = HeaderMap::new();
         headers.insert("origin", HeaderValue::from_static("https://evil.example"));
         assert_eq!(
-            check_origin(&headers, "https://acme.jesadakorn.com").unwrap_err().code,
+            check_origin(&headers, "https://acme.jesadakorn.com")
+                .unwrap_err()
+                .code,
             "ORIGIN_FORBIDDEN"
         );
         // The retained route tests the header with TS truthiness, so an
@@ -329,7 +363,12 @@ mod tests {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        (addr, tokio::spawn(async move { let _ = serve(listener, router).await; }))
+        (
+            addr,
+            tokio::spawn(async move {
+                let _ = serve(listener, router).await;
+            }),
+        )
     }
 
     async fn call(addr: std::net::SocketAddr, raw: String) -> (u16, String) {
@@ -345,7 +384,10 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse().ok())
             .unwrap();
-        (status, text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned())
+        (
+            status,
+            text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned(),
+        )
     }
 
     const HOST: &str = "Host: acme.example.test\r\n";
@@ -372,8 +414,16 @@ mod tests {
     #[tokio::test]
     async fn absent_and_empty_origins_are_allowed_like_the_retained_route() {
         let (addr, server) = serve_probe().await;
-        let absent = call(addr, post(RESERVE_BODY).replace("Origin: https://acme.example.test\r\n", "")).await;
-        let empty = call(addr, post(RESERVE_BODY).replace("Origin: https://acme.example.test", "Origin:")).await;
+        let absent = call(
+            addr,
+            post(RESERVE_BODY).replace("Origin: https://acme.example.test\r\n", ""),
+        )
+        .await;
+        let empty = call(
+            addr,
+            post(RESERVE_BODY).replace("Origin: https://acme.example.test", "Origin:"),
+        )
+        .await;
         server.abort();
         assert_eq!(absent, (200, SUCCESS_BODY.to_owned()));
         assert_eq!(empty, (200, SUCCESS_BODY.to_owned()));
@@ -392,7 +442,10 @@ mod tests {
         .await;
         let foreign_origin = call(
             addr,
-            post(RESERVE_BODY).replace("Origin: https://acme.example.test", "Origin: https://evil.example.test"),
+            post(RESERVE_BODY).replace(
+                "Origin: https://acme.example.test",
+                "Origin: https://evil.example.test",
+            ),
         )
         .await;
         let unknown_host = call(
@@ -417,7 +470,10 @@ mod tests {
         );
         assert_eq!(
             unknown_host,
-            (404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned())
+            (
+                404,
+                "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned()
+            )
         );
         let invalid = "{\"error\":{\"code\":\"MANUFACTURING_ORDER_REQUEST_INVALID\",\"message\":\"Review the production order command details.\"}}".to_owned();
         assert_eq!(malformed_json, (422, invalid.clone()));
@@ -439,7 +495,9 @@ mod tests {
         .await;
         let get = call(
             addr,
-            format!("GET /api/v1/holdings/acme/production HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"),
+            format!(
+                "GET /api/v1/holdings/acme/production HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"
+            ),
         )
         .await;
         server.abort();
@@ -462,13 +520,27 @@ mod tests {
         let (addr, server) = serve_probe().await;
         let invalid =
             "{\"error\":{\"code\":\"MANUFACTURING_ORDER_REQUEST_INVALID\",\"message\":\"Review the production order command details.\"}}".to_owned();
-        let empty_key = call(addr, post(RESERVE_BODY).replace(KEY, "Idempotency-Key:\r\n")).await;
-        let duplicate_key = call(addr, post(RESERVE_BODY).replace(KEY, &format!("{KEY}{KEY}"))).await;
-        let duplicate_origin =
-            call(addr, post(RESERVE_BODY).replace(ORIGIN, &format!("{ORIGIN}{ORIGIN}"))).await;
+        let empty_key = call(
+            addr,
+            post(RESERVE_BODY).replace(KEY, "Idempotency-Key:\r\n"),
+        )
+        .await;
+        let duplicate_key = call(
+            addr,
+            post(RESERVE_BODY).replace(KEY, &format!("{KEY}{KEY}")),
+        )
+        .await;
+        let duplicate_origin = call(
+            addr,
+            post(RESERVE_BODY).replace(ORIGIN, &format!("{ORIGIN}{ORIGIN}")),
+        )
+        .await;
         let long_key = call(
             addr,
-            post(RESERVE_BODY).replace(KEY, &format!("Idempotency-Key: {}\r\n", "k".repeat(MAX_KEY + 1))),
+            post(RESERVE_BODY).replace(
+                KEY,
+                &format!("Idempotency-Key: {}\r\n", "k".repeat(MAX_KEY + 1)),
+            ),
         )
         .await;
         let oversized_body = call(addr, post(&" ".repeat(BODY_LIMIT + 1))).await;
@@ -488,7 +560,10 @@ mod tests {
         assert_eq!(oversized_body, (422, invalid));
         assert_eq!(
             wrong_slug,
-            (404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned())
+            (
+                404,
+                "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned()
+            )
         );
     }
 }

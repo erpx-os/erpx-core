@@ -522,7 +522,7 @@ impl ExpenseApprovalPort for PgExpenseApproval {
             let Some(connection) = unit else {
                 return Err(Error::from(unavailable()));
             };
-            Ok(pg_expense_requirements(connection, row).await?)
+            pg_expense_requirements(connection, row).await
         })
     }
 }
@@ -743,16 +743,26 @@ fn flag(value: bool) -> i64 {
     i64::from(value)
 }
 
-fn base_output(
-    row: &ExpenseWorkSourceRow,
+struct Decisions {
     status: String,
     workflow_stage: Option<String>,
     can_decide: i64,
     can_post: i64,
     can_pay: i64,
     current_approver_id: Option<String>,
-    approval_blocked_reason: Option<String>,
-) -> ExpenseWorkRow {
+    blocked: Option<String>,
+}
+
+fn base_output(row: &ExpenseWorkSourceRow, decisions: Decisions) -> ExpenseWorkRow {
+    let Decisions {
+        status,
+        workflow_stage,
+        can_decide,
+        can_post,
+        can_pay,
+        current_approver_id,
+        blocked: approval_blocked_reason,
+    } = decisions;
     ExpenseWorkRow {
         id: row.id.clone(),
         legal_name: row.legal_name.clone(),
@@ -801,13 +811,15 @@ async fn decorate_row<P: ExpenseApprovalPort>(
             .await?;
         return Ok(base_output(
             row,
-            row.status.clone(),
-            row.workflow_stage.clone(),
-            0,
-            0,
-            0,
-            None,
-            missing.into_iter().next(),
+            Decisions {
+                status: row.status.clone(),
+                workflow_stage: row.workflow_stage.clone(),
+                can_decide: 0,
+                can_post: 0,
+                can_pay: 0,
+                current_approver_id: None,
+                blocked: missing.into_iter().next(),
+            },
         ));
     }
     if row.workflow_version == 2 {
@@ -815,13 +827,15 @@ async fn decorate_row<P: ExpenseApprovalPort>(
         if row.cancelled_at.is_some() {
             return Ok(base_output(
                 row,
-                "cancelled".to_owned(),
-                Some("cancelled".to_owned()),
-                0,
-                0,
-                0,
-                None,
-                None,
+                Decisions {
+                    status: "cancelled".to_owned(),
+                    workflow_stage: Some("cancelled".to_owned()),
+                    can_decide: 0,
+                    can_post: 0,
+                    can_pay: 0,
+                    current_approver_id: None,
+                    blocked: None,
+                },
             ));
         }
         let approval = match cached_approval {
@@ -845,17 +859,19 @@ async fn decorate_row<P: ExpenseApprovalPort>(
             });
         return Ok(base_output(
             row,
-            row.status.clone(),
-            row.workflow_stage.clone(),
-            flag(approval.can_decide && flow.can_act),
-            flag(row.workflow_stage.as_deref() == Some("gl_posting") && flow.can_act),
-            flag(payers.iter().any(|user| user == &actor.user_id) && flow.can_act),
-            if approval.can_decide {
-                Some(actor.user_id.clone())
-            } else {
-                approval.current_approver_id.clone()
+            Decisions {
+                status: row.status.clone(),
+                workflow_stage: row.workflow_stage.clone(),
+                can_decide: flag(approval.can_decide && flow.can_act),
+                can_post: flag(row.workflow_stage.as_deref() == Some("gl_posting") && flow.can_act),
+                can_pay: flag(payers.iter().any(|user| user == &actor.user_id) && flow.can_act),
+                current_approver_id: if approval.can_decide {
+                    Some(actor.user_id.clone())
+                } else {
+                    approval.current_approver_id.clone()
+                },
+                blocked,
             },
-            blocked,
         ));
     }
     // Legacy rows: approval view, with the department route supplying
@@ -866,24 +882,25 @@ async fn decorate_row<P: ExpenseApprovalPort>(
     };
     let blocked =
         if matches!(row.status.as_str(), "draft" | "rejected") && row.cancelled_at.is_none() {
-            port.department_blocked(unit.as_deref_mut(), actor, row)
-                .await?
+            port.department_blocked(unit, actor, row).await?
         } else {
             approval.blocked_reason.clone()
         };
     Ok(base_output(
         row,
-        if row.cancelled_at.is_some() {
-            "cancelled".to_owned()
-        } else {
-            row.status.clone()
+        Decisions {
+            status: if row.cancelled_at.is_some() {
+                "cancelled".to_owned()
+            } else {
+                row.status.clone()
+            },
+            workflow_stage: row.workflow_stage.clone(),
+            can_decide: flag(approval.can_decide),
+            can_post: 0,
+            can_pay: 0,
+            current_approver_id: approval.current_approver_id.clone(),
+            blocked,
         },
-        row.workflow_stage.clone(),
-        flag(approval.can_decide),
-        0,
-        0,
-        approval.current_approver_id.clone(),
-        blocked,
     ))
 }
 

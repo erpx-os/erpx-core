@@ -17,6 +17,7 @@ use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::future::Future;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn persistence_code(error: PgTransactionError<BusinessError>) -> String {
@@ -48,23 +49,24 @@ where
             admin_options.get_host() == "127.0.0.1",
             "test admin must be local"
         );
-        assert_eq!(
-            admin_options.get_port(),
-            5432,
-            "only existing shared PostgreSQL port is authorized"
+        assert!(
+            matches!(admin_options.get_port(), 5432 | 49152),
+            "only the shared or ERPX macOS development PostgreSQL port is authorized"
         );
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
             .await
             .expect("test administrator unavailable");
+        static NEXT_DATABASE: AtomicU64 = AtomicU64::new(0);
         let token = format!(
-            "{:x}{:x}",
+            "{:x}{:x}{:x}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT_DATABASE.fetch_add(1, Ordering::SeqCst)
         );
         let name = format!("erpx_dev_rust_{token}");
         let lease = format!("erpx-rust-test:{token}");
@@ -272,7 +274,7 @@ fn ticket_source_reads_require_a_serializable_unit() {
         let mut connection = pool.raw().acquire().await.unwrap();
         assert_eq!(
             persistence_code(
-                read_record_source(&mut *connection, &company, "ticket-1")
+                read_record_source(&mut connection, &company, "ticket-1")
                     .await
                     .err()
                     .expect("expected a source read failure")
@@ -280,7 +282,7 @@ fn ticket_source_reads_require_a_serializable_unit() {
             "RECORD_SOURCE_SERIALIZABLE_REQUIRED"
         );
         assert_eq!(
-            persistence_code(lock_record_sources(&mut *connection).await.unwrap_err()),
+            persistence_code(lock_record_sources(&mut connection).await.unwrap_err()),
             "RECORD_SOURCE_TRANSACTION_REQUIRED"
         );
         drop(connection);

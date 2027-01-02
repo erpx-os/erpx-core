@@ -111,6 +111,54 @@ fn kind_name(kind: TrustMaterialKind) -> &'static str {
     }
 }
 
+fn record_target(
+    command: &LegalTrustCommand,
+    key: &CommandKey,
+) -> Result<(String, i64), PgTransactionError<BusinessError>> {
+    match command {
+        LegalTrustCommand::Add { .. } => Ok((key.as_str().to_owned(), 1)),
+        LegalTrustCommand::Approve { id, version } | LegalTrustCommand::Retire { id, version } => {
+            let next = version
+                .checked_add(1)
+                .ok_or_else(|| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
+            let next =
+                i64::try_from(next).map_err(|_| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
+            Ok((id.as_str().to_owned(), next))
+        }
+    }
+}
+
+fn replay_record_ok(saved: Option<&str>, target: &str, company: &str) -> bool {
+    saved == Some(target) || saved == Some(company)
+}
+
+fn replay_receipt_version(
+    raw: Option<&str>,
+    company: &str,
+) -> Result<u32, PgTransactionError<BusinessError>> {
+    let foreign = || {
+        conflict(
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        )
+    };
+    let Some(value) = raw.and_then(|item| serde_json::from_str::<serde_json::Value>(item).ok())
+    else {
+        return Err(foreign());
+    };
+    let Some(id) = value.get("id").and_then(serde_json::Value::as_str) else {
+        return Err(foreign());
+    };
+    if id != company {
+        return Err(foreign());
+    }
+    let version = value
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
+    u32::try_from(version).map_err(|_| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))
+}
+
 /// Canonical request hash for the retained receipt. The existing workflow trait
 /// carries the parsed command rather than the raw body, so the bridge hashes the
 /// exact operation and command fields. A different action under the same key is
@@ -196,7 +244,7 @@ impl<Identity: LegalTrustIdentityBridge + Send> PgLegalTrustWorkflow
     ) -> Result<Option<LegalTrustReceipt>, PgTransactionError<BusinessError>> {
         require_transaction(connection).await?;
         let row = sqlx::query(
-            "SELECT operation,request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            "SELECT operation,request_hash,record_id,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
         )
         .bind(key.as_str())
         .fetch_optional(&mut *connection)
@@ -211,22 +259,16 @@ impl<Identity: LegalTrustIdentityBridge + Send> PgLegalTrustWorkflow
             ));
         }
         let raw: Option<String> = row.try_get("result_json")?;
-        let value: serde_json::Value = raw
-            .as_deref()
-            .and_then(|value| serde_json::from_str(value).ok())
-            .ok_or_else(|| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
-        let id = value
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
-        let version = value
-            .get("version")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
-        if id != actor.company_id.as_str() {
+        let version = replay_receipt_version(raw.as_deref(), actor.company_id.as_str())?;
+        let saved_record: Option<String> = row.try_get("record_id")?;
+        let (target_id, _) = record_target(command, key)?;
+        if !replay_record_ok(
+            saved_record.as_deref(),
+            &target_id,
+            actor.company_id.as_str(),
+        ) {
             return Err(corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"));
         }
-        let version = u32::try_from(version).map_err(|_| corrupt("LEGAL_TRUST_CORRUPT_RECEIPT"))?;
         Ok(Some(LegalTrustReceipt {
             id: actor.company_id.clone(),
             version,
@@ -248,6 +290,7 @@ impl<Identity: LegalTrustIdentityBridge + Send> PgLegalTrustWorkflow
                 "The trust receipt belongs to another Company.",
             ));
         }
+        let (record_id, record_version) = record_target(command, key)?;
         let operation = command.operation();
         let request_hash = trust_command_request_hash(command);
         let authority = serde_json::to_string(&json!({
@@ -271,7 +314,7 @@ impl<Identity: LegalTrustIdentityBridge + Send> PgLegalTrustWorkflow
         .bind(operation)
         .bind(actor.user_id.as_str())
         .bind(&request_hash)
-        .bind(receipt.id.as_str())
+        .bind(record_id.as_str())
         .bind(&result)
         .bind(self.now)
         .bind(&authority)
@@ -294,14 +337,14 @@ impl<Identity: LegalTrustIdentityBridge + Send> PgLegalTrustWorkflow
         .bind(actor.user_id.as_str())
         .bind(self.assignment_id.as_str())
         .bind(operation)
-        .bind(receipt.id.as_str())
-        .bind(i64::from(receipt.version))
+        .bind(record_id.as_str())
+        .bind(record_version)
         .bind(self.now)
         .execute(&mut *connection)
         .await?;
         let payload = serde_json::to_string(&json!({
-            "id": receipt.id.as_str(),
-            "version": receipt.version,
+            "id": record_id.as_str(),
+            "version": record_version,
             "companyId": actor.company_id.as_str(),
             "operation": operation,
         }))
@@ -313,8 +356,8 @@ impl<Identity: LegalTrustIdentityBridge + Send> PgLegalTrustWorkflow
         .bind(format!("legal-outbox-{short}"))
         .bind(key.as_str())
         .bind(operation)
-        .bind(receipt.id.as_str())
-        .bind(i64::from(receipt.version))
+        .bind(record_id.as_str())
+        .bind(record_version)
         .bind(payload)
         .bind(self.now)
         .execute(&mut *connection)
@@ -406,5 +449,103 @@ mod tests {
                 version: 3,
             })
         );
+    }
+
+    #[test]
+    fn record_target_binds_decision_to_material_and_next_revision() {
+        let key = CommandKey::new("command-one").unwrap();
+        let approve = LegalTrustCommand::Approve {
+            id: RecordId::new("material-one").unwrap(),
+            version: 3,
+        };
+        assert_eq!(
+            record_target(&approve, &key).unwrap(),
+            ("material-one".to_owned(), 4)
+        );
+        let retire = LegalTrustCommand::Retire {
+            id: RecordId::new("material-one").unwrap(),
+            version: 3,
+        };
+        assert_eq!(
+            record_target(&retire, &key).unwrap(),
+            ("material-one".to_owned(), 4)
+        );
+        let other = LegalTrustCommand::Approve {
+            id: RecordId::new("material-two").unwrap(),
+            version: 3,
+        };
+        assert_ne!(
+            record_target(&other, &key).unwrap(),
+            record_target(&approve, &key).unwrap()
+        );
+        let add = LegalTrustCommand::Add {
+            kind: TrustMaterialKind::Root,
+            name: "Issuing root".into(),
+            source: "https://ca.example/root.cer".into(),
+            content: "MIIBszCCAVmgAwIBAgIUexamplecontent".into(),
+        };
+        assert_eq!(
+            record_target(&add, &key).unwrap(),
+            ("command-one".to_owned(), 1)
+        );
+    }
+
+    #[test]
+    fn replay_record_accepts_target_and_legacy_company_only() {
+        assert!(replay_record_ok(Some("material-one"), "material-one", "company-one"));
+        assert!(replay_record_ok(Some("company-one"), "material-one", "company-one"));
+        assert!(replay_record_ok(Some("company-one"), "command-one", "company-one"));
+        assert!(!replay_record_ok(Some("company-two"), "material-one", "company-one"));
+        assert!(!replay_record_ok(Some("material-two"), "material-one", "company-one"));
+        assert!(!replay_record_ok(None, "material-one", "company-one"));
+    }
+
+    #[test]
+    fn replay_result_hides_foreign_corruption_behind_conflict() {
+        let is_conflict = |error: &PgTransactionError<BusinessError>| {
+            matches!(
+                error,
+                PgTransactionError::Business(error)
+                    if error.kind == FailureKind::Conflict
+                        && error.code == "IDEMPOTENCY_CONFLICT"
+                        && error.message == "This command key belongs to a different request."
+            )
+        };
+        let is_corrupt = |error: &PgTransactionError<BusinessError>| {
+            matches!(
+                error,
+                PgTransactionError::Persistence(error)
+                    if error.code == "LEGAL_TRUST_CORRUPT_RECEIPT"
+            )
+        };
+        for raw in [
+            None,
+            Some("not-json"),
+            Some(r#"{"version":1}"#),
+            Some(r#"{"id":7,"version":1}"#),
+            Some(r#"{"id":"company-b","version":1}"#),
+            Some(r#"{"id":"company-b"}"#),
+            Some(r#"{"id":"company-b","version":4294967296}"#),
+        ] {
+            assert!(
+                is_conflict(&replay_receipt_version(raw, "company-a").unwrap_err()),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            replay_receipt_version(Some(r#"{"id":"company-a","version":3}"#), "company-a")
+                .unwrap(),
+            3
+        );
+        for raw in [
+            r#"{"id":"company-a"}"#,
+            r#"{"id":"company-a","version":4294967296}"#,
+            r#"{"id":"company-a","version":"3"}"#,
+        ] {
+            assert!(
+                is_corrupt(&replay_receipt_version(Some(raw), "company-a").unwrap_err()),
+                "{raw}"
+            );
+        }
     }
 }

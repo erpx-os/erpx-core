@@ -8,7 +8,7 @@ import { transitReceiveSchema } from "@erpx/inventory-server/public/inventory-tr
 import { transitLossSchema } from "@erpx/inventory-server/public/inventory-transit";
 import {afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import {applyMigrations,env} from "../../support/runtime-env";
-import {expenseDb as db,expenseFixture,key} from "../../support/helpers/expense-fixture";
+import {expenseDb as db,expenseFixture,fixtureNativeContext,key} from "../../support/helpers/expense-fixture";
 // Native inbox seeding: retained publishInboxEvent sequencing over the owner
 // literals in collaboration adapters/inbox_write.rs (event insert, lookup by
 // key, one delivery per de-duplicated recipient).
@@ -27,7 +27,9 @@ import {assignFlowPrimary,resolveFlow} from '@erpx/workflow-server/public/flow-r
 import {saveTransfer,transitionTransfer,transferSchema} from "@erpx/inventory-server/public/inventory-transfers";
 import {getTransit,transitDetail} from "@erpx/inventory-server/public/inventory-transit";
 import {decideTransitLoss,dispatchTransit,receiveTransit,requestTransitLoss} from "../../support/inventory/legacy-transit-writer";
-import {countDetail,countOptions,countsPage,getCount,saveCount,transitionCount} from "@erpx/inventory-server/public/inventory-counts";
+import {saveCount,transitionCount} from "@erpx/inventory-server/public/inventory-counts";
+import {readCountDetail} from "@erpx/inventory-server/adapters/inventory-counts";
+import {nativeCountDetail,nativeCountList,nativeCountPage} from "@erpx/inventory-server/public/native-count-read";
 import {getDomainWork} from "@erpx/work-projection-server/adapters/domain-work";
 import {enrichFlowWork} from "@erpx/workflow-server/public/flow-work";
 import {countSourceReadScope} from "@erpx/inventory-server/public/count-record-purchases";
@@ -77,19 +79,23 @@ async function supplyGrant(state:'active'|'draining'='active',endsAt:number|null
  return store.apply({expectedVersion:previous?.version??0,idempotencyKey:key(),grant:{companyId:f.company,packageId:'supply',packageVersion:1,state,startsAt:0,endsAt,version:(previous?.version??0)+1,reason:'Isolated Supply physical count owner workflow',evidence:'test:count-purchased-boundary'}});
 }
 
+async function countRequest(actor:Awaited<ReturnType<typeof expenseFixture>>["owner"]){
+ const session=await fixtureNativeContext(actor);
+ return new Request(`https://${session.host}/api/v1/holdings/${encodeURIComponent(actor.holdingSlug)}/stock-counts`,{headers:{host:session.host,cookie:session.cookie,...session.context}});
+}
 it('guards physical Count creation, reads, Work and direct Flow while retaining source settlement and replay during draining',async()=>{
  const product=String((await saveMaster(f.owner,'products',null,{sku:key(),name:'Purchased count item',price:'10'},key())).id);
  const input={warehouseId:warehouse,countDate:'2026-09-02',reason:'Review the physical count owner boundary',lines:[{productId:product,countedQuantity:'0',allocations:[]}]},command=key();
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
  await expect(saveCount(f.owner,null,input,command)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
- await expect(countOptions(f.owner)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
+ await expect(nativeCountList(await countRequest(f.owner),f.owner.holdingSlug)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
  expect(await getDomainWork(f.owner,'stock_count')).toEqual([]);
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','shadow');const shadow=await saveCount(f.owner,null,input,key()),shadowId=String(shadow.id);
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
- await expect(getCount(f.owner,shadowId,db)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
+ await expect(nativeCountDetail(await countRequest(f.owner),f.owner.holdingSlug,shadowId)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
  await expect(resolveFlow(db,f.owner,'stock_count',shadowId)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});
  await supplyGrant();const created=await saveCount(f.owner,null,input,command),id=String(created.id);
- const page=await countsPage(f.owner,{});expect(page.items.map(row=>row.id)).toContain(id);
+ const page=await nativeCountPage(await countRequest(f.owner),f.owner.holdingSlug,{});expect(page.items).toContainEqual(expect.objectContaining({id}));
  await transitionCount(f.owner,id,'submit',countActionSchema.parse({expectedVersion:1}),key());
  await supplyGrant('draining');
  expect(await saveCount(f.owner,null,input,command)).toEqual(created);
@@ -104,7 +110,7 @@ it('guards physical Count creation, reads, Work and direct Flow while retaining 
  const cancel=key(),cancelInput=countActionSchema.parse({expectedVersion:3,reason:'Cancel the original retained count'}),closed=await transitionCount(f.owner,id,'cancel',cancelInput,cancel);
  expect(await transitionCount(f.owner,id,'cancel',cancelInput,cancel)).toEqual(closed);
  await db.prepare('UPDATE assignments SET revoked_at=?,version=version+1 WHERE id=?').bind(Date.now(),f.owner.assignmentId).run();
- await expect(getCount(f.owner,id,db)).rejects.toMatchObject({code:'COUNT_ACCESS_CHANGED'});
+ await expect(nativeCountDetail(await countRequest(f.owner),f.owner.holdingSlug,id)).rejects.toMatchObject({code:'COUNT_ACCESS_CHANGED'});
  await expect(transitionCount(f.owner,id,'cancel',cancelInput,cancel)).rejects.toMatchObject({code:'COUNT_ACCESS_CHANGED'});
 });
 
@@ -253,14 +259,14 @@ it('posts a lot-level physical count with a missing lot and a newly found lot',a
   await seedCommerceFulfillment(db, f.owner,purchaseId,fulfillmentSchema.parse({expectedVersion:3,date:'2026-09-02',lines:[{lineId:purchaseLine,quantity:'2',allocations:[{lotCode:'COUNT-A',quantity:'1'},{lotCode:'COUNT-B',quantity:'1'}]}]}),key());
   const lots=(await db.prepare("SELECT l.id,l.lot_code FROM inventory_lots l WHERE l.product_id=? ORDER BY l.lot_code").bind(product).all<{id:string;lot_code:string}>()).results;
   const created=await saveCount(f.owner,null,{warehouseId:warehouse,countDate:'2026-09-02',reason:'Reconcile labelled stock found during cycle count',lines:[{productId:product,countedQuantity:'3',allocations:[{lotId:lots[0].id,countedQuantity:'0',manufacturedDate:'',expiryDate:''},{lotId:lots[1].id,countedQuantity:'1',manufacturedDate:'',expiryDate:''},{lotCode:'COUNT-C',countedQuantity:'2',unitCost:'15',manufacturedDate:'2026-08-01',expiryDate:'2027-08-01'}]}]},key()),countId=String(created.id);
-  let detail=await countDetail(f.owner,countId);expect(detail.lotLines).toHaveLength(3);expect(detail.count.net_value_minor).toBe(2000);
+  let detail=await readCountDetail(db,f.owner,countId);expect(detail.lotLines).toHaveLength(3);expect(detail.count.net_value_minor).toBe(2000);
   const countFiles=await seedAttachmentSet(db,f.owner,{targetType:'stock_count',targetId:countId,purposeKey:'count_sheet',componentRef:'submit',expectedTargetVersion:1});
   const submitKey=key();await transitionCount(f.owner,countId,'submit',{expectedVersion:1,attachmentSetIds:[countFiles.setId]},submitKey);expect(await attachmentBindingState(db,countFiles.setId)).toMatchObject({set_state:'bound',link_state:'bound',binding_type:'stock_count_submission',binding_id:`count-submit-${submitKey}`});const flow=await resolveFlow(db,f.owner,'stock_count',countId);await assignFlowPrimary(db,f.owner,'stock_count',countId,{stepKey:'submitted',userId:f.manager.userId,reason:'Assign independent count review',saveDefault:false,expectedVersion:flow.version,recordVersion:2},key());
   await supplyGrant('draining');
   await transitionCount(f.manager,countId,'approve',countActionSchema.parse({expectedVersion:2,reason:'Labels and valuation evidence checked'}),key());await transitionCount(f.manager,countId,'post',countActionSchema.parse({expectedVersion:3,reason:'Approved count reconciles to the inventory control total'}),key());
   expect(await db.prepare('SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id=? AND product_id=?').bind(warehouse,product).first()).toEqual({quantity_milli:3000,value_minor:4000});
   expect((await db.prepare('SELECT l.lot_code,l.status,b.quantity_milli,b.value_minor FROM inventory_lots l JOIN inventory_lot_balances b ON b.lot_id=l.id WHERE l.product_id=? AND b.warehouse_id=? ORDER BY l.lot_code').bind(product,warehouse).all()).results).toEqual([{lot_code:'COUNT-A',status:'depleted',quantity_milli:0,value_minor:0},{lot_code:'COUNT-B',status:'active',quantity_milli:1000,value_minor:1000},{lot_code:'COUNT-C',status:'active',quantity_milli:2000,value_minor:3000}]);
-  detail=await countDetail(f.owner,countId);expect(detail.lotLines.some(l=>l.source_lot_id==null&&l.lot_code==='COUNT-C')).toBe(true);
+  detail=await readCountDetail(db,f.owner,countId);expect(detail.lotLines.some(l=>l.source_lot_id==null&&l.lot_code==='COUNT-C')).toBe(true);
   const journalId=String(detail.count.journal_id),assignment=await db.prepare('SELECT version FROM assignments WHERE id=?').bind(f.owner.assignmentId).first<{version:number}>();
   expect((await journalDetail(f.owner,journalId,db)).journal).toMatchObject({id:journalId,status:'posted',source_type:'stock_count',source_id:countId});
   expect(await financeProductDocumentEntry(db,{companyId:f.company,branchId:f.owner.branchId,departmentId:f.owner.departmentId,userId:f.owner.userId,assignmentId:f.owner.assignmentId,assignmentVersion:assignment!.version,role:f.owner.role},{kind:'journal',id:journalId})).toEqual({capability:'finance.inventory-valuation',purchasePurpose:'history'});
@@ -294,7 +300,7 @@ it.each(['stock_count','inventory_stock_count'] as const)('fresh private Invento
 });
 it('fresh neutral lot private evidence requires real retained shared Stock history and preserves a zero-balance Sales-only COA without opening Count management',async()=>{
  const product=String((await saveMaster(f.owner,'products',null,{sku:key(),name:'Zero balance retained lot product',trackingMode:'lot',price:'10'},key())).id),lot=key();await db.prepare("INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,lot_code,created_by,created_at) VALUES(?,?,?,'lot',?,?,?)").bind(lot,f.company,product,`COA-${key()}`,f.owner.userId,Date.now()).run();const file=await seedAttachmentSet(db,f.owner,{targetType:'inventory_lot',targetId:lot,purposeKey:'coa',componentKind:'record',expectedTargetVersion:1});await bindRecordAttachmentSet(db,f.owner,file.setId,1,key());const objectKey=String(await db.prepare('SELECT object_key FROM attachments WHERE id=?').bind(file.sourceId).first('object_key')),bytes='Original retained neutral lot certificate';await env.H001_FILES.put(objectKey,bytes,{httpMetadata:{contentType:'application/pdf'}});await db.prepare('UPDATE attachments SET legal_hold=1 WHERE id=?').bind(file.sourceId).run();
- vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');await expect(attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});const store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-neutral-lot-provider'}),obligations:async()=>{throw Error('LOT_FIXTURE_CANNOT_INACTIVATE');}});await store.apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:f.company,packageId:'sales',packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Original included shared Stock lot evidence',evidence:'test:lot-included-private-history'}});expect(await(await attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).object.text()).toBe(bytes);await expect(countOptions(f.owner)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});const previous=(await readCompanyPackageGrants(db,f.company))[0];await store.apply({expectedVersion:previous.version,idempotencyKey:key(),grant:{...previous,state:'draining',version:previous.version+1,reason:'Retain only original lot evidence during Sales draining',evidence:'test:lot-included-private-history'}});expect(await(await attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).object.text()).toBe(bytes);
+ vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');await expect(attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});const store=packageGrantStore(db,{authorize:async()=>({userId:'isolated-neutral-lot-provider'}),obligations:async()=>{throw Error('LOT_FIXTURE_CANNOT_INACTIVATE');}});await store.apply({expectedVersion:0,idempotencyKey:key(),grant:{companyId:f.company,packageId:'sales',packageVersion:1,state:'active',startsAt:0,endsAt:null,version:1,reason:'Original included shared Stock lot evidence',evidence:'test:lot-included-private-history'}});expect(await(await attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).object.text()).toBe(bytes);await expect(nativeCountList(await countRequest(f.owner),f.owner.holdingSlug)).rejects.toMatchObject({code:'PACKAGE_REQUIRED'});const previous=(await readCompanyPackageGrants(db,f.company))[0];await store.apply({expectedVersion:previous.version,idempotencyKey:key(),grant:{...previous,state:'draining',version:previous.version+1,reason:'Retain only original lot evidence during Sales draining',evidence:'test:lot-included-private-history'}});expect(await(await attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).object.text()).toBe(bytes);
  const trigger=`lot_byte_${key().replaceAll('-','')}`;await db.exec(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE inventory_lots SET expiry_date='2027-01-01' WHERE id='${lot}';RETURN NEW;END $$;CREATE CONSTRAINT TRIGGER ${trigger} AFTER INSERT ON attachment_access_events DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.link_id='${file.linkId}' AND NEW.outcome='allowed') EXECUTE FUNCTION ${trigger}()`);try{await expect(attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).rejects.toMatchObject({code:'INVENTORY_FILE_READ_CHANGED'});}finally{await db.exec(`DROP TRIGGER ${trigger} ON attachment_access_events;DROP FUNCTION ${trigger}()`);}expect(await db.prepare('SELECT expiry_date FROM inventory_lots WHERE id=?').bind(lot).first('expiry_date')).toBeNull();expect(await db.prepare('SELECT count(*) n FROM inventory_lot_balances WHERE lot_id=?').bind(lot).first('n')).toBe(0);expect(await db.prepare('SELECT count(*) n FROM inventory_lot_moves WHERE lot_id=?').bind(lot).first('n')).toBe(0);expect((await readCompanyPackageGrants(db,f.company)).map(row=>row.packageId)).toEqual(['sales']);
  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(f.owner.assignmentId).run();await expect(attachmentContent(db,env.H001_FILES,f.owner,file.linkId,'original')).rejects.toMatchObject({status:404,code:'ATTACHMENT_TARGET_NOT_FOUND'});expect(await db.prepare("SELECT reason FROM attachment_access_events WHERE link_id=? AND outcome='denied' ORDER BY created_at DESC LIMIT 1").bind(file.linkId).first('reason')).toBe('ATTACHMENT_TARGET_NOT_FOUND');expect(await db.prepare('SELECT legal_hold,revoked_at FROM attachments WHERE id=?').bind(file.sourceId).first()).toEqual({legal_hold:1,revoked_at:null});
 });

@@ -42,7 +42,8 @@ async fn seed(pool: &DatabasePool) {
            ('journal-co','co','chart','period','J-CO','2026-11-23','THB','Version guard','draft','user-1',10,10), \
            ('journal-other','other','chart','period','J-OTHER','2026-11-23','THB','Foreign target','draft','user-2',10,10); \
          INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,status,created_by,created_at,updated_at) VALUES \
-           ('invoice-co','co','party','payable','INV-CO','2026-11-01','2026-11-08','THB',1000,1000,1000,'debit','credit','draft','user-1',10,10)",
+           ('invoice-co','co','party','payable','INV-CO','2026-11-01','2026-11-08','THB',1000,1000,1000,'debit','credit','draft','user-1',10,10), \
+           ('invoice-other','other','party','payable','INV-OTHER','2026-11-01','2026-11-08','THB',2000,2000,2000,'debit','credit','draft','user-2',10,10)",
     )
     .execute(pool.raw())
     .await
@@ -50,12 +51,17 @@ async fn seed(pool: &DatabasePool) {
 }
 
 fn actor() -> AttachmentVersionActor {
+    actor_with(&["finance.write"])
+}
+
+fn actor_with(permissions: &[&str]) -> AttachmentVersionActor {
     AttachmentVersionActor {
         user_id: "user-1".to_owned(),
         assignment_id: "grant-1".to_owned(),
         company_id: "co".to_owned(),
         role: "finance_writer".to_owned(),
         scope_kind: "company".to_owned(),
+        permissions: permissions.iter().map(|value| value.to_string()).collect(),
     }
 }
 
@@ -65,16 +71,28 @@ async fn guard(
     target_id: &str,
     expected_version: i64,
 ) -> Result<(), Error> {
+    guard_as(pool, &actor(), target_type, target_id, expected_version).await
+}
+
+async fn guard_as(
+    pool: &DatabasePool,
+    actor: &AttachmentVersionActor,
+    target_type: &str,
+    target_id: &str,
+    expected_version: i64,
+) -> Result<(), Error> {
+    let actor = actor.clone();
     let target_type = target_type.to_owned();
     let target_id = target_id.to_owned();
     PgUnitOfWork::new(pool.clone())
         .run(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
             let target_type = target_type.clone();
             let target_id = target_id.clone();
             Box::pin(async move {
                 assert_attachment_version(
                     connection,
-                    &actor(),
+                    &actor,
                     &target_type,
                     &target_id,
                     expected_version,
@@ -93,11 +111,25 @@ async fn step(
     expected_version: i64,
     now: i64,
 ) -> Result<AttachmentVersionStep, Error> {
+    step_as(pool, &actor(), key, target_type, target_id, expected_version, now).await
+}
+
+async fn step_as(
+    pool: &DatabasePool,
+    actor: &AttachmentVersionActor,
+    key: &str,
+    target_type: &str,
+    target_id: &str,
+    expected_version: i64,
+    now: i64,
+) -> Result<AttachmentVersionStep, Error> {
+    let actor = actor.clone();
     let key = key.to_owned();
     let target_type = target_type.to_owned();
     let target_id = target_id.to_owned();
     PgUnitOfWork::new(pool.clone())
         .run(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
             let key = key.clone();
             let target_type = target_type.clone();
             let target_id = target_id.clone();
@@ -105,7 +137,7 @@ async fn step(
                 let command = CommandKey::new(&key).map_err(PgTransactionError::Business)?;
                 bump_attachment_version(
                     connection,
-                    &actor(),
+                    &actor,
                     &command,
                     &target_type,
                     &target_id,
@@ -180,12 +212,54 @@ async fn allow_list_and_company_scope_fail_closed() {
             ),
             "ATTACHMENT_TARGET_NOT_FOUND"
         );
-        let foreign: i64 =
-            sqlx::query_scalar("SELECT version FROM finance_journals WHERE id='journal-other'")
-                .fetch_one(pool.raw())
-                .await
-                .unwrap();
-        assert_eq!(foreign, 1);
+        let foreign_journal: (i64, i64) = sqlx::query_as(
+            "SELECT version,updated_at FROM finance_journals WHERE id='journal-other'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_journal, (1, 10));
+        let own_journal: (i64, i64) = sqlx::query_as(
+            "SELECT version,updated_at FROM finance_journals WHERE id='journal-co'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(own_journal, (1, 10));
+        for target_type in ["invoice_payment", "supplier_bill"] {
+            assert_eq!(
+                denied(&guard(&pool, target_type, "invoice-other", 1).await),
+                "ATTACHMENT_TARGET_NOT_FOUND"
+            );
+            assert_eq!(
+                denied(
+                    &step(
+                        &pool,
+                        &format!("cross-scope-invoice-key-{target_type}"),
+                        target_type,
+                        "invoice-other",
+                        1,
+                        100
+                    )
+                    .await
+                ),
+                "ATTACHMENT_TARGET_NOT_FOUND"
+            );
+        }
+        let foreign_invoice: (i64, i64) = sqlx::query_as(
+            "SELECT version,updated_at FROM finance_invoices WHERE id='invoice-other'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_invoice, (1, 10));
+        let denied_effects: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN ('cross-scope-key','cross-scope-invoice-key-invoice_payment','cross-scope-invoice-key-supplier_bill') OR command_id LIKE 'unsupported-key-%'),(SELECT count(*) FROM audit_events WHERE command_id IN ('cross-scope-key','cross-scope-invoice-key-invoice_payment','cross-scope-invoice-key-supplier_bill') OR command_id LIKE 'unsupported-key-%'),(SELECT count(*) FROM outbox_events WHERE command_id IN ('cross-scope-key','cross-scope-invoice-key-invoice_payment','cross-scope-invoice-key-supplier_bill') OR command_id LIKE 'unsupported-key-%')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_effects, (0, 0, 0));
     })
     .await;
 }
@@ -401,6 +475,65 @@ async fn receipt_audit_and_outbox_share_the_callers_unit() {
         .await
         .unwrap();
         assert_eq!(committed, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wrong_capability_denied_without_version_audit_or_receipt() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping attachment version: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let wrong = actor_with(&["finance.pay"]);
+        assert_eq!(
+            denied(&guard_as(&pool, &wrong, "finance_journal", "journal-co", 1).await),
+            "PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            denied(
+                &step_as(
+                    &pool,
+                    &wrong,
+                    "wrong-capability-key",
+                    "finance_journal",
+                    "journal-co",
+                    1,
+                    400,
+                )
+                .await
+            ),
+            "PERMISSION_REQUIRED"
+        );
+        let unchanged: (i64, i64) =
+            sqlx::query_as("SELECT version,updated_at FROM finance_journals WHERE id='journal-co'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(unchanged, (1, 10));
+        let effects: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='wrong-capability-key'),(SELECT count(*) FROM audit_events WHERE command_id='wrong-capability-key'),(SELECT count(*) FROM outbox_events WHERE command_id='wrong-capability-key')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects, (0, 0, 0));
+        guard_as(&pool, &actor(), "finance_journal", "journal-co", 1)
+            .await
+            .unwrap();
+        let allowed = step(
+            &pool,
+            "explicit-grant-key",
+            "finance_journal",
+            "journal-co",
+            1,
+            401,
+        )
+        .await
+        .unwrap();
+        assert_eq!((allowed.changed, allowed.version), (true, 2));
     })
     .await;
 }

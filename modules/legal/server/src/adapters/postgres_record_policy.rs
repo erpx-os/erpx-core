@@ -120,11 +120,11 @@ impl<'c, External: PgLegalRecordExternalPolicy + Send> PgLegalRecordPolicy<'c, E
             )
             .into());
         }
-        if source.len() != 64
+        if source.chars().count() != 64
             || release.revision.is_empty()
-            || release.revision.len() > 256
+            || release.revision.chars().count() > 256
             || purchase.revision.is_empty()
-            || purchase.revision.len() > 256
+            || purchase.revision.chars().count() > 256
         {
             return Err(PersistenceError::new("LEGAL_POLICY_SOURCE_REQUIRED").into());
         }

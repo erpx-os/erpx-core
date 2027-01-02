@@ -207,7 +207,7 @@ impl RoutineOccurrenceUnit for DisabledUnit {
                     &plan.key,
                     false,
                     now,
-                    SaveTaskMode::Routine(RoutineTaskWrite {
+                    SaveTaskMode::Routine(Box::new(RoutineTaskWrite {
                         template_id: template.id.clone(),
                         template_version: template.version,
                         branch_id: template.branch_id.clone(),
@@ -226,7 +226,7 @@ impl RoutineOccurrenceUnit for DisabledUnit {
                         require_write: false,
                         require_current_staff: false,
                         write_ledger: false,
-                    }),
+                    })),
                 )
                 .await?;
             }

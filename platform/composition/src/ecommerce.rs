@@ -136,6 +136,22 @@ pub(crate) fn context(current: &AuthorizedWorkContext) -> Value {
     })
 }
 
+pub struct CreateChannelInput {
+    pub name: String,
+    pub channel_type: String,
+    pub configuration: Value,
+    pub key: String,
+}
+
+pub struct ReviewInput {
+    pub key: String,
+    pub kind: ReviewKind,
+    pub id: String,
+    pub action: ReviewAction,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
 pub struct EcommerceService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: EcommerceConfiguration,
@@ -257,14 +273,17 @@ impl<C: Clock + Send + Sync + 'static> EcommerceService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        name: String,
-        channel_type: String,
-        configuration: Value,
-        key: String,
+        channel: CreateChannelInput,
     ) -> Result<EcommerceHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let CreateChannelInput {
+            name,
+            channel_type,
+            configuration,
+            key,
+        } = channel;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -320,16 +339,19 @@ impl<C: Clock + Send + Sync + 'static> EcommerceService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
-        key: String,
-        kind: ReviewKind,
-        id: String,
-        action: ReviewAction,
-        expected_version: i64,
-        reason: String,
+        review: ReviewInput,
     ) -> Result<EcommerceHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let ReviewInput {
+            key,
+            kind,
+            id,
+            action,
+            expected_version,
+            reason,
+        } = review;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -429,6 +451,13 @@ impl<C: Clock + Send + Sync + 'static> EcommerceBackend<C> {
     }
 }
 
+fn authentication_probed<'c>(
+    _: &'c mut PgConnection,
+    _: &'c AuthorizedWorkContext,
+) -> PgWorkFuture<'c, (), BusinessError> {
+    Box::pin(async { Ok(()) })
+}
+
 impl<C: Clock + Send + Sync + 'static> EcommerceHttpBackend for EcommerceBackend<C> {
     fn catalog<'a>(
         &'a self,
@@ -458,10 +487,12 @@ impl<C: Clock + Send + Sync + 'static> EcommerceHttpBackend for EcommerceBackend
                     request.host,
                     proof,
                     move || Ok(selection),
-                    name,
-                    channel_type,
-                    configuration,
-                    key,
+                    CreateChannelInput {
+                        name,
+                        channel_type,
+                        configuration,
+                        key,
+                    },
                 )
                 .await
                 .map_err(business)
@@ -485,15 +516,54 @@ impl<C: Clock + Send + Sync + 'static> EcommerceHttpBackend for EcommerceBackend
                     request.host,
                     proof,
                     move || Ok(selection),
-                    key,
-                    kind,
-                    id,
-                    action,
-                    expected_version,
-                    reason,
+                    ReviewInput {
+                        key,
+                        kind,
+                        id,
+                        action,
+                        expected_version,
+                        reason,
+                    },
                 )
                 .await
                 .map_err(business)
+        })
+    }
+
+    fn authenticate<'a>(
+        &'a self,
+        request: EcommerceCatalogHttpRequest<'a>,
+    ) -> EcommerceHttpFuture<'a, ()> {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            const PROBED: &'static str = "ECOMMERCE_AUTHENTICATION_PROBED";
+            let probed = self
+                .service
+                .authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || {
+                        Err::<HoldingWorkspaceRequest, BusinessError>(BusinessError::new(
+                            FailureKind::Conflict,
+                            PROBED,
+                            "Authentication verified.",
+                        ))
+                    },
+                    EcommerceService::<C>::access(),
+                    EcommerceSources,
+                    authentication_probed,
+                )
+                .await;
+            match probed {
+                Ok(()) => Ok(()),
+                Err(PgTransactionError::Business(error)) if error.code == PROBED => Ok(()),
+                Err(PgTransactionError::Business(error)) => Err(error),
+                Err(PgTransactionError::Persistence(_)) => Err(unavailable()),
+            }
         })
     }
 }

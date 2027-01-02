@@ -18,7 +18,9 @@ type WorkEvidenceHolding = Readonly<{
   host: string;
   holdingId: string;
   holdingSlug: string;
-  companyId?: string;
+  companyId: string;
+  systemUserId?: string;
+  systemAssignmentId?: string;
 }>;
 export type WorkEvidenceActor = {
   holdingId?: string;
@@ -71,6 +73,8 @@ const slug = (value: unknown): value is string =>
   text(value, 128) && /^[a-z0-9_-]+$/.test(value);
 const hostname = (value: unknown): value is string =>
   text(value, 253) && /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value);
+const actorId = (value: unknown): value is string =>
+  text(value, 200) && !/[\s\u0000-\u001f]/.test(value);
 
 
 /** Parse and validate 1..64 distinct registered Holdings. */
@@ -107,17 +111,19 @@ export function parseWorkEvidenceConfig(value: unknown): Settings {
     return unavailable('NATIVE_WORK_EVIDENCE_CONFIGURATION_INVALID');
 
   const holdings: WorkEvidenceHolding[] = [];
-  const ids = new Set<string>();
-  const origins = new Set<string>();
-  const targets = new Set<string>();
+  const byHolding = new Map<string, string>();
+  const byOrigin = new Map<string, string>();
+  const byTarget = new Map<string, string>();
+  const pairs = new Set<string>();
   for (const item of value.holdings) {
     if (
       !object(item) ||
       !text(item.origin, 512) ||
-      !hostname(item.host) ||
       !identifier(item.holdingId) ||
       !slug(item.holdingSlug) ||
-      (item.companyId !== undefined && !identifier(item.companyId))
+      !identifier(item.companyId) ||
+      ((item.systemUserId !== undefined || item.systemAssignmentId !== undefined) &&
+        (!actorId(item.systemUserId) || !actorId(item.systemAssignmentId)))
     )
       return unavailable('NATIVE_WORK_EVIDENCE_CONFIGURATION_INVALID');
     let origin: URL;
@@ -129,25 +135,38 @@ export function parseWorkEvidenceConfig(value: unknown): Settings {
     if (
       origin.protocol !== 'https:' ||
       origin.origin !== item.origin ||
+      origin.port ||
       origin.username ||
       origin.password ||
-      // The Host header must be the exact registered Holding host.
-      origin.host !== item.host ||
-      ids.has(String(item.holdingId)) ||
-      origins.has(origin.origin) ||
-      targets.has(`${String(item.host)}\u0000${String(item.holdingSlug)}`)
+      !hostname(origin.host) ||
+      (item.host !== undefined && item.host !== origin.host)
     )
       return unavailable('NATIVE_WORK_EVIDENCE_CONFIGURATION_INVALID');
-    ids.add(String(item.holdingId));
-    origins.add(origin.origin);
-    targets.add(`${String(item.host)}\u0000${String(item.holdingSlug)}`);
-    holdings.push({
+    const candidate: WorkEvidenceHolding = {
       origin: origin.origin,
-      host: String(item.host),
+      host: origin.host,
       holdingId: String(item.holdingId),
       holdingSlug: String(item.holdingSlug),
-      ...(item.companyId === undefined ? {} : { companyId: String(item.companyId) }),
-    });
+      companyId: String(item.companyId),
+      ...(item.systemUserId === undefined
+        ? {}
+        : { systemUserId: String(item.systemUserId), systemAssignmentId: String(item.systemAssignmentId) }),
+    };
+    const ambient = [candidate.origin, candidate.host, candidate.holdingId, candidate.holdingSlug, candidate.systemUserId ?? '', candidate.systemAssignmentId ?? ''].join('\u0000');
+    const targetKey = `${candidate.host}\u0000${candidate.holdingSlug}`;
+    const pairKey = `${candidate.holdingId}\u0000${candidate.companyId}`;
+    if (
+      (byHolding.has(candidate.holdingId) && byHolding.get(candidate.holdingId) !== ambient) ||
+      (byOrigin.has(candidate.origin) && byOrigin.get(candidate.origin) !== ambient) ||
+      (byTarget.has(targetKey) && byTarget.get(targetKey) !== ambient) ||
+      pairs.has(pairKey)
+    )
+      return unavailable('NATIVE_WORK_EVIDENCE_CONFIGURATION_INVALID');
+    byHolding.set(candidate.holdingId, ambient);
+    byOrigin.set(candidate.origin, ambient);
+    byTarget.set(targetKey, ambient);
+    pairs.add(pairKey);
+    holdings.push(candidate);
   }
   return { base: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
@@ -165,7 +184,9 @@ function selectTarget(settings: Settings, actor: WorkEvidenceActor): WorkEvidenc
     unavailable('NATIVE_WORK_EVIDENCE_REQUEST_INVALID', 'Use one bounded Files work-evidence request.');
   const unknown = () => unavailable('NATIVE_WORK_EVIDENCE_TARGET_UNAVAILABLE');
 
-  let byOrigin: WorkEvidenceHolding | undefined;
+  if (!identifier(actor.companyId)) return invalidRequest();
+
+  let byOrigin: readonly WorkEvidenceHolding[] | undefined;
   if (actor.origin !== undefined) {
     if (!text(actor.origin, 512)) return invalidRequest();
     let origin: URL;
@@ -175,23 +196,33 @@ function selectTarget(settings: Settings, actor: WorkEvidenceActor): WorkEvidenc
       return invalidRequest();
     }
     if (origin.origin !== actor.origin || origin.protocol !== 'https:') return invalidRequest();
-    byOrigin = settings.holdings.find(holding => holding.origin === origin.origin);
+    byOrigin = settings.holdings.filter(holding => holding.origin === origin.origin);
   }
 
-  let byIdentity: WorkEvidenceHolding | undefined;
+  let byIdentity: readonly WorkEvidenceHolding[] | undefined;
   if (actor.holdingId !== undefined || actor.holdingSlug !== undefined) {
     if (!identifier(actor.holdingId) || !slug(actor.holdingSlug)) return invalidRequest();
-    byIdentity = settings.holdings.find(
+    byIdentity = settings.holdings.filter(
       holding => holding.holdingId === actor.holdingId && holding.holdingSlug === actor.holdingSlug,
     );
   }
 
   if (!byOrigin && !byIdentity) return unknown();
-  if (byOrigin && byIdentity && byOrigin !== byIdentity) return unknown();
-  const target = byOrigin ?? byIdentity!;
-  if (!identifier(actor.companyId)) return invalidRequest();
-  if (target.companyId !== undefined && target.companyId !== actor.companyId)
-    return unavailable('NATIVE_WORK_EVIDENCE_COMPANY_MISMATCH');
+  if ((byOrigin && byOrigin.length === 0) || (byIdentity && byIdentity.length === 0)) return unknown();
+  if (byOrigin && byIdentity) {
+    const originFirst = byOrigin[0]!;
+    const identityFirst = byIdentity[0]!;
+    if (
+      originFirst.origin !== identityFirst.origin ||
+      originFirst.host !== identityFirst.host ||
+      originFirst.holdingId !== identityFirst.holdingId ||
+      originFirst.holdingSlug !== identityFirst.holdingSlug
+    )
+      return unknown();
+  }
+  const candidates = byOrigin ?? byIdentity!;
+  const target = candidates.find(holding => holding.companyId === actor.companyId);
+  if (!target) return unavailable('NATIVE_WORK_EVIDENCE_COMPANY_MISMATCH');
   return target;
 }
 

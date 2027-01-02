@@ -113,11 +113,10 @@ pub fn has_permission(
     if def.availability != PermissionAvailability::Live {
         return false;
     }
-    if let Some(scopes) = &def.permitted_scopes {
-        if !scopes.iter().any(|s| s == &actor.scope_kind) {
+    if let Some(scopes) = &def.permitted_scopes
+        && !scopes.iter().any(|s| s == &actor.scope_kind) {
             return false;
         }
-    }
     if def.identity_based {
         return !actor.user_id.is_empty();
     }
@@ -492,11 +491,10 @@ pub fn parse_inspector_input(value: &Value) -> Result<InspectorInput, BusinessEr
         }
     };
     let record_type = opt("recordType")?;
-    if let Some(kind) = &record_type {
-        if !FLOW_KINDS.contains(&kind.as_str()) {
+    if let Some(kind) = &record_type
+        && !FLOW_KINDS.contains(&kind.as_str()) {
             return Err(inspector_invalid());
         }
-    }
     Ok(InspectorInput {
         user_id: req("userId")?,
         assignment_id: req("assignmentId")?,

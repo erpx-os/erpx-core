@@ -221,12 +221,10 @@ pub struct QueueNotification {
 
 impl QueueNotification {
     pub fn validate(self) -> Result<Self, BusinessError> {
-        let note = self.note.trim().to_owned();
-        if self.expected_version < 1 || note.chars().count() < 3 || note.chars().count() > MAX_NOTE
-        {
+        if self.expected_version < 1 || !super::followups::valid_text(&self.note, 3, MAX_NOTE) {
             return Err(request_invalid());
         }
-        Ok(Self { note, ..self })
+        Ok(self)
     }
 
     pub fn identity(&self, actor: &NotificationActor, fulfillment_id: &str, key: &str) -> String {
@@ -398,15 +396,19 @@ impl SettingsReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
 }
 
 pub fn replay_settings(snapshot: &NotificationReceiptSnapshot) -> Result<SettingsReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: serde_json::Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let company = object.get("companyId").and_then(serde_json::Value::as_str);
     let adapter = object.get("adapter").and_then(serde_json::Value::as_str);
@@ -428,8 +430,12 @@ pub fn replay_settings(snapshot: &NotificationReceiptSnapshot) -> Result<Setting
 }
 
 pub fn replay_notice(snapshot: &NotificationReceiptSnapshot) -> Result<NotificationReceipt, BusinessError> {
+    let result_json = snapshot
+        .result_json
+        .as_deref()
+        .ok_or_else(readback_invalid)?;
     let value: serde_json::Value =
-        serde_json::from_str(&snapshot.result_json).map_err(|_| readback_invalid())?;
+        serde_json::from_str(result_json).map_err(|_| readback_invalid())?;
     let object = value.as_object().ok_or_else(readback_invalid)?;
     let id = object.get("id").and_then(serde_json::Value::as_str);
     let order = object.get("orderId").and_then(serde_json::Value::as_str);
@@ -470,4 +476,38 @@ pub fn message(facts: &DeliveryFacts, lines: &[(String, i64, String)], note: &st
     }
     body.push(format!("Update from our team: {note}"));
     (subject, body.join("\n\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(note: String) -> Result<QueueNotification, BusinessError> {
+        QueueNotification {
+            expected_version: 1,
+            note,
+        }
+        .validate()
+    }
+
+    #[test]
+    fn queue_note_requires_canonical_trimmed_utf16_bounds() {
+        let kept = queue("Delivery update recorded.".into()).unwrap();
+        assert_eq!(kept.note, "Delivery update recorded.");
+        assert_eq!(
+            queue("ab".into()).unwrap_err().code,
+            "CUSTOMER_NOTIFICATION_REQUEST_INVALID"
+        );
+        assert!(queue(" delivery update".into()).is_err());
+        assert!(queue("delivery update ".into()).is_err());
+        assert!(queue("\u{feff}delivery update".into()).is_err());
+        assert!(queue("\u{0085}delivery update".into()).is_ok());
+        assert!(queue("ก".repeat(500)).is_ok());
+        assert!(queue("ก".repeat(501)).is_err());
+        assert!(queue("😀".repeat(250)).is_ok());
+        assert_eq!(
+            queue("😀".repeat(251)).unwrap_err().code,
+            "CUSTOMER_NOTIFICATION_REQUEST_INVALID"
+        );
+    }
 }

@@ -1,0 +1,16 @@
+pub mod application_workspace_collection;
+pub mod application_workspace_form;
+pub mod application_workspace_generation;
+pub mod application_workspace_relation;
+pub mod domain_workspace_collection;
+pub mod domain_workspace_relation;
+pub mod public_workspace_form;
+pub mod public_workspace_generation;
+pub mod workspace_components;
+pub mod workspace_document;
+pub mod workspace_form_postgres;
+pub mod workspace_generation_postgres;
+pub mod workspace_impact;
+pub mod workspace_revision;
+pub mod workspace_revision_postgres;
+pub mod workspace_template;

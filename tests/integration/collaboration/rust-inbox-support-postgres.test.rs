@@ -131,6 +131,58 @@ async fn composed_target(
     .await
 }
 
+async fn pinned_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let delegate =
+                SupportInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(None, None, delegate)
+                .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
+async fn direct_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate =
+                SupportInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            delegate
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
 fn visible(
     pool: DatabasePool,
     user_id: &str,
@@ -595,6 +647,144 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (2, 1, 3));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_assignment_hides_previously_visible_targets() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for (source_type, source_id) in [
+            ("support_sla_alert", "al-1"),
+            ("support_policy", "pol-1"),
+            ("support_ticket", "t-1"),
+            ("support_incident", "inc-1"),
+            ("support_session", "ses-1"),
+        ] {
+            assert!(
+                visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_some(),
+                "{source_type}"
+            );
+        }
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        for (source_type, source_id) in [
+            ("support_sla_alert", "al-1"),
+            ("support_policy", "pol-1"),
+            ("support_ticket", "t-1"),
+            ("support_incident", "inc-1"),
+            ("support_session", "ses-1"),
+        ] {
+            assert_eq!(
+                denied(
+                    &composed_target(pool.clone(), "co", "user-1", source_type, source_id, None, None)
+                        .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "{source_type}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','support_manager','[]','co',0,9007199254740991,2,'holding'), \
+             ('grant-3r','user-3','support_manager','[]','co',0,9007199254740991,1,'holding'), \
+             ('grant-3x','user-3','no_support','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target = pinned_target(pool.clone(), "user-3", "support_ticket", "t-1", Some("grant-3r"))
+            .await
+            .unwrap()
+            .expect("pinned support_manager resolves the ticket");
+        assert_eq!(target.href.as_deref(), Some("/support/t-1"));
+        let target = pinned_target(
+            pool.clone(),
+            "user-3",
+            "support_incident",
+            "inc-1",
+            Some("grant-3r"),
+        )
+        .await
+        .unwrap()
+        .expect("pinned support_manager resolves the incident");
+        assert_eq!(target.href.as_deref(), Some("/support/incidents/inc-1"));
+        assert_eq!(
+            denied(
+                &pinned_target(pool.clone(), "user-3", "support_ticket", "t-1", None).await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        for (source_type, source_id) in [
+            ("support_sla_alert", "al-1"),
+            ("support_policy", "pol-1"),
+            ("support_ticket", "t-1"),
+            ("support_incident", "inc-1"),
+            ("support_session", "ses-1"),
+        ] {
+            assert!(
+                pinned_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "{source_type}"
+            );
+        }
+        sqlx::query("UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        for (source_type, source_id) in [
+            ("support_sla_alert", "al-1"),
+            ("support_policy", "pol-1"),
+            ("support_ticket", "t-1"),
+            ("support_incident", "inc-1"),
+            ("support_session", "ses-1"),
+        ] {
+            assert!(
+                pinned_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{source_type}"
+            );
+            assert_eq!(
+                denied(
+                    &direct_target(pool.clone(), "user-1", source_type, source_id, Some("grant-1"))
+                        .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "{source_type}"
+            );
+            assert!(
+                visible(pool.clone(), "user-1", source_type, source_id)
+                    .await
+                    .is_some(),
+                "{source_type}"
+            );
+        }
     })
     .await;
 }

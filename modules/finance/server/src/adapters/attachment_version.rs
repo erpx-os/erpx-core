@@ -31,6 +31,7 @@ pub struct AttachmentVersionActor {
     pub company_id: String,
     pub role: String,
     pub scope_kind: String,
+    pub permissions: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,9 +59,38 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
     Ok(())
 }
 
+fn contended(state: Option<&str>) -> bool {
+    state == Some("55P03")
+}
+
+fn lock_error(error: sqlx::Error) -> Error {
+    if contended(
+        error
+            .as_database_error()
+            .and_then(|database| database.code())
+            .as_deref(),
+    ) {
+        PersistenceError::pre_snapshot_lock_conflict(error).into()
+    } else {
+        error.into()
+    }
+}
+
 fn resolve(target_type: &str) -> Result<AttachmentVersionTarget, Error> {
     attachment_version_target(target_type)
         .ok_or_else(|| crate::domain::attachment_version::unsupported_target().into())
+}
+
+fn require_capability(actor: &AttachmentVersionActor, capability: &str) -> Result<(), Error> {
+    if actor.permissions.iter().any(|permission| permission == capability) {
+        return Ok(());
+    }
+    Err(BusinessError::new(
+        FailureKind::Forbidden,
+        "PERMISSION_REQUIRED",
+        "Your selected role does not grant this permission.",
+    )
+    .into())
 }
 
 /// The guard and the step fence the target id identically: an empty or
@@ -68,7 +98,7 @@ fn resolve(target_type: &str) -> Result<AttachmentVersionTarget, Error> {
 /// (Files `validate` bounds it to 400), so both fail closed as not found
 /// before any receipt or row read, never as a fabricated version.
 fn require_target_id(target_id: &str) -> Result<(), Error> {
-    if target_id.is_empty() || target_id.len() > 400 {
+    if target_id.is_empty() || target_id.chars().count() > 400 {
         return Err(crate::domain::attachment_version::target_not_found().into());
     }
     Ok(())
@@ -80,6 +110,21 @@ fn record_type(operation: &str) -> String {
     operation.split('.').take(2).collect::<Vec<_>>().join("_")
 }
 
+fn current_version_sql(target: AttachmentVersionTarget) -> String {
+    let extra_ok = match target.extra {
+        Some(extra) => format!("CASE WHEN ({extra}) THEN true ELSE false END"),
+        None => "true".to_owned(),
+    };
+    format!(
+        "SELECT company_id,{} AS version,{extra_ok} AS extra_ok FROM {} WHERE id=$1 AND company_id=$2 FOR UPDATE",
+        target.column, target.table
+    )
+}
+
+fn matches_expected(version: i64, extra_ok: bool, expected_version: i64) -> bool {
+    extra_ok && version == expected_version
+}
+
 /// Lock and read the live version of an allow-listed target under the caller's
 /// Company scope. A foreign or missing row is absent, never a fabricated
 /// version. All SQL fragments come from the owner allow-list.
@@ -88,30 +133,65 @@ async fn current_version(
     target: AttachmentVersionTarget,
     company_id: &str,
     target_id: &str,
-) -> Result<Option<i64>, Error> {
-    let extra = target
-        .extra
-        .map(|extra| format!(" AND {extra}"))
-        .unwrap_or_default();
-    let sql = format!(
-        "SELECT company_id,{} AS version FROM {} WHERE id=$1 AND company_id=$2{} FOR UPDATE",
-        target.column, target.table, extra
-    );
-    let row = sqlx::query(AssertSqlSafe(sql))
+) -> Result<Option<(i64, bool)>, Error> {
+    let row = sqlx::query(AssertSqlSafe(current_version_sql(target)))
         .bind(target_id)
         .bind(company_id)
         .fetch_optional(&mut *c)
-        .await?;
-    row.map(|row| {
+        .await
+        .map_err(lock_error)?;
+    row.map(|row| -> Result<(i64, bool), Error> {
         let company: String = row.try_get("company_id").map_err(|_| unavailable())?;
         if company != company_id {
             return Err(crate::domain::attachment_version::scope_forbidden().into());
         }
-        row.try_get::<i64, _>("version")
-            .map_err(|_| unavailable())
-            .map_err(Into::into)
+        let version: i64 = row.try_get("version").map_err(|_| unavailable())?;
+        let extra_ok: bool = row.try_get("extra_ok").map_err(|_| unavailable())?;
+        Ok((version, extra_ok))
     })
     .transpose()
+}
+
+fn conflict() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key belongs to a different request.",
+    )
+    .into()
+}
+
+fn replay_matches(
+    actor: &AttachmentVersionActor,
+    capability: &str,
+    target_id: &str,
+    request_hash: &str,
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority: &str,
+    saved_hash: &str,
+) -> bool {
+    if operation != VERSION_STEP_OPERATION
+        || actor_id != actor.user_id
+        || record_id != target_id
+        || saved_hash != request_hash
+    {
+        return false;
+    }
+    let Ok(authority) = serde_json::from_str::<serde_json::Value>(authority) else {
+        return false;
+    };
+    authority.get("userId").and_then(|v| v.as_str()) == Some(actor.user_id.as_str())
+        && authority.get("assignmentId").and_then(|v| v.as_str())
+            == Some(actor.assignment_id.as_str())
+        && authority.get("companyId").and_then(|v| v.as_str())
+            == Some(actor.company_id.as_str())
+        && authority.get("capability").and_then(|v| v.as_str()) == Some(capability)
+}
+
+fn result_matches(step: &AttachmentVersionStep, target_type: &str, target_id: &str) -> bool {
+    step.target_type == target_type && step.target_id == target_id
 }
 
 fn authority_json(actor: &AttachmentVersionActor, capability: &str) -> String {
@@ -151,7 +231,8 @@ async fn retain(
     .bind(now)
     .bind(authority)
     .execute(&mut *c)
-    .await?;
+    .await
+    .map_err(lock_error)?;
     let record_type = record_type(VERSION_STEP_OPERATION);
     sqlx::query(
         "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
@@ -201,6 +282,8 @@ pub async fn assert_attachment_version(
     target_id: &str,
     expected_version: i64,
 ) -> Result<(), Error> {
+    let target = resolve(target_type)?;
+    require_capability(actor, target.capability)?;
     serializable(c).await?;
     require_actor_scope(
         &actor.company_id,
@@ -209,15 +292,16 @@ pub async fn assert_attachment_version(
         &actor.scope_kind,
     )
     .map_err(Error::Business)?;
-    let target = resolve(target_type)?;
     if expected_version <= 0 {
         return Err(crate::domain::attachment_version::invalid_expected_version().into());
     }
     require_target_id(target_id)?;
-    let Some(version) = current_version(c, target, &actor.company_id, target_id).await? else {
+    let Some((version, extra_ok)) =
+        current_version(c, target, &actor.company_id, target_id).await?
+    else {
         return Err(target_not_found().into());
     };
-    if version != expected_version {
+    if !matches_expected(version, extra_ok, expected_version) {
         return Err(target_changed().into());
     }
     Ok(())
@@ -236,6 +320,8 @@ pub async fn bump_attachment_version(
     expected_version: i64,
     now: i64,
 ) -> Result<AttachmentVersionStep, Error> {
+    let target = resolve(target_type)?;
+    require_capability(actor, target.capability)?;
     serializable(c).await?;
     require_actor_scope(
         &actor.company_id,
@@ -244,7 +330,6 @@ pub async fn bump_attachment_version(
         &actor.scope_kind,
     )
     .map_err(Error::Business)?;
-    let target = resolve(target_type)?;
     if expected_version <= 0 {
         return Err(crate::domain::attachment_version::invalid_expected_version().into());
     }
@@ -260,31 +345,49 @@ pub async fn bump_attachment_version(
     );
 
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(command.as_str())
     .fetch_optional(&mut *c)
-    .await?;
+    .await
+    .map_err(lock_error)?;
     if let Some(row) = existing {
+        let operation: String = row.try_get("operation").map_err(|_| unavailable())?;
+        let actor_id: String = row.try_get("actor_id").map_err(|_| unavailable())?;
+        let record_id: String = row.try_get("record_id").map_err(|_| unavailable())?;
+        let authority: Option<String> =
+            row.try_get("authority_json").map_err(|_| unavailable())?;
         let saved: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-        if saved != request_hash {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "IDEMPOTENCY_CONFLICT",
-                "This command key belongs to a different request.",
-            )
-            .into());
+        if !replay_matches(
+            actor,
+            target.capability,
+            target_id,
+            &request_hash,
+            &operation,
+            &actor_id,
+            &record_id,
+            authority.as_deref().unwrap_or(""),
+            &saved,
+        ) {
+            return Err(conflict());
         }
         let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
-        return raw
+        let step = raw
             .and_then(|value| serde_json::from_str::<AttachmentVersionStep>(&value).ok())
-            .ok_or_else(|| unavailable().into());
+            .ok_or_else(|| Error::Business(unavailable()))?;
+        if !result_matches(&step, target_type, target_id) {
+            return Err(conflict());
+        }
+        return Ok(step);
     }
 
-    let Some(version) = current_version(c, target, &actor.company_id, target_id).await? else {
+    let Some((version, extra_ok)) =
+        current_version(c, target, &actor.company_id, target_id).await?
+    else {
         return Err(target_not_found().into());
     };
-    if version != expected_version {
+    if !matches_expected(version, extra_ok, expected_version) {
         return Ok(AttachmentVersionStep {
             target_type: target_type.to_owned(),
             target_id: target_id.to_owned(),
@@ -351,6 +454,7 @@ mod tests {
             company_id: "co".to_owned(),
             role: "finance_writer".to_owned(),
             scope_kind: "company".to_owned(),
+            permissions: vec!["finance.write".to_owned()],
         }
     }
 
@@ -385,6 +489,37 @@ mod tests {
         let period = resolve("finance_period").unwrap();
         assert_eq!(period.column, "close_version");
         assert!(!period.updated_at);
+    }
+
+    #[test]
+    fn capability_gate_requires_exact_permission() {
+        assert!(require_capability(&actor(), "finance.write").is_ok());
+        let mut wrong = actor();
+        wrong.permissions = vec!["finance.pay".to_owned()];
+        assert!(require_capability(&wrong, "finance.pay").is_ok());
+        assert_eq!(
+            business_code(require_capability(&wrong, "finance.write").unwrap_err()),
+            "PERMISSION_REQUIRED"
+        );
+        let mut absent = actor();
+        absent.permissions = Vec::new();
+        assert_eq!(
+            business_code(require_capability(&absent, "finance.write").unwrap_err()),
+            "PERMISSION_REQUIRED"
+        );
+        let mut near = actor();
+        near.permissions = vec!["FINANCE.WRITE".to_owned(), "finance.write ".to_owned()];
+        assert_eq!(
+            business_code(require_capability(&near, "finance.write").unwrap_err()),
+            "PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            business_code(
+                require_capability(&actor(), resolve("finance_payment").unwrap().capability)
+                    .unwrap_err()
+            ),
+            "PERMISSION_REQUIRED"
+        );
     }
 
     #[test]
@@ -442,5 +577,206 @@ mod tests {
             serde_json::from_str::<AttachmentVersionStep>(&stored).unwrap(),
             step
         );
+    }
+
+    #[test]
+    fn replay_requires_operation_actor_record_and_tenant_binding() {
+        let actor = actor();
+        let hash = version_fingerprint(
+            "user-1",
+            "grant-1",
+            "co",
+            VERSION_STEP_OPERATION,
+            "journal-1",
+            1,
+            "finance_journal",
+        );
+        let authority = authority_json(&actor, "finance.write");
+        let matches = |operation: &str,
+                       actor_id: &str,
+                       record_id: &str,
+                       authority: &str,
+                       capability: &str,
+                       hash_arg: &str| {
+            replay_matches(
+                &actor,
+                capability,
+                "journal-1",
+                &hash,
+                operation,
+                actor_id,
+                record_id,
+                authority,
+                hash_arg,
+            )
+        };
+        assert!(matches(
+            VERSION_STEP_OPERATION,
+            "user-1",
+            "journal-1",
+            &authority,
+            "finance.write",
+            &hash
+        ));
+        assert!(!matches(
+            "finance.invoice.post",
+            "user-1",
+            "journal-1",
+            &authority,
+            "finance.write",
+            &hash
+        ));
+        assert!(!matches(
+            VERSION_STEP_OPERATION,
+            "user-2",
+            "journal-1",
+            &authority,
+            "finance.write",
+            &hash
+        ));
+        assert!(!matches(
+            VERSION_STEP_OPERATION,
+            "user-1",
+            "journal-2",
+            &authority,
+            "finance.write",
+            &hash
+        ));
+        assert!(!matches(
+            VERSION_STEP_OPERATION,
+            "user-1",
+            "journal-1",
+            &authority,
+            "finance.pay",
+            &hash
+        ));
+        assert!(!matches(
+            VERSION_STEP_OPERATION,
+            "user-1",
+            "journal-1",
+            &authority,
+            "finance.write",
+            "other-hash"
+        ));
+        let mut other = actor.clone();
+        other.company_id = "other".to_owned();
+        assert!(!matches(
+            VERSION_STEP_OPERATION,
+            "user-1",
+            "journal-1",
+            &authority_json(&other, "finance.write"),
+            "finance.write",
+            &hash
+        ));
+        let step = AttachmentVersionStep {
+            target_type: "finance_payment".to_owned(),
+            target_id: "journal-1".to_owned(),
+            changed: true,
+            version: 2,
+        };
+        assert!(!result_matches(&step, "finance_journal", "journal-1"));
+        assert!(result_matches(&step, "finance_payment", "journal-1"));
+    }
+
+    #[test]
+    fn current_version_sql_keeps_extra_out_of_where() {
+        for (target_type, fragment) in [
+            ("finance_billing_correction", "status='draft'"),
+            ("finance_tax_identity", "party_id IS NULL AND status='draft'"),
+            (
+                "finance_business_bill",
+                "no_charge_status='draft' AND NOT EXISTS(SELECT 1 FROM finance_business_billing_runs child WHERE child.parent_run_id=finance_business_billing_runs.id)",
+            ),
+        ] {
+            let sql = current_version_sql(resolve(target_type).unwrap());
+            assert!(
+                sql.contains(&format!("CASE WHEN ({fragment}) THEN true ELSE false END AS extra_ok")),
+                "{target_type}: {sql}"
+            );
+            assert_eq!(
+                sql.rsplit(" WHERE ").next(),
+                Some("id=$1 AND company_id=$2 FOR UPDATE"),
+                "{target_type}: {sql}"
+            );
+        }
+        let sql = current_version_sql(resolve("finance_journal").unwrap());
+        assert!(sql.contains("true AS extra_ok"), "{sql}");
+        assert_eq!(
+            sql.rsplit(" WHERE ").next(),
+            Some("id=$1 AND company_id=$2 FOR UPDATE")
+        );
+    }
+
+    #[test]
+    fn matches_expected_requires_extra_and_version() {
+        assert!(matches_expected(2, true, 2));
+        assert!(!matches_expected(2, false, 2));
+        assert!(!matches_expected(3, true, 2));
+        assert!(!matches_expected(3, false, 2));
+    }
+
+    #[test]
+    fn lock_contended_is_55p03_only() {
+        assert!(contended(Some("55P03")));
+        assert!(!contended(Some("40001")));
+        assert!(!contended(Some("40P01")));
+        assert!(!contended(None));
+    }
+
+    #[derive(Debug)]
+    struct DbError(&'static str);
+
+    impl std::fmt::Display for DbError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(self.0)
+        }
+    }
+
+    impl std::error::Error for DbError {}
+
+    impl sqlx::error::DatabaseError for DbError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    #[test]
+    fn lock_error_maps_only_55p03_to_retryable_contention() {
+        let contended_error = lock_error(sqlx::Error::Database(Box::new(DbError("55P03"))));
+        match contended_error {
+            Error::Persistence(error) => {
+                assert_eq!(error.code, "PRE_SNAPSHOT_LOCK_CONTENDED");
+                assert!(error.retryable());
+            }
+            other => panic!("expected retryable contention, got {other:?}"),
+        }
+        let plain_error = lock_error(sqlx::Error::Database(Box::new(DbError("23505"))));
+        match plain_error {
+            Error::Persistence(error) => {
+                assert_eq!(error.code, "POSTGRES_OPERATION_FAILED");
+                assert!(!error.retryable());
+            }
+            other => panic!("expected ordinary persistence failure, got {other:?}"),
+        }
     }
 }

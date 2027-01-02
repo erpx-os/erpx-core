@@ -16,6 +16,8 @@ pub struct BusinessEvidenceRequest {
     pub command_id: String,
     pub binding_type: String,
     pub binding_id: String,
+    pub linked_transit_id: Option<String>,
+    pub linked_transit_version: Option<i64>,
 }
 pub struct BusinessEvidenceBinding {
     pub selection: EvidenceSelection,
@@ -24,6 +26,8 @@ pub struct BusinessEvidenceBinding {
     pub command_id: String,
     pub binding_type: String,
     pub binding_id: String,
+    pub linked_transit_id: Option<String>,
+    pub linked_transit_version: Option<i64>,
 }
 pub trait BusinessEvidenceFilesPort: Send {
     type Error: From<BusinessError> + Send;
@@ -65,6 +69,8 @@ pub async fn prepare_business_evidence<P: BusinessEvidenceFilesPort>(
         command_id: input.command_id,
         binding_type: input.binding_type,
         binding_id: input.binding_id,
+        linked_transit_id: input.linked_transit_id,
+        linked_transit_version: input.linked_transit_version,
     })
     .await
     .map(Some)

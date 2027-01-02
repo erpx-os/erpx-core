@@ -4,9 +4,8 @@
 //! `postgres.rs` is the only implementation that renders a statement.
 
 use crate::adapters::native_lane_21::domain::{
-    ReviewFilesFacts, ReviewFilesRequest, TaxSignatureFacts, TaxSignatureReadKind,
-    TaxSignatureRequest, UsageFacts, UsageReadKind, UsageReadRequest, validate_request,
-    validate_review_request, validate_tax_request,
+    TaxSignatureFacts, TaxSignatureReadKind, TaxSignatureRequest, UsageFacts, UsageReadKind,
+    UsageReadRequest, validate_request, validate_tax_request,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
@@ -56,23 +55,6 @@ pub async fn handle_tax<R: TaxSignatureRead + ?Sized>(
 ) -> Result<TaxSignatureFacts, BusinessError> {
     let kind = validate_tax_request(&request)?;
     reader.read(company, kind, &request).await
-}
-
-pub trait ReviewFilesRead: Send + Sync {
-    fn read<'a>(
-        &'a self,
-        company: &'a str,
-        request: &'a ReviewFilesRequest,
-    ) -> UsageReadFuture<'a, ReviewFilesFacts>;
-}
-
-pub async fn handle_review<R: ReviewFilesRead + ?Sized>(
-    reader: &R,
-    company: &str,
-    request: ReviewFilesRequest,
-) -> Result<ReviewFilesFacts, BusinessError> {
-    validate_review_request(&request)?;
-    reader.read(company, &request).await
 }
 
 #[cfg(test)]

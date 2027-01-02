@@ -18,5 +18,5 @@ pub use crate::domain::portal::{
     MAX_ITEMS, MAX_NOTE, PROJECTION_VERSION, PortalAction, PortalActionFact, PortalActionRow,
     PortalBinding, PortalCommandFacts, PortalCommandInput, PortalCommandOutcome,
     PortalCommandPurpose, PortalCustomerActor, PortalFulfillment, PortalHolding,
-    PortalPurchaseEnforcement, PortalPurchaseScope,
+    PortalPurchaseEnforcement, PortalPurchaseScope, PortalRefundFact,
 };

@@ -4,34 +4,109 @@ use serde::Deserialize;
 #[test]
 fn lifecycle_review_matches_original_node_and_rejects_changed_authority_or_request() {
     use erpx_commercial_server::public::package_review::*;
-    let fixture:serde_json::Value=serde_json::from_str(include_str!("../../../fixtures/commercial/rust-packages/lifecycle-review.v1.json")).unwrap();
-    assert_eq!(fixture["node"],"v26.11.1");
-    let catalogue=current_package_catalogue().unwrap();
-    let actor:PackageReviewActor=serde_json::from_value(fixture["actor"].clone()).unwrap();
-    let input:GrantBatch=serde_json::from_value(fixture["input"].clone()).unwrap();
-    let signer=PackageLifecycleReviewSigner::new(fixture["secret"].as_str().unwrap()).unwrap();
-    let authority="b".repeat(64);
-    let review=signer.issue(&catalogue,actor.clone(),"h001",&input,&authority,1000).unwrap();
-    assert_eq!(review.token,fixture["review"]["token"].as_str().unwrap());
-    assert_eq!(review.expires_at,301000);
-    let claims=signer.read(&review.token,&catalogue,&actor,"h001",&input,1000).unwrap();
-    assert_eq!(serde_json::to_value(&claims).unwrap(),fixture["claims"]);
-    for changed in [PackageReviewActor{user_id:"other".into(),..actor.clone()},PackageReviewActor{session_id:"other".into(),..actor.clone()},PackageReviewActor{assignment_id:"other".into(),..actor.clone()},PackageReviewActor{role:"other".into(),..actor.clone()},PackageReviewActor{role_revision:4,..actor.clone()}]{
-        assert_eq!(signer.read(&review.token,&catalogue,&changed,"h001",&input,1000).err().unwrap().code,"PACKAGE_REVIEW_INVALID");
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/commercial/rust-packages/lifecycle-review.v1.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["node"], "v26.11.1");
+    let catalogue = current_package_catalogue().unwrap();
+    let actor: PackageReviewActor = serde_json::from_value(fixture["actor"].clone()).unwrap();
+    let input: GrantBatch = serde_json::from_value(fixture["input"].clone()).unwrap();
+    let signer = PackageLifecycleReviewSigner::new(fixture["secret"].as_str().unwrap()).unwrap();
+    let authority = "b".repeat(64);
+    let review = signer
+        .issue(&catalogue, actor.clone(), "h001", &input, &authority, 1000)
+        .unwrap();
+    assert_eq!(review.token, fixture["review"]["token"].as_str().unwrap());
+    assert_eq!(review.expires_at, 301000);
+    let claims = signer
+        .read(&review.token, &catalogue, &actor, "h001", &input, 1000)
+        .unwrap();
+    assert_eq!(serde_json::to_value(&claims).unwrap(), fixture["claims"]);
+    for changed in [
+        PackageReviewActor {
+            user_id: "other".into(),
+            ..actor.clone()
+        },
+        PackageReviewActor {
+            session_id: "other".into(),
+            ..actor.clone()
+        },
+        PackageReviewActor {
+            assignment_id: "other".into(),
+            ..actor.clone()
+        },
+        PackageReviewActor {
+            role: "other".into(),
+            ..actor.clone()
+        },
+        PackageReviewActor {
+            role_revision: 4,
+            ..actor.clone()
+        },
+    ] {
+        assert_eq!(
+            signer
+                .read(&review.token, &catalogue, &changed, "h001", &input, 1000)
+                .err()
+                .unwrap()
+                .code,
+            "PACKAGE_REVIEW_INVALID"
+        );
     }
-    let mut changed=input.clone();changed.idempotency_key="another-reviewed-key".into();
-    assert!(signer.read(&review.token,&catalogue,&actor,"h001",&changed,1000).is_err());
-    changed=input.clone();changed.changes[0].grant.reason.push('!');
-    assert!(signer.read(&review.token,&catalogue,&actor,"h001",&changed,1000).is_err());
-    assert!(signer.read(&review.token,&catalogue,&actor,"h002",&input,1000).is_err());
-    assert!(signer.read(&review.token,&catalogue,&actor,"h001",&input,999).is_err());
-    let mut tampered=review.token.clone().into_bytes();tampered[0]=if tampered[0]==b'e'{b'f'}else{b'e'};
-    assert!(signer.read(&String::from_utf8(tampered).unwrap(),&catalogue,&actor,"h001",&input,1000).is_err());
-    let other=PackageLifecycleReviewSigner::new("different-fixture-signing-secret-minimum32").unwrap();
-    assert!(other.read(&review.token,&catalogue,&actor,"h001",&input,1000).is_err());
-    signer.assert_fresh(&claims,300999).unwrap();
-    let recovered=signer.read(&review.token,&catalogue,&actor,"h001",&input,301000).unwrap();
-    assert_eq!(signer.assert_fresh(&recovered,301000).unwrap_err().code,"PACKAGE_REVIEW_EXPIRED");
+    let mut changed = input.clone();
+    changed.idempotency_key = "another-reviewed-key".into();
+    assert!(
+        signer
+            .read(&review.token, &catalogue, &actor, "h001", &changed, 1000)
+            .is_err()
+    );
+    changed = input.clone();
+    changed.changes[0].grant.reason.push('!');
+    assert!(
+        signer
+            .read(&review.token, &catalogue, &actor, "h001", &changed, 1000)
+            .is_err()
+    );
+    assert!(
+        signer
+            .read(&review.token, &catalogue, &actor, "h002", &input, 1000)
+            .is_err()
+    );
+    assert!(
+        signer
+            .read(&review.token, &catalogue, &actor, "h001", &input, 999)
+            .is_err()
+    );
+    let mut tampered = review.token.clone().into_bytes();
+    tampered[0] = if tampered[0] == b'e' { b'f' } else { b'e' };
+    assert!(
+        signer
+            .read(
+                &String::from_utf8(tampered).unwrap(),
+                &catalogue,
+                &actor,
+                "h001",
+                &input,
+                1000
+            )
+            .is_err()
+    );
+    let other =
+        PackageLifecycleReviewSigner::new("different-fixture-signing-secret-minimum32").unwrap();
+    assert!(
+        other
+            .read(&review.token, &catalogue, &actor, "h001", &input, 1000)
+            .is_err()
+    );
+    signer.assert_fresh(&claims, 300999).unwrap();
+    let recovered = signer
+        .read(&review.token, &catalogue, &actor, "h001", &input, 301000)
+        .unwrap();
+    assert_eq!(
+        signer.assert_fresh(&recovered, 301000).unwrap_err().code,
+        "PACKAGE_REVIEW_EXPIRED"
+    );
     assert!(PackageLifecycleReviewSigner::new("short").is_err());
 }
 
@@ -377,32 +452,84 @@ fn wire_revision_matches_node_jsonb_number_and_locale_corpus() {
     };
     use erpx_platform_shared_server::public::TimestampMillis;
     let grant = |package_id: &str, version, state: &str, starts_at, ends_at| CompanyPackageGrant {
-        company_id: "company".into(), package_id: package_id.into(), package_version: 1,
-        state: state.into(), starts_at, ends_at, version, reason: "fixture".into(), evidence: "fixture".into(),
+        company_id: "company".into(),
+        package_id: package_id.into(),
+        package_version: 1,
+        state: state.into(),
+        starts_at,
+        ends_at,
+        version,
+        reason: "fixture".into(),
+        evidence: "fixture".into(),
     };
-    let grants = vec![grant("z", 2, "active", 9_007_199_254_740_993, Some(9_007_199_254_740_995)), grant("é", 1, "active", 10, None), grant("e\u{301}", 1, "active", 10, None), grant("a\"x", 1, "draining", 0, Some(5))];
+    let grants = vec![
+        grant(
+            "z",
+            2,
+            "active",
+            9_007_199_254_740_993,
+            Some(9_007_199_254_740_995),
+        ),
+        grant("é", 1, "active", 10, None),
+        grant("e\u{301}", 1, "active", 10, None),
+        grant("a\"x", 1, "draining", 0, Some(5)),
+    ];
     let history = vec![
-        CompanyPackageHistoryRight { company_id: "company".into(), package_id: "é".into(), package_version: 1, source_grant_version: 1, source_event_id: "ev😀".into(), retained_at: 3 },
-        CompanyPackageHistoryRight { company_id: "company".into(), package_id: "e\u{301}".into(), package_version: 1, source_grant_version: 1, source_event_id: "ev\\n".into(), retained_at: 6 },
+        CompanyPackageHistoryRight {
+            company_id: "company".into(),
+            package_id: "é".into(),
+            package_version: 1,
+            source_grant_version: 1,
+            source_event_id: "ev😀".into(),
+            retained_at: 3,
+        },
+        CompanyPackageHistoryRight {
+            company_id: "company".into(),
+            package_id: "e\u{301}".into(),
+            package_version: 1,
+            source_grant_version: 1,
+            source_event_id: "ev\\n".into(),
+            retained_at: 6,
+        },
     ];
     // Pinned Node 26.11.1 JSON.stringify / localeCompare / SHA-256 oracle.
-    assert_eq!(purchase_wire_revision("company", &grants, &history, TimestampMillis::new(5)).unwrap(), "0eb960248dd90395f7ea80e0620123cd387d81f4fdc061197f6819d8e0b7442c");
-    assert_eq!(purchase_wire_revision("company", &[], &[], TimestampMillis::new(5)).unwrap(), "39ed07fbbd040d61afcab922e85fc1a9eba49b14b70593a1e4727c96cb63f8e1");
+    assert_eq!(
+        purchase_wire_revision("company", &grants, &history, TimestampMillis::new(5)).unwrap(),
+        "0eb960248dd90395f7ea80e0620123cd387d81f4fdc061197f6819d8e0b7442c"
+    );
+    assert_eq!(
+        purchase_wire_revision("company", &[], &[], TimestampMillis::new(5)).unwrap(),
+        "39ed07fbbd040d61afcab922e85fc1a9eba49b14b70593a1e4727c96cb63f8e1"
+    );
     // Node's stable sort preserves database input order for locale-equal
     // byte-distinct tuples. An ordinal tie-break would change these hashes.
-    let composed_first = vec![grant("é", 1, "active", 0, None), grant("e\u{301}", 1, "active", 0, None)];
+    let composed_first = vec![
+        grant("é", 1, "active", 0, None),
+        grant("e\u{301}", 1, "active", 0, None),
+    ];
     let decomposed_first = vec![composed_first[1].clone(), composed_first[0].clone()];
-    assert_eq!(purchase_wire_revision("company", &composed_first, &[], TimestampMillis::new(5)).unwrap(), "2aa48f7e3d2d6b8b87c372f47b2ab3b95f5b5a1b7e104dec5cd5550ae13d38ff");
-    assert_eq!(purchase_wire_revision("company", &decomposed_first, &[], TimestampMillis::new(5)).unwrap(), "8253db6b44f3f8db1835814d228a8570ec3972a19e3af5376451eac6ced5ca96");
+    assert_eq!(
+        purchase_wire_revision("company", &composed_first, &[], TimestampMillis::new(5)).unwrap(),
+        "2aa48f7e3d2d6b8b87c372f47b2ab3b95f5b5a1b7e104dec5cd5550ae13d38ff"
+    );
+    assert_eq!(
+        purchase_wire_revision("company", &decomposed_first, &[], TimestampMillis::new(5)).unwrap(),
+        "8253db6b44f3f8db1835814d228a8570ec3972a19e3af5376451eac6ced5ca96"
+    );
     let mut other = grants.clone();
     other[0].company_id = "foreign".into();
-    assert_eq!(purchase_wire_revision("company", &other, &history, TimestampMillis::new(5)).unwrap(), purchase_wire_revision("company", &grants[1..], &history, TimestampMillis::new(5)).unwrap());
+    assert_eq!(
+        purchase_wire_revision("company", &other, &history, TimestampMillis::new(5)).unwrap(),
+        purchase_wire_revision("company", &grants[1..], &history, TimestampMillis::new(5)).unwrap()
+    );
 }
 
 #[test]
 fn assets_package_mode_matches_actual_typescript_switch() {
-    use erpx_commercial_server::public::asset_package_mode::{ResolvedPackageEnvironment,resolve_assets_package_mode};
-    use erpx_platform_shared_server::public::{BusinessError,FailureKind};
+    use erpx_commercial_server::public::asset_package_mode::{
+        ResolvedPackageEnvironment, resolve_assets_package_mode,
+    };
+    use erpx_platform_shared_server::public::{BusinessError, FailureKind};
     use std::cell::Cell;
     // Mock only the resolved runtime environment; execute the actual TS
     // switch. The runtime's own environment derivation needs separate tests.

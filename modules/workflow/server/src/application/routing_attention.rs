@@ -11,7 +11,7 @@ use crate::domain::routing_attention::{
     RoutingAttentionRow, RoutingQuery,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use std::{future::Future, pin::Pin};
+use std::{collections::HashSet, future::Future, pin::Pin};
 
 pub type RoutingFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
@@ -117,6 +117,7 @@ pub async fn routing_attention(
     require_routing_manager(ports, actor).await?;
     let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
     let mut items = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut after = query.after.clone();
     let mut exhausted = false;
     while !exhausted && items.len() <= limit {
@@ -125,12 +126,19 @@ pub async fn routing_attention(
             break;
         }
         let page_len = rows.len();
+        let cursor_before = after.clone();
+        let mut last_id: Option<String> = None;
         for row in rows {
-            after.clone_from(&row.id);
+            let id = row.id.clone();
+            after.clone_from(&id);
+            last_id = Some(id.clone());
+            if !seen.insert(id.clone()) {
+                continue;
+            }
             if row.archived {
                 continue;
             }
-            match ports.flow_access(actor, query.kind, &after).await {
+            match ports.flow_access(actor, query.kind, &id).await {
                 Ok(()) => {}
                 Err(error) if skipped(&error) => continue,
                 Err(error) => return Err(error),
@@ -142,12 +150,12 @@ pub async fn routing_attention(
             {
                 continue;
             }
-            let flow = ports.resolve_flow(actor, query.kind, &after).await?;
+            let flow = ports.resolve_flow(actor, query.kind, &id).await?;
             if !flow.can_manage || flow.blocker.is_empty() {
                 continue;
             }
             items.push(RoutingAttentionItem {
-                id: after.clone(),
+                id: id.clone(),
                 kind: query.kind.as_str().to_owned(),
                 title: row.display_title(),
                 state: flow.state,
@@ -161,7 +169,8 @@ pub async fn routing_attention(
                 break;
             }
         }
-        exhausted = page_len < ROUTING_PAGE_SIZE;
+        exhausted = page_len < ROUTING_PAGE_SIZE
+            || last_id.as_deref() == Some(cursor_before.as_str());
     }
     let more = items.len() > limit;
     let visible: Vec<RoutingAttentionItem> = items.into_iter().take(limit).collect();
@@ -192,7 +201,10 @@ mod tests {
         authority: bool,
         access: HashMap<String, FailureKind>,
         flows: HashMap<String, RoutingAttentionFlow>,
+        resolve_errors: HashMap<String, FailureKind>,
         authority_calls: usize,
+        access_calls: HashMap<String, usize>,
+        resolve_calls: HashMap<String, usize>,
         seen_after: Vec<String>,
     }
 
@@ -235,9 +247,11 @@ mod tests {
             _kind: FlowKind,
             id: &'a str,
         ) -> RoutingFuture<'a, ()> {
-            let error = self.access.get(id).map(|kind| {
-                BusinessError::new(kind.clone(), "FLOW_ACCESS", "The flow read was refused.")
-            });
+            *self.access_calls.entry(id.to_owned()).or_default() += 1;
+            let error = self
+                .access
+                .get(id)
+                .map(|kind| BusinessError::new(*kind, "FLOW_ACCESS", "The flow read was refused."));
             Box::pin(async move { error.map_or(Ok(()), Err) })
         }
 
@@ -247,12 +261,21 @@ mod tests {
             _kind: FlowKind,
             id: &'a str,
         ) -> RoutingFuture<'a, RoutingAttentionFlow> {
+            *self.resolve_calls.entry(id.to_owned()).or_default() += 1;
             let flow = self
                 .flows
                 .get(id)
                 .cloned()
                 .unwrap_or_else(|| Scripted::flow("draft", true, "No eligible staff member."));
-            Box::pin(async move { Ok(flow) })
+            let result = match self.resolve_errors.get(id) {
+                Some(kind) => Err(BusinessError::new(
+                    *kind,
+                    "FLOW_RESOLVE",
+                    "The flow resolution outcome is unknown.",
+                )),
+                None => Ok(flow),
+            };
+            Box::pin(async move { result })
         }
     }
 
@@ -426,5 +449,108 @@ mod tests {
             ["old-blocker"]
         );
         assert_eq!(ports.seen_after, ["", "old-blocker"]);
+    }
+
+    #[tokio::test]
+    async fn unknown_access_outcome_aborts_once_without_retry() {
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
+        ports.pages.push_back(vec![row("a"), row("b")]);
+        ports.access.insert("a".into(), FailureKind::Unavailable);
+        let error = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "FLOW_ACCESS");
+        assert_eq!(ports.access_calls.get("a"), Some(&1));
+        assert_eq!(ports.access_calls.get("b"), None);
+        assert!(ports.resolve_calls.is_empty());
+        assert_eq!(ports.seen_after, [""]);
+    }
+
+    #[tokio::test]
+    async fn unknown_resolve_outcome_aborts_once_without_partial_page() {
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
+        ports.pages.push_back(vec![row("a"), row("b")]);
+        ports.resolve_errors.insert("b".into(), FailureKind::Unavailable);
+        let error = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "FLOW_RESOLVE");
+        assert_eq!(ports.access_calls.get("a"), Some(&1));
+        assert_eq!(ports.access_calls.get("b"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("a"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("b"), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn replayed_rows_do_not_duplicate_visible_blockers() {
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
+        let mut first: Vec<RoutingAttentionRow> = (0..99)
+            .map(|index| {
+                let id = format!("f{index:03}");
+                let mut entry = row(&id);
+                entry.archived = true;
+                entry
+            })
+            .collect();
+        first.push(row("m-blocker"));
+        ports.pages.push_back(first);
+        ports.pages.push_back(vec![row("m-blocker"), row("n-blocker"), row("n-blocker")]);
+        let page = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m-blocker", "n-blocker"]
+        );
+        assert_eq!(ports.access_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("n-blocker"), Some(&1));
+        assert_eq!(ports.seen_after, ["", "m-blocker"]);
+    }
+
+    #[tokio::test]
+    async fn full_page_repeated_cursor_terminates_on_last_row_without_duplicates() {
+        let mut ports = Scripted {
+            authority: true,
+            ..Scripted::default()
+        };
+        let mut first = vec![row("z-archived")];
+        first[0].archived = true;
+        for index in 1..99 {
+            let mut entry = row(&format!("f{index:03}"));
+            entry.archived = true;
+            first.push(entry);
+        }
+        first.push(row("m-blocker"));
+        ports.pages.push_back(first.clone());
+        ports.pages.push_back(first);
+        ports.pages.push_back(vec![row("zz-blocker")]);
+        let page = routing_attention(&mut ports, &actor(), &json!({}), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["m-blocker"]
+        );
+        assert_eq!(ports.access_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.resolve_calls.get("m-blocker"), Some(&1));
+        assert_eq!(ports.seen_after, ["", "m-blocker"]);
     }
 }

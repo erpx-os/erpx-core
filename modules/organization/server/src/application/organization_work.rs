@@ -65,7 +65,7 @@ async fn can_read<R: OrganizationWorkRepository>(
     if !actor.scope_allows() {
         return Ok(false);
     }
-    Ok(repository.fresh_assignment().await?)
+    repository.fresh_assignment().await
 }
 
 /// Retained `canReadOrganizationChanges`.

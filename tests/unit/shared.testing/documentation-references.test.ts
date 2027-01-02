@@ -8,9 +8,9 @@ import { resolveDocumentationReference, type PrivateArtifactReference } from "..
 
 const roots: string[] = [];
 const digest = (value: Buffer) => createHash("sha256").update(value).digest("hex");
-function fixture(expectedHash?: string) {
+function fixture(expectedHash?: string, sourcePath = "src/retired.ts") {
   const root = mkdtempSync(join(tmpdir(), "erpx-documentation-reference-")); roots.push(root);
-  const document = "docs/evidence.md", sourcePath = "src/retired.ts", artifactPath = ".scratch/dev/evidence.json";
+  const document = "docs/evidence.md", artifactPath = ".scratch/dev/evidence.json";
   const artifact = Buffer.from('{"scope":"fictional unit evidence"}\n');
   const sha256 = expectedHash ?? digest(artifact);
   for (const path of [document, sourcePath]) mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -41,6 +41,16 @@ it("resolves existing current links while keeping unknown active links missing",
   const f = fixture(); writeFileSync(join(f.root, "docs/current.md"), "# Current documentation\n");
   expect(reference(f, "./current.md")).toEqual({ kind: "current", path: join(f.root, "docs/current.md") });
   expect(reference(f, "./unknown.md")).toEqual({ kind: "missing", path: "docs/unknown.md" });
+});
+
+it("resolves only the exact archived module path registered for a document", () => {
+  const f = fixture(undefined, "modules/example/retired.ts");
+  rmSync(join(f.root, f.sourcePath), { force: true });
+  const snapshot = { document: f.document, commit: f.commit, paths: [f.sourcePath] };
+  const destination = "../" + f.sourcePath;
+  expect(reference(f, destination, { snapshots: [snapshot] })).toMatchObject({ kind: "historical-source", commit: f.commit });
+  expect(reference(f, destination, { snapshots: [{ ...snapshot, paths: ["modules/example"] }] }).kind).toBe("missing");
+  expect(reference(f, destination, { snapshots: [{ ...snapshot, document: "docs/other.md" }] }).kind).toBe("missing");
 });
 
 it("validates the real Git blob for an explicitly recorded historical absolute root", () => {

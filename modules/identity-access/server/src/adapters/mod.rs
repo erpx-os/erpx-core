@@ -27,6 +27,7 @@ pub(crate) mod identity_write_http;
 pub(crate) mod native_r3_l15_preferences;
 pub(crate) mod native_r3_front_quick_access;
 pub(crate) mod native_r3_quick_access_ports;
+pub(crate) mod field_sharing_postgres;
 pub(crate) mod native_r3_account_quick_access;
 pub(crate) mod native_r3_account_quick_access_postgres;
 pub(crate) mod portal_session;
@@ -50,6 +51,8 @@ pub(crate) mod sales_recipient;
 pub mod work_admission;
 
 pub(crate) mod postgres_effective_authority;
+
+pub(crate) mod deployment_edition;
 
 pub(crate) mod authorized_work;
 
@@ -163,8 +166,10 @@ pub(crate) mod staff_notifications;
 pub(crate) mod account_entry_http;
 pub(crate) mod account_iam_postgres;
 pub(crate) mod account_join_postgres;
+pub(crate) mod iam_console_backend;
 pub(crate) mod iam_console_http;
 pub(crate) mod iam_console_postgres;
+pub(crate) mod iam_my_access_backend;
 pub(crate) mod iam_mutation_guards;
 pub(crate) mod iam_overview_pg;
 pub(crate) mod iam_overview_sources;
@@ -178,6 +183,7 @@ pub(crate) mod pms_social_event_recipients;
 pub mod routine_owner;
 
 pub(crate) mod control_read_plan;
+pub(crate) mod control_read_plan_execute;
 pub(crate) mod native_read_plan;
 #[cfg(feature = "position-gpo-connector")]
 pub(crate) mod position_gpo_directory;
@@ -204,6 +210,7 @@ pub(crate) mod provisioning_evidence_postgres;
 pub(crate) mod technology_evidence_http;
 pub(crate) mod technology_postgres;
 
+#[cfg(test)]
 pub(crate) mod account_self_guards;
 pub(crate) mod erpx_manage_authority;
 pub(crate) mod messaging_people;

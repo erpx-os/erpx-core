@@ -1,5 +1,5 @@
 import {inLegalOwnerUnit,inLegacyLegalOperationsUnit,legalReadScope,withLegalPurchasedCommand,requireLegalItemPurchasedRead} from '@erpx/legal-server/adapters/purchases';
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import "server-only";
 import type {SqlDatabase,SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
 import {PostgresDatabase} from "@erpx/platform-runtime-server/public/runtime/postgres";

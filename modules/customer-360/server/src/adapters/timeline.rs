@@ -108,7 +108,7 @@ impl<'a> PgCustomerTimelineRead<'a> {
                OR EXISTS(SELECT 1 FROM scoped_service g WHERE g.customer_id=p.id) \
                OR EXISTS(SELECT 1 FROM scoped_invoices i WHERE i.party_id=p.id) \
                OR EXISTS(SELECT 1 FROM scoped_legal lg WHERE lg.order_id IN (SELECT id FROM scoped_orders so WHERE so.party_id=p.id))) \
-             LIMIT 2",
+             LIMIT 1",
         )
         .bind(actor.company_id.as_str())
         .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
@@ -425,9 +425,12 @@ impl<'a> PgCustomerTimelineRead<'a> {
                '/field-service/'||o.id href \
                FROM ({}) e \
                JOIN field_service_orders o ON o.id=e.order_id \
+               JOIN field_service_agreements g ON g.id=o.agreement_id AND g.company_id=$1 AND g.customer_id=$4 AND ($2::text IS NULL OR g.branch_id=$2) AND ($3::text IS NULL OR g.department_id=$3) \
                JOIN support_tickets t ON t.id=o.ticket_id \
                JOIN commerce_orders so ON so.id=t.order_id AND so.company_id=t.company_id \
-               WHERE so.company_id=$1 AND ($2::text IS NULL OR so.branch_id=$2) \
+               WHERE o.company_id=$1 AND ($2::text IS NULL OR o.branch_id=$2) \
+               AND ($3::text IS NULL OR o.department_id=$3) \
+               AND so.company_id=$1 AND ($2::text IS NULL OR so.branch_id=$2) \
                AND ($3::text IS NULL OR so.department_id=$3) \
                AND so.kind IN ('sales','quote') AND so.party_id=$4\
              ) e WHERE ($5::bigint IS NULL OR e.at<$5 OR (e.at=$5 AND e.id<$6)) \
@@ -699,8 +702,9 @@ impl PgCustomerTimelineRead<'_> {
                FROM ({}) e JOIN field_service_orders o ON o.id=e.order_id 
                JOIN support_tickets t ON t.id=o.ticket_id 
                JOIN scoped_orders so ON so.id=t.order_id AND so.company_id=t.company_id 
+               JOIN scoped_service sg ON sg.id=o.agreement_id AND sg.customer_id=so.party_id 
                JOIN customers c ON c.id=so.party_id, params p 
-               WHERE p.field_service
+               WHERE p.field_service AND o.company_id=p.company_id AND (p.branch_id IS NULL OR o.branch_id=p.branch_id) AND (p.department_id IS NULL OR o.department_id=p.department_id)
                UNION ALL 
                SELECT 'legal:'||e.id,i.id,'legal','Legal · '||i.title,e.action,e.version,
                (e.created_at)::bigint,'/legal',o.party_id,c.name 

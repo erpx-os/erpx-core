@@ -178,6 +178,32 @@ async fn capture_writes_pms_quotes_in_order_scoped_to_the_company() {
         assert_eq!(foreign[0].rate_id.as_deref(), Some("other-rate"));
         assert_eq!(foreign[0].usd_units, "10000");
         assert_eq!(money_count(&mut tx).await, 4);
+        denied(
+            PgFinancePmsMoneyCapture::new(&mut tx, TestClock)
+                .capture_money_snapshots(
+                    &other_company(),
+                    &[quote("pms_stay_price", "stay-1:2", "2026-07-15", 999)],
+                )
+                .await,
+            "MONEY_SNAPSHOT_CHANGED",
+        );
+        let scoped: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT company_id,source_type,amount_units::text,usd_units::text,fx_rate_id \
+             FROM public.money_transaction_snapshots \
+             WHERE source_type='pms_stay_price' AND source_id='stay-1:2' AND amount_kind='2026-07-15' \
+             ORDER BY company_id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            scoped,
+            [
+                ("company".into(), "pms_stay_price".into(), "100000".into(), "2500".into(), "company-new".into()),
+                ("other".into(), "pms_stay_price".into(), "100000".into(), "10000".into(), "other-rate".into()),
+            ]
+        );
+        assert_eq!(money_count(&mut tx).await, 4);
         tx.rollback().await.unwrap();
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM public.money_transaction_snapshots")

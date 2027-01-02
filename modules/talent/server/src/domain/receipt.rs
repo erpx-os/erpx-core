@@ -7,9 +7,9 @@
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReceiptSnapshot {
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
     pub operation: String,
     pub actor_id: String,
     pub record_id: String,
-    pub authority_json: String,
+    pub authority_json: Option<String>,
 }

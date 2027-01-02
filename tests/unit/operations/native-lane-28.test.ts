@@ -140,6 +140,68 @@ describe('native Operations lane-28 staff-level facts transport', () => {
     expect(request?.headers).toMatchObject({ 'x-erpx-context-company': 'northstar-company' });
   });
 
+  const multiCompanyConfig = (base: string) =>
+    JSON.stringify({
+      privateBaseUrl: base,
+      timeoutMs: 1000,
+      holdings: [
+        { origin, host, holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-1' },
+        { origin, host, holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-2' },
+        {
+          origin: 'https://northstar.example.test',
+          host: 'northstar.example.test',
+          holdingId: 'h002',
+          holdingSlug: 'northstar',
+          companyId: 'northstar-company',
+        },
+      ],
+    });
+
+  it('registers several companies under one Holding and selects by company', async () => {
+    let request: { headers: Record<string, unknown>; url?: string } | undefined;
+    const base = await listen((req) => {
+      request = req;
+      return { status: 200, value: { data: facts } };
+    });
+    process.env[ENV] = multiCompanyConfig(base);
+    await expect(nativeLane28StaffLevels('company-2')).resolves.toEqual(facts);
+    expect(request?.url).toBe(path);
+    expect(request?.headers).toMatchObject({ 'x-erpx-context-company': 'company-2' });
+  });
+
+  it('selects the exact company entry for a WorkContext in a multi-company Holding', async () => {
+    const base = await listen(() => ({ status: 200, value: { data: facts } }));
+    process.env[ENV] = multiCompanyConfig(base);
+    await expect(
+      nativeLane28StaffLevels('company-2', { holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-2' }),
+    ).resolves.toEqual(facts);
+    await expect(
+      nativeLane28StaffLevels('company-1', { holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-2' }),
+    ).rejects.toMatchObject({ status: 409, code: 'WORK_CONTEXT_CHANGED' });
+  });
+
+  it('fails closed when one company is registered under two Holdings', async () => {
+    const base = await listen(() => ({ status: 200, value: { data: facts } }));
+    process.env[ENV] = JSON.stringify({
+      privateBaseUrl: base,
+      timeoutMs: 1000,
+      holdings: [
+        { origin, host, holdingId: 'h001', holdingSlug: 'acme', companyId: 'company-1' },
+        {
+          origin: 'https://northstar.example.test',
+          host: 'northstar.example.test',
+          holdingId: 'h002',
+          holdingSlug: 'northstar',
+          companyId: 'company-1',
+        },
+      ],
+    });
+    await expect(nativeLane28StaffLevels('company-1')).rejects.toMatchObject({
+      status: 503,
+      code: 'OPERATIONS_LANE28_CONFIGURATION_INVALID',
+    });
+  });
+
   it('fails closed when the WorkContext Holding is not registered', async () => {
     const base = await listen(() => ({ status: 200, value: { data: facts } }));
     process.env[ENV] = config(base);

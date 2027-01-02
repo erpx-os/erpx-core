@@ -739,6 +739,120 @@ async fn company_scope_iam_and_source_negatives_leave_no_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn wrong_company_price_lookup_is_denied_without_mutation() {
+    fixture::with_database(4, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES \
+             ('foreign','foreign-manager','local:foreign-manager','active','local',1);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,scope_kind,scope_node_id,source) VALUES \
+             ('assignment-foreign-manager','foreign-manager','sales_manager','[]','foreign',NULL,0,9000000000000,NULL,'holding',NULL,'manual');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let created = run_create(
+            &pool,
+            creator(),
+            input("Company pricing"),
+            key("sales-price-list-wrong-company-create"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created.status, "draft");
+        assert_eq!(created.version, 1);
+
+        let error = run_update_error(
+            &pool,
+            foreign(),
+            &created.id,
+            PriceListUpdate {
+                input: input("Foreign takeover"),
+                expected_version: 1,
+            },
+            key("sales-price-list-wrong-company-update"),
+        )
+        .await;
+        assert_eq!(error.code, "PRICE_LIST_NOT_FOUND");
+
+        let foreign_manager = actor(
+            "foreign",
+            "foreign-manager",
+            "sales_manager",
+            "assignment-foreign-manager",
+            None,
+            &["commerce.read", "commerce.sales", "commerce.approve"],
+        );
+        let error = run_decide_error(
+            &pool,
+            foreign_manager,
+            &created.id,
+            decision(PriceListDecisionAction::Activate, 1),
+            key("sales-price-list-wrong-company-activate"),
+        )
+        .await;
+        assert_eq!(error.code, "PRICE_LIST_NOT_FOUND");
+
+        let row: (
+            String,
+            String,
+            Option<String>,
+            String,
+            i64,
+            String,
+            String,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT name,currency,customer_id,status,version,created_by,prepared_by,approved_by \
+             FROM sales_price_lists WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&created.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "Company pricing".into(),
+                "THB".into(),
+                Some("customer".into()),
+                "draft".into(),
+                1,
+                "creator".into(),
+                "creator".into(),
+                None,
+            )
+        );
+        let items: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT product_id,price_minor FROM sales_price_list_items \
+             WHERE price_list_id=$1 ORDER BY ordinal",
+        )
+        .bind(&created.id)
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            items,
+            vec![("product-1".into(), 10_000), ("product-2".into(), 20_000)]
+        );
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN \
+             ('sales-price-list-wrong-company-update','sales-price-list-wrong-company-activate')),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN \
+             ('sales-price-list-wrong-company-update','sales-price-list-wrong-company-activate')),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN \
+             ('sales-price-list-wrong-company-update','sales-price-list-wrong-company-activate')),\
+             (SELECT count(*) FROM sales_price_lists)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 1));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn independence_tracks_latest_preparer_and_update_source_drift_rolls_back() {
     fixture::with_database(4, |pool| async move {
         setup(&pool).await;
@@ -983,10 +1097,10 @@ async fn commerce_price_guard_matches_actual_typescript_sql() {
     };
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let source = root.join("modules/sales/server/src/adapters/commerce-facts.ts");
-    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const db={prepare(sql){return{bind(...values){return{sql,values}}}}};const s=m.CommerceSalesFacts(db).guardRule18({key:'price-oracle',guardId:'price-list',values:['list','company',3,'2026-11-01','2026-11-01']});process.stdout.write(JSON.stringify(s));"#;
+    let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);const s=m.CommerceSalesFacts({}).guardRule18({key:'price-oracle',guardId:'price-list',values:['list','company',3,'2026-11-01','2026-11-01']});process.stdout.write(JSON.stringify(s));"#;
     let oracle =
         std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-            .current_dir(root)
+            .current_dir(&root)
             .args(["--conditions=react-server", "-e", script])
             .arg(source)
             .output()
@@ -997,6 +1111,8 @@ async fn commerce_price_guard_matches_actual_typescript_sql() {
         String::from_utf8_lossy(&oracle.stderr)
     );
     let step: serde_json::Value = serde_json::from_slice(&oracle.stdout).unwrap();
+    assert_eq!(step["kind"], "wf_native_command_assertions_3");
+    assert!(step.get("sql").is_none());
     assert_eq!(
         step["values"],
         serde_json::json!([
@@ -1006,10 +1122,22 @@ async fn commerce_price_guard_matches_actual_typescript_sql() {
             "company",
             3,
             "2026-11-01",
-            "2026-11-01"
+            "2026-11-01",
+            "sales-price-list-active"
         ])
     );
-    let raw = step["sql"].as_str().unwrap();
+    let plans: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            root.join("modules/sales/server/src/adapters/sales-guard-plans.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let condition = plans["sales_guard_price_list_active"].as_str().unwrap();
+    assert_eq!(condition.matches('?').count(), 5);
+    let raw = format!(
+        "INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN ({condition}) THEN 1 ELSE 0 END)"
+    );
     assert_eq!(raw.matches('?').count(), 7);
     let mut n = 0;
     let sql: String = raw
@@ -1141,4 +1269,88 @@ for(const id of [undefined,'specific'])await resolveSalesPricing({companyId:'com
         let mut rls=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *rls).await.unwrap();let bypass:bool=sqlx::query_scalar("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user").fetch_one(&mut *rls).await.unwrap();assert!(!bypass);sqlx::raw_sql("ALTER TABLE public.sales_price_list_items ENABLE ROW LEVEL SECURITY; ALTER TABLE public.sales_price_list_items FORCE ROW LEVEL SECURITY").execute(&mut *rls).await.unwrap();assert!(sqlx::query_scalar::<_,bool>("SELECT row_security_active('public.sales_price_list_items'::regclass)").fetch_one(&mut *rls).await.unwrap());lock_commerce_selected_pricing(&mut rls).await.unwrap();assert!(inspect_commerce_selected_pricing(&mut rls,&company,"customer","2026-11-15","THB",None).await.is_err());rls.rollback().await.unwrap();
         let mut writer=pool.raw().begin().await.unwrap();sqlx::query("LOCK TABLE public.sales_price_list_items IN ROW EXCLUSIVE MODE").execute(&mut *writer).await.unwrap();let mut blocked=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *blocked).await.unwrap();let error=lock_commerce_selected_pricing(&mut blocked).await.unwrap_err();assert!(matches!(error,PgTransactionError::Persistence(ref e) if e.sql_state()==Some("55P03") && e.retryable()));blocked.rollback().await.unwrap();writer.rollback().await.unwrap();
     }).await;
+}
+
+async fn price_list_measures(
+    pool: &DatabasePool,
+    id: &str,
+) -> (i64, i64, String, i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT count(*)::bigint FROM sales_price_lists WHERE company_id='company'),\
+         (SELECT version::bigint FROM sales_price_lists WHERE id=$1),\
+         (SELECT status FROM sales_price_lists WHERE id=$1),\
+         (SELECT count(*)::bigint FROM sales_price_list_items WHERE price_list_id=$1),\
+         (SELECT coalesce(sum(price_minor),0)::bigint FROM sales_price_list_items WHERE price_list_id=$1),\
+         (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('sales-price-list-restore-create','sales-price-list-restore-update','sales-price-list-restore-activate')),\
+         (SELECT count(*)::bigint FROM audit_events WHERE command_id IN ('sales-price-list-restore-create','sales-price-list-restore-update','sales-price-list-restore-activate')),\
+         (SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ('sales-price-list-restore-create','sales-price-list-restore-update','sales-price-list-restore-activate'))",
+    )
+    .bind(id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restored_backup_reproduces_price_list_measures_byte_exact() {
+    fixture::with_database_pair(4, |source, target, restorer| async move {
+        setup(&source).await;
+        let created = run_create(
+            &source,
+            creator(),
+            input("Restore pricing"),
+            key("sales-price-list-restore-create"),
+        )
+        .await
+        .unwrap();
+        let id = created.id.clone();
+        assert_eq!(created.version, 1);
+        let updated_input = PriceListInput {
+            items: vec![
+                PriceListItemInput {
+                    product_id: "product-1".into(),
+                    price_minor: 11_000,
+                    tax_bps: 700,
+                },
+                PriceListItemInput {
+                    product_id: "product-2".into(),
+                    price_minor: 21_000,
+                    tax_bps: 700,
+                },
+            ],
+            ..input("Updated restore pricing")
+        };
+        let updated = run_update(
+            &source,
+            creator(),
+            &id,
+            PriceListUpdate {
+                input: updated_input,
+                expected_version: 1,
+            },
+            key("sales-price-list-restore-update"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.version, 2);
+        let activated = run_decide(
+            &source,
+            reviewer(),
+            &id,
+            decision(PriceListDecisionAction::Activate, 2),
+            key("sales-price-list-restore-activate"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(activated.status, "active");
+        assert_eq!(activated.version, 3);
+        let expected = (1, 3, "active".to_string(), 2, 32_000, 3, 3, 3);
+        let source_measures = price_list_measures(&source, &id).await;
+        assert_eq!(source_measures, expected);
+        restorer.restore().await;
+        let restored_measures = price_list_measures(&target, &id).await;
+        assert_eq!(restored_measures, expected);
+        assert_eq!(restored_measures, source_measures);
+    })
+    .await;
 }

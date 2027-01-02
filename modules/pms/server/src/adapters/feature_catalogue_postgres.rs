@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn registry_entries_match_catalogue_json_shape() {
         let entries = registry_entries();
-        assert_eq!(entries.len(), 33);
+        assert_eq!(entries.len(), 34);
         assert_eq!(entries[0].id, "brand");
         assert_eq!(entries[0].name, "Brand");
         assert!(entries[0].section_ids.contains(&"drafts".to_owned()));
@@ -286,6 +286,6 @@ mod tests {
             .find(|e| e.id == "legal")
             .expect("legal entry");
         assert!(!legal.name.is_empty());
-        assert_eq!(entries.last().expect("last").id, "manage_erpx");
+        assert_eq!(entries.last().expect("last").id, "catalogue");
     }
 }

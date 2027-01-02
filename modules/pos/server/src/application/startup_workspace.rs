@@ -485,16 +485,16 @@ pub async fn pos_startup_workspace<P: StartupWorkspacePorts>(
     let view = StartupWorkspaceView {
         company_id: actor.company_id.clone(),
         available: true,
-        context_key: Some(context_key(
-            &current,
-            &choices,
-            &nodes,
-            settings.as_ref(),
-            &facts.registers,
-            finance.as_ref(),
-            bootstrap.as_ref(),
-            &access,
-        )),
+        context_key: Some(context_key(&WorkspaceContext {
+            current: &current,
+            choices: &choices,
+            nodes: &nodes,
+            settings: settings.as_ref(),
+            registers: &facts.registers,
+            finance: finance.as_ref(),
+            bootstrap: bootstrap.as_ref(),
+            access: &access,
+        })),
         document_currency: choices.mapping.as_ref().map(|row| row.currency.clone()),
         can_create_warehouse: active && stock && master_compatible,
         can_create_product: active && stock && master_compatible,
@@ -691,16 +691,28 @@ fn joined(rows: impl Iterator<Item = String>) -> String {
 /// `authority`/`iam` objects inside the authority image are likewise
 /// hand-rendered in TS insertion order (`authority_json`/`iam_json`), so
 /// keys match the retained implementation in any `serde_json` build.
-pub(crate) fn context_preimage(
-    current: &StartupWorkspaceActor,
-    choices: &MasterChoices,
-    nodes: &[RawOrgNode],
-    settings: Option<&WorkspaceSettings>,
-    registers: &[StartupRegister],
-    finance: Option<&FinanceMasterSource>,
-    bootstrap: Option<&BootstrapRefs>,
-    access: &PurchasedAccesses,
-) -> String {
+pub(crate) struct WorkspaceContext<'a> {
+    current: &'a StartupWorkspaceActor,
+    choices: &'a MasterChoices,
+    nodes: &'a [RawOrgNode],
+    settings: Option<&'a WorkspaceSettings>,
+    registers: &'a [StartupRegister],
+    finance: Option<&'a FinanceMasterSource>,
+    bootstrap: Option<&'a BootstrapRefs>,
+    access: &'a PurchasedAccesses,
+}
+
+pub(crate) fn context_preimage(ctx: &WorkspaceContext<'_>) -> String {
+    let WorkspaceContext {
+        current,
+        choices,
+        nodes,
+        settings,
+        registers,
+        finance,
+        bootstrap,
+        access,
+    } = *ctx;
     let choices_json = format!(
         "{{\"warehouses\":[{}],\"products\":[{}],\"mapping\":{}}}",
         joined(choices.warehouses.iter().map(warehouse_json)),
@@ -726,22 +738,8 @@ pub(crate) fn context_preimage(
     )
 }
 
-fn context_key(
-    current: &StartupWorkspaceActor,
-    choices: &MasterChoices,
-    nodes: &[RawOrgNode],
-    settings: Option<&WorkspaceSettings>,
-    registers: &[StartupRegister],
-    finance: Option<&FinanceMasterSource>,
-    bootstrap: Option<&BootstrapRefs>,
-    access: &PurchasedAccesses,
-) -> String {
-    let digest = Sha256::digest(
-        context_preimage(
-            current, choices, nodes, settings, registers, finance, bootstrap, access,
-        )
-        .as_bytes(),
-    );
+fn context_key(ctx: &WorkspaceContext<'_>) -> String {
+    let digest = Sha256::digest(context_preimage(ctx).as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1133,7 +1131,7 @@ mod tests {
         assert_eq!(view.products[0].price_minor, 1250);
         assert_eq!(view.registers.len(), 1);
         let key = view.context_key.as_deref().unwrap();
-        assert_eq!(key.len(), 64);
+        assert_eq!(key.chars().count(), 64);
         assert!(!fake.log.iter().any(|entry| entry.starts_with("finance:")));
         assert!(!fake.log.iter().any(|entry| entry.starts_with("bootstrap:")));
         assert_eq!(fake.log.last().map(String::as_str), Some("check"));
@@ -1194,7 +1192,16 @@ mod tests {
             mapping: None,
         };
         assert_eq!(
-            context_key(&current, &choices, &[], None, &[], None, None, &grants(),),
+            context_key(&WorkspaceContext {
+                current: &current,
+                choices: &choices,
+                nodes: &[],
+                settings: None,
+                registers: &[],
+                finance: None,
+                bootstrap: None,
+                access: &grants(),
+            }),
             "ce7337d1f7615de76861bac8fdd730aba142e00eff032a243ac30dc1406b65ed"
         );
         // Present hrAppointmentVersion lands between permissions and
@@ -1223,16 +1230,16 @@ mod tests {
         let registers = vec![register()];
         let expected = r##"["[\"company\",null,null,\"user-1\",\"asg-1\",\"manager\",null,null]",{"warehouses":[{"id":"wh-1","branch_id":"branch-1","code":"WH1","name":"Store","status":"active","version":2}],"products":[{"id":"prod-1","sku":"SKU-1","name":"Rice","item_type":"goods","tracking_mode":"stock","unit":"piece","price_minor":1250,"tax_bps":700,"status":"active","version":4}],"mapping":null},[{"id":"branch-1","kind":"branch","display_name":"HQ"}],null,[{"id":"reg-1","branch_id":"branch-1","warehouse_id":"wh-1","name":"Front","mode":"restaurant","active":true,"version":2}],null,null,"r1","r2","r3"]"##;
         assert_eq!(
-            context_preimage(
-                &current,
-                &choices,
-                &nodes,
-                None,
-                &registers,
-                None,
-                None,
-                &grants(),
-            ),
+            context_preimage(&WorkspaceContext {
+                current: &current,
+                choices: &choices,
+                nodes: &nodes,
+                settings: None,
+                registers: &registers,
+                finance: None,
+                bootstrap: None,
+                access: &grants(),
+            }),
             expected
         );
     }

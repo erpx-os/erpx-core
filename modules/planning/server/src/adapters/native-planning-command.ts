@@ -44,11 +44,11 @@ const unavailable = (message = 'The native Planning command is unavailable.'): n
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 const identifier = (value: unknown): value is string =>
-  text(value, 200) && /^[A-Za-z0-9_.:-]+$/.test(String(value)) && String(value).length > 0;
+  text(value, 200) && /^[A-Za-z0-9_.:-]+$/.test(String(value)) && [...String(value)].length > 0;
 const hostId = (value: unknown): value is string =>
-  text(value, 512) && String(value).length > 0 && !/[\s/?#@]/.test(String(value));
+  text(value, 512) && [...String(value)].length > 0 && !/[\s/?#@]/.test(String(value));
 
 function settings(raw: string): Settings {
   let value: unknown;
@@ -146,7 +146,7 @@ export async function nativePlanningCommand<Result>(
     !OPERATIONS.includes(operation) || !identifier(recordId) ||
     !/^[A-Za-z0-9:_.-]{8,180}$/.test(key) || !record(input)
   ) throw unavailable('Review the Planning command request.');
-  if (new TextEncoder().encode(JSON.stringify(input)).length > 64 * 1024)
+  if ([...JSON.stringify(input)].length > 64 * 1024)
     throw unavailable('Review the Planning command request.');
   const config = settings(raw);
   const target = await targetFor(config, actor);
@@ -166,7 +166,7 @@ export async function nativePlanningCommand<Result>(
   if (actor.departmentId) h.set('x-erpx-workspace-department', actor.departmentId);
   const cookie = headersIn?.get('cookie');
   if (cookie) {
-    if (new TextEncoder().encode(cookie).length > 8192) throw unavailable();
+    if ([...cookie].length > 8192) throw unavailable();
     h.set('cookie', cookie);
   }
   const url = new URL(route(operation, recordId, target.holdingSlug), config.privateBaseUrl);

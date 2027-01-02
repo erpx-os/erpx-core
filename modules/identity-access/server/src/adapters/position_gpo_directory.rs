@@ -285,24 +285,24 @@ impl ConnectorProfile {
             || self
                 .allowed_hosts
                 .iter()
-                .any(|host| host.is_empty() || host.len() > 1024)
+                .any(|host| host.is_empty() || host.chars().count() > 1024)
             || self
                 .connection_ids
                 .iter()
-                .any(|id| id.is_empty() || id.len() > 200)
+                .any(|id| id.is_empty() || id.chars().count() > 200)
             || self
                 .ca_pem
                 .as_ref()
-                .is_some_and(|value| value.len() > 65_536)
+                .is_some_and(|value| value.chars().count() > 65_536)
             || self
                 .tls_server_name
                 .as_ref()
-                .is_some_and(|value| value.len() > 1024)
+                .is_some_and(|value| value.chars().count() > 1024)
             || self.identity_aliases.len() > 20_000
             || self.write_operations.len() > 64
             || self.write_operations.iter().any(|value| {
                 value.is_empty()
-                    || value.len() > 80
+                    || value.chars().count() > 80
                     || !value.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
                     })
@@ -322,12 +322,12 @@ impl ConnectorProfile {
             self.samba_runner_url.as_deref(),
             self.samba_runner_token.as_deref(),
         ) {
-            (Some(url), Some(token)) if token.len() >= 32 => Some((url, token)),
+            (Some(url), Some(token)) if token.chars().count() >= 32 => Some((url, token)),
             _ => match (
                 self.windows_runner_url.as_deref(),
                 self.windows_runner_token.as_deref(),
             ) {
-                (Some(url), Some(token)) if token.len() >= 32 => Some((url, token)),
+                (Some(url), Some(token)) if token.chars().count() >= 32 => Some((url, token)),
                 _ => None,
             },
         };
@@ -640,6 +640,13 @@ pub struct PositionGpoConnector<T: ConnectorTransport> {
 /// approved HTTPS transport.
 pub type PgPositionGpoDirectory = PositionGpoConnector<ReqwestConnector>;
 
+struct UdmCall<'a> {
+    method: &'static str,
+    route: &'a str,
+    body: Option<Value>,
+    if_match: Option<&'a str>,
+}
+
 impl<T: ConnectorTransport> PositionGpoConnector<T> {
     pub fn new(profiles: impl AsRef<Path>, transport: T) -> Self {
         Self {
@@ -696,19 +703,16 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                 tls_server_name: profile.tls_server_name.clone(),
             })
             .await?;
-        if reply.status == 409 {
-            if let Some(code) = reply.body.get("error").and_then(|value| value.get("code")) {
-                if let Some(code) = code.as_str() {
-                    if code.starts_with("DIRECTORY_")
+        if reply.status == 409
+            && let Some(code) = reply.body.get("error").and_then(|value| value.get("code"))
+                && let Some(code) = code.as_str()
+                    && code.starts_with("DIRECTORY_")
                         && code
                             .bytes()
                             .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
                     {
                         return Err(runner_failure(code));
                     }
-                }
-            }
-        }
         checked(&reply)?;
         Ok(reply)
     }
@@ -747,11 +751,14 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
         profile: &ConnectorProfile,
         root: &Url,
         call: &(String, String),
-        method: &'static str,
-        route: &str,
-        body: Option<Value>,
-        if_match: Option<&str>,
+        request: UdmCall<'_>,
     ) -> Result<ConnectorReply, BusinessError> {
+        let UdmCall {
+            method,
+            route,
+            body,
+            if_match,
+        } = request;
         let url = if route.starts_with("https://") || route.starts_with("http://") {
             Url::parse(route).map_err(|_| endpoint_forbidden())?
         } else {
@@ -791,7 +798,7 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
         let (root, username, password) = self.udm_root(profile).await?;
         let call = (username, password);
         let schema = self
-            .udm_call(profile, &root, &call, "GET", "openapi.json", None, None)
+            .udm_call(profile, &root, &call, UdmCall { method: "GET", route: "openapi.json", body: None, if_match: None })
             .await?;
         checked(&schema)?;
         let base_dn = Self::base_dn(connection)
@@ -812,7 +819,7 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                     return Err(incomplete());
                 }
                 let reply = self
-                    .udm_call(profile, &root, &call, "GET", &route, None, None)
+                    .udm_call(profile, &root, &call, UdmCall { method: "GET", route: &route, body: None, if_match: None })
                     .await?;
                 if reply.status == 404 && kind == "computer" {
                     break;
@@ -843,10 +850,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                             profile,
                             &root,
                             &call,
-                            "GET",
-                            &format!("{module}/{}", encode(&dn)),
-                            None,
-                            None,
+                            UdmCall {
+                                method: "GET",
+                                route: &format!("{module}/{}", encode(&dn)),
+                                body: None,
+                                if_match: None,
+                            },
                         )
                         .await?;
                     checked(&detail)?;
@@ -966,10 +975,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                 profile,
                 &root,
                 &call,
-                "GET",
-                &format!("{module}/{}", encode(&dn)),
-                None,
-                None,
+                UdmCall {
+                    method: "GET",
+                    route: &format!("{module}/{}", encode(&dn)),
+                    body: None,
+                    if_match: None,
+                },
             )
             .await?;
         checked(&current)?;
@@ -1016,10 +1027,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                 profile,
                 &root,
                 &call,
-                "PATCH",
-                &format!("{module}/{}", encode(&dn)),
-                Some(json!({"properties": {property: next}})),
-                current.etag.as_deref(),
+                UdmCall {
+                    method: "PATCH",
+                    route: &format!("{module}/{}", encode(&dn)),
+                    body: Some(json!({"properties": {property: next}})),
+                    if_match: current.etag.as_deref(),
+                },
             )
             .await?;
         checked(&reply)?;
@@ -1029,10 +1042,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                 profile,
                 &root,
                 &call,
-                "GET",
-                &format!("{module}/{}", encode(&dn)),
-                None,
-                None,
+                UdmCall {
+                    method: "GET",
+                    route: &format!("{module}/{}", encode(&dn)),
+                    body: None,
+                    if_match: None,
+                },
             )
             .await?;
         checked(&after)?;
@@ -1238,7 +1253,8 @@ fn canonical_inventory(
                     .collect(),
             );
         }
-        for key in ["securityFilterGroupIds"] {
+        {
+            let key = "securityFilterGroupIds";
             if let Some(values) = properties.get(key).and_then(Value::as_array).cloned() {
                 properties[key] = Value::Array(
                     values
@@ -1737,7 +1753,7 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                 let (root, username, password) = self.udm_root(&profile).await?;
                 let call = (username, password);
                 let schema = self
-                    .udm_call(&profile, &root, &call, "GET", "openapi.json", None, None)
+                    .udm_call(&profile, &root, &call, UdmCall { method: "GET", route: "openapi.json", body: None, if_match: None })
                     .await?;
                 checked(&schema)?;
                 let provider_version = schema
@@ -1749,7 +1765,7 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                     .map(|value| format!("UDM {value}"))
                     .unwrap_or_else(|| "UDM".to_owned());
                 let template = self
-                    .udm_call(&profile, &root, &call, "GET", "users/user/add", None, None)
+                    .udm_call(&profile, &root, &call, UdmCall { method: "GET", route: "users/user/add", body: None, if_match: None })
                     .await?;
                 checked(&template)?;
                 let available = template.body.get("properties").and_then(Value::as_object);
@@ -1827,7 +1843,7 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
     ) -> Result<ConnectorReply, BusinessError> {
         let route = format!("{}/{}", object.module, encode(&object.dn));
         let reply = self
-            .udm_call(profile, root, call, "GET", &route, None, None)
+            .udm_call(profile, root, call, UdmCall { method: "GET", route: &route, body: None, if_match: None })
             .await?;
         checked(&reply)?;
         if text(&reply.body["uuid"]) != object.id {
@@ -1883,10 +1899,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                         profile,
                         &root,
                         &call,
-                        "GET",
-                        &format!("{module}/{}", encode(&dn)),
-                        None,
-                        None,
+                        UdmCall {
+                            method: "GET",
+                            route: &format!("{module}/{}", encode(&dn)),
+                            body: None,
+                            if_match: None,
+                        },
                     )
                     .await?;
                 if old.status == 200 {
@@ -1932,10 +1950,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                             profile,
                             &root,
                             &call,
-                            "POST",
-                            &format!("{module}/"),
-                            Some(json!({"position": parent.dn, "properties": properties})),
-                            None,
+                            UdmCall {
+                                method: "POST",
+                                route: &format!("{module}/"),
+                                body: Some(json!({"position": parent.dn, "properties": properties})),
+                                if_match: None,
+                            },
                         )
                         .await?,
                 )?;
@@ -1944,10 +1964,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                         profile,
                         &root,
                         &call,
-                        "GET",
-                        &format!("{module}/{}", encode(&dn)),
-                        None,
-                        None,
+                        UdmCall {
+                            method: "GET",
+                            route: &format!("{module}/{}", encode(&dn)),
+                            body: None,
+                            if_match: None,
+                        },
                     )
                     .await?;
                 checked(&after)?;
@@ -1969,7 +1991,7 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                     let new_dn = format!("{first},{}", parent.dn);
                     let route = format!("{}/{}", target.module, encode(&new_dn));
                     let moved = self
-                        .udm_call(profile, &root, &call, "GET", &route, None, None)
+                        .udm_call(profile, &root, &call, UdmCall { method: "GET", route: &route, body: None, if_match: None })
                         .await?;
                     if moved.status == 200 && text(&moved.body["uuid"]) == target.id {
                         return Ok(json!({
@@ -2099,15 +2121,17 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                             profile,
                             &root,
                             &call,
-                            "PUT",
-                            &path,
-                            Some(json!({
+                            UdmCall {
+                                method: "PUT",
+                                route: &path,
+                                body: Some(json!({
                                 "properties": current.body.get("properties").cloned().unwrap_or_else(|| json!({})),
                                 "options": current.body.get("options").cloned().unwrap_or_else(|| json!({})),
                                 "policies": current.body.get("policies").cloned().unwrap_or_else(|| json!({})),
                                 "position": position,
                             })),
-                            current.etag.as_deref(),
+                                if_match: current.etag.as_deref(),
+                            },
                         )
                         .await?;
                     let mut moved = moved;
@@ -2133,10 +2157,12 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                                 profile,
                                 &root,
                                 &call,
-                                "GET",
-                                moved.location.as_deref().unwrap_or_default(),
-                                None,
-                                None,
+                                UdmCall {
+                                    method: "GET",
+                                    route: moved.location.as_deref().unwrap_or_default(),
+                                    body: None,
+                                    if_match: None,
+                                },
                             )
                             .await?;
                         if ![202, 301, 302, 303].contains(&moved.status) {
@@ -2163,16 +2189,18 @@ impl<T: ConnectorTransport> PositionGpoConnector<T> {
                                 profile,
                                 &root,
                                 &call,
-                                "PATCH",
-                                &path,
-                                Some(json!({"properties": patch})),
-                                current.etag.as_deref(),
+                                UdmCall {
+                                    method: "PATCH",
+                                    route: &path,
+                                    body: Some(json!({"properties": patch})),
+                                    if_match: current.etag.as_deref(),
+                                },
                             )
                             .await?,
                     )?;
                 }
                 let after = self
-                    .udm_call(profile, &root, &call, "GET", &path, None, None)
+                    .udm_call(profile, &root, &call, UdmCall { method: "GET", route: &path, body: None, if_match: None })
                     .await?;
                 checked(&after)?;
                 let after_properties = after

@@ -1,10 +1,9 @@
-import {headers} from "next/headers";
 import {nativePosBackofficeWorkspace,nativePosWorkspaceConfigured} from "@erpx/pos-ui/public/native-pos-workspace";
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { posPresentationQueries } from "@erpx/pos-server/public/presentation-queries";
 
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import {requireWorkContext,publicScope} from "@erpx/identity-access-server/public/authorization";
+import {currentSession,requireWorkContext,publicScope} from "@erpx/identity-access-server/public/authorization";
 
 import {hasPermission} from "@erpx/identity-access-ui/lib/permissions";
 import {workspaceBase} from "@erpx/work-projection-ui/lib/workspace";
@@ -19,7 +18,7 @@ export default async function StripeSettings({params}:{ params: Promise<{ holdin
  const base=workspaceBase(publicScope(actor));
  if(actor.holdingId==='h004'){
   if(!nativePosWorkspaceConfigured())return accessPage('permission',actor.holdingSlug);
-  const data=await nativePosBackofficeWorkspace(actor,await headers(),new URLSearchParams({tab:'settings'}));
+  const data=await nativePosBackofficeWorkspace(actor,(await currentSession()).requestHeaders,new URLSearchParams({tab:'settings'}));
   return <PageContent as="div" className="ui-page-content"><Link href={canonicalUiHref(`${base}/pos/settings`)}>← POS settings</Link><h1>Company Stripe</h1><CompanyStripe base={base} commandScope={`${actor.holdingId}:${actor.companyId}:${actor.userId}`} connection={data.connection as Parameters<typeof CompanyStripe>[0]['connection']} jobs={data.jobs as Parameters<typeof CompanyStripe>[0]['jobs']} liveEnabled={false} native currency={data.currency??'USD'}/></PageContent>;
  }
  const presentation=await posPresentationQueries(actor.holdingId);

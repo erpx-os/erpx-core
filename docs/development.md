@@ -1,5 +1,7 @@
 # Work on ERPX locally
 
+Start with the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart) and the [environment guide](development/environment.md). Run development commands in Linux with the required tool layers. The host gateway instructions below describe the existing installation during migration. Do not start duplicate services. Only native Apple tasks require macOS.
+
 Use this guide to run the native development gateway and select checks for the app you changed. For a self-contained first run, use the [Service Count quickstart](start-here.md).
 
 The development gateway serves port3100 and starts apps lazily on owned ports3200–3299. Registered Holding hosts select independent apps by path; see [ADR-051](adr/ADR-051-holding-addresses-and-workspace-paths.md). Installed production and staging are outside this migration. Full acceptance is deferred to an explicitly frozen production candidate and never runs automatically in daily CI.
@@ -28,7 +30,7 @@ bun run test:ci --base=<sha> --head=<sha>  # clean exact candidate verification
 bun run build:affected                   # independent app build outputs/cache
 ```
 
-Development starts at a registered Holding: [Acme](https://acme.jesadakorn.com/), [Northstar](https://northstar.jesadakorn.com/) or [ERPX](https://erpx-internal.jesadakorn.com/). Select a Company, branch or department explicitly, then an app, for example `/bangkok/finance` or `/bangkok/finance-dept/finance`. Company work uses `/finance?company=acme-co`. Account remains central at [Account](https://account-dev-erpx.jesadakorn.com/). Former app hosts return generic404; Console retains exact health/ready reads. The [Holding development runbook](../ops/macos/holding-development.md) records routing, migration and operations. Production and staging remain unchanged; full acceptance is deferred.
+Development starts at a registered Holding: [Acme](https://acme.jesadakorn.com/), [Northstar](https://northstar.jesadakorn.com/) or [ERPX](https://erpx-internal.jesadakorn.com/). Select a Company, branch or department explicitly, then an app, for example `/bangkok/finance` or `/bangkok/finance-dept/finance`. Company work uses `/finance?company=acme-co`. Account remains central at [Account](https://account-dev-erpx.jesadakorn.com/). The [Holding development runbook](../ops/macos/holding-development.md) records routing, migration and operations. Production and staging remain unchanged; full acceptance is deferred.
 
 The rich local dataset and demo personas are documented in [docs/local-seed.md](local-seed.md).
 
@@ -48,8 +50,8 @@ The native unit command uses catalogue targets and case receipts without databas
 
 ## Structure
 
-- `apps/<id>/`: app-owned routes, layouts, handlers, config, route types and build output; no imports from another app. The authorized development Console cutover is active; its pages/APIs return404 and health/ready reads use Account. Holding paths dispatch to their owning applications. Apps keeps the stable `apps` app/CLI identity in `apps/launcher/`.
-- `modules/<owner>/server/src/{domain,application,adapters,public}/`: in-process business owners; consumers use named public exports and typed ports.
+- `apps/<id>/`: app-owned routes, layouts, handlers, config, route types and build output; no imports from another app. Holding paths dispatch to their owning applications. Apps keeps the stable `apps` app/CLI identity in `apps/launcher/`.
+- Find a Rust use case by business name under `modules/<owner>/server/src/`, for example `invoices/approve.rs`. Look for the matching Dioxus use case under `products/<product>/ui/src/` or the existing `ui-dioxus/`. Use named public interfaces and typed ports. Existing layer-first paths remain during the transition. See [ADR-060](adr/ADR-060-feature-first-architecture.md).
 - `modules/<owner>/ui/`, `platform/ui/`, `platform/workplace/`, `platform/front/`: owner presentation, primitives and shells with explicit subpath exports. `platform/contracts/` owns pure host/product metadata and shared contracts.
 - `tests/{unit,integration,e2e,journeys,uat,provider}/<owner>/`: executable suites, assigned from the catalogue rather than filenames. `tests/support/` holds helpers/setup; `tests/catalogue/` holds required-case registers; `tests/config/` holds runner/typecheck configuration.
 - `scripts/{testing,performance,seed,docs,assets,ui,local}/`: executable tooling by purpose. `fixtures/<owner>/`: fixture data and builders shared by seeds and tests. Executable fixture preparation belongs in `scripts/testing/fixtures/`.

@@ -93,6 +93,8 @@ fn application_row(status: &str, version: i64, owner: &str) -> ApplicationRow {
         candidate_status: "active".into(),
         candidate_version: 1,
         retention_until: "2027-01-01".into(),
+        interview_starts_at: None,
+        interview_ends_at: None,
     }
 }
 
@@ -103,6 +105,7 @@ struct Fake {
     candidate: Option<CandidateFact>,
     owner: bool,
     accepted: bool,
+    interview_conflict: bool,
     receipt: Option<ReceiptSnapshot>,
     application: Option<ApplicationRow>,
     proposal: Option<ProposalRow>,
@@ -193,12 +196,38 @@ impl TalentApplicationCommandRepository for Fake {
         })
     }
 
+    fn reassignment_owner_eligible<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        row: &'a ApplicationRow,
+        owner: &'a str,
+        now: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            assert_eq!(actor.company_id.as_str(), row.company_id);
+            assert_eq!(row.requisition_id, "talent-req-1");
+            assert_eq!(now, NOW);
+            Ok(self.owner && owner != "departed")
+        })
+    }
+
     fn accepted_proposal<'a>(
         &'a mut self,
         _: &'a TalentActor,
         _: &'a str,
     ) -> ApplicationFuture<'a, bool, Self::Error> {
         Box::pin(async move { Ok(self.accepted) })
+    }
+
+    fn interview_conflict<'a>(
+        &'a mut self,
+        _: &'a TalentActor,
+        _: &'a str,
+        _: &'a str,
+        _: i64,
+        _: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error> {
+        Box::pin(async move { Ok(self.interview_conflict) })
     }
 
     fn commit_application_create<'a>(
@@ -386,11 +415,18 @@ async fn application_create_rejects_stale_requisition_candidate_and_owner() {
 }
 
 fn application_change(action: ApplicationAction, version: i64) -> ApplicationChange {
+    let (interview_starts_at, interview_ends_at) = if action == ApplicationAction::Interview {
+        (Some(NOW + 3_600_000), Some(NOW + 7_200_000))
+    } else {
+        (None, None)
+    };
     ApplicationChange {
         action,
         expected_version: version,
         reason: "Documented recruitment decision".into(),
         owner_id: None,
+        interview_starts_at,
+        interview_ends_at,
     }
 }
 
@@ -469,6 +505,40 @@ async fn application_transitions_are_cas_and_candidate_bound() {
 }
 
 #[tokio::test]
+async fn terminal_reassignment_requires_an_ineligible_current_owner() {
+    for status in ["accepted", "rejected", "withdrawn"] {
+        for owner in ["owner", "departed"] {
+            let mut fake = Fake::ready();
+            fake.application = Some(application_row(status, 3, owner));
+            let result = change_application(
+                &mut fake,
+                &recruiter(),
+                &key("talent-application-rescue-0001"),
+                "talent-application-talent-application-test-0001",
+                &ApplicationChange {
+                    action: ApplicationAction::Reassign,
+                    expected_version: 3,
+                    reason: "Owner left the recruitment team".into(),
+                    owner_id: Some("new-owner".into()),
+                    interview_starts_at: None,
+                    interview_ends_at: None,
+                },
+                TODAY,
+                NOW,
+            )
+            .await;
+            if owner == "departed" {
+                assert_eq!(result.unwrap()["status"], status);
+                assert_eq!(fake.commits.lock().unwrap().len(), 1);
+            } else {
+                assert_eq!(result.unwrap_err().code, "TALENT_APPLICATION_CHANGED");
+                assert!(fake.commits.lock().unwrap().is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn withdraw_reject_and_reassign_follow_owner_and_review_rules() {
     let mut fake = Fake::ready();
     fake.candidate = None;
@@ -525,6 +595,9 @@ async fn withdraw_reject_and_reassign_follow_owner_and_review_rules() {
             expected_version: 3,
             reason: "Owner left the recruitment team".into(),
             owner_id: None,
+
+            interview_starts_at: None,
+            interview_ends_at: None,
         },
         TODAY,
         NOW,
@@ -545,6 +618,9 @@ async fn withdraw_reject_and_reassign_follow_owner_and_review_rules() {
             expected_version: 3,
             reason: "Owner left the recruitment team".into(),
             owner_id: Some("new-owner".into()),
+
+            interview_starts_at: None,
+            interview_ends_at: None,
         },
         TODAY,
         NOW,
@@ -564,6 +640,9 @@ async fn withdraw_reject_and_reassign_follow_owner_and_review_rules() {
             expected_version: 3,
             reason: "Owner left the recruitment team".into(),
             owner_id: Some("new-owner".into()),
+
+            interview_starts_at: None,
+            interview_ends_at: None,
         },
         TODAY,
         NOW,
@@ -575,6 +654,71 @@ async fn withdraw_reject_and_reassign_follow_owner_and_review_rules() {
         fake.commits.lock().unwrap().last().map(String::as_str),
         Some("application-change:reassign:interview:new-owner")
     );
+}
+
+#[tokio::test]
+async fn application_reschedule_keeps_interview_and_detects_conflict() {
+    let mut fake = Fake::ready();
+    fake.application = Some(application_row("interview", 2, "owner"));
+    let rescheduled = change_application(
+        &mut fake,
+        &recruiter(),
+        &key("talent-application-reschedule-001"),
+        "talent-application-talent-application-test-0001",
+        &ApplicationChange {
+            action: ApplicationAction::Reschedule,
+            expected_version: 2,
+            reason: "Panel moved to Thursday".into(),
+            owner_id: None,
+            interview_starts_at: Some(NOW + 3_600_000),
+            interview_ends_at: Some(NOW + 7_200_000),
+        },
+        TODAY,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rescheduled["status"], "interview");
+    assert_eq!(rescheduled["version"], 3);
+    fake.interview_conflict = true;
+    let conflicted = change_application(
+        &mut fake,
+        &recruiter(),
+        &key("talent-application-reschedule-002"),
+        "talent-application-talent-application-test-0001",
+        &ApplicationChange {
+            action: ApplicationAction::Reschedule,
+            expected_version: 2,
+            reason: "Panel moved to Thursday".into(),
+            owner_id: None,
+            interview_starts_at: Some(NOW + 3_600_000),
+            interview_ends_at: Some(NOW + 7_200_000),
+        },
+        TODAY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflicted.code, "TALENT_INTERVIEW_CONFLICT");
+    let past = change_application(
+        &mut fake,
+        &recruiter(),
+        &key("talent-application-reschedule-003"),
+        "talent-application-talent-application-test-0001",
+        &ApplicationChange {
+            action: ApplicationAction::Reschedule,
+            expected_version: 2,
+            reason: "Panel moved to Thursday".into(),
+            owner_id: None,
+            interview_starts_at: Some(NOW - 7_200_000),
+            interview_ends_at: Some(NOW - 3_600_000),
+        },
+        TODAY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(past.code, "TALENT_INTERVIEW_IN_PAST");
 }
 
 fn proposal_row(status: &str, version: i64, submitted_by: &str) -> ProposalRow {

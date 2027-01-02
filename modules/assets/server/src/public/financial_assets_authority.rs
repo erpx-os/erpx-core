@@ -27,7 +27,7 @@
 //! (or leaving the target on the unavailable `PgFinancialAssetsBackend`)
 //! keeps GET fail-closed. POST commands stay behind the Finance owner
 //! backend (`asset_accounting_http`); see `oc601-assets-authority.md`.
-pub use crate::adapters::financial_assets_authority::{
+pub use crate::financial::authority::{
     AuthorizingFinancialAssetsBackend, FinancialAssetsActor, FinancialAssetsAuthorityPort,
     FinancialAssetsPurchasePort, FinancialAssetsSessionActor, FinancialAssetsSessionPort,
     FinancialPurchasedAccess, PgFinancialAssetsAuthority, PurchasedCapability,

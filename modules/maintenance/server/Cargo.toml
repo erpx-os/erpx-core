@@ -19,6 +19,7 @@ erpx-assets-server.workspace = true
 erpx-identity-access-server.workspace = true
 erpx-platform-runtime-server.workspace = true
 erpx-workflow-server.workspace = true
+erpx-inventory-server.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

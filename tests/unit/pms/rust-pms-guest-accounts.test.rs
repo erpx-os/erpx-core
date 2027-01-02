@@ -48,6 +48,7 @@ fn board() -> PmsBoardActor {
 fn actor() -> PmsGuestAccountActor {
     PmsGuestAccountActor {
         board: board(),
+        person_user_ids: vec!["user".into()],
         assignment_id: "assignment".into(),
         role: "cashier".into(),
         revision: 1,
@@ -785,6 +786,9 @@ async fn application_replays_receipt_before_any_owner_load() {
         due: 0,
         advance: 0,
         deposit: 0,
+        status: None,
+        correction_version: None,
+        reversal_entry_id: None,
     };
     let loaded = Arc::new(AtomicBool::new(false));
     let committed = Arc::new(AtomicBool::new(false));
@@ -837,8 +841,9 @@ mod booking_refunds {
     };
     use erpx_pms_server::public::refund::{
         PmsRefundMail, PmsRefundPayment, PmsRefundPrior, PmsRefundProvider, PmsRefundPurchaseGuard,
-        PmsRefundRepository, PmsRefundRequest, PmsRefundSelection, PmsRefundSource, approve_refund,
-        recover_receipt, refunds_for_finance, request_refund, retry_refund, settle_refund,
+        PmsRefundRepository, PmsRefundRequest, PmsRefundSelection, PmsRefundSource, RetryRefund,
+        approve_refund, recover_receipt, refunds_for_finance, request_refund, retry_refund,
+        settle_refund,
     };
     use erpx_pms_server::public::room_board::PmsBoardActor;
     use erpx_pms_server::public::room_board::PmsRecord;
@@ -2702,11 +2707,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2727,11 +2734,13 @@ mod booking_refunds {
             &mut fake,
             &FakeProvider::ok(),
             &Guard,
-            &actor("user-1", Some("branch-1")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-1", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2753,11 +2762,13 @@ mod booking_refunds {
             &mut fake,
             &FakeProvider::ok(),
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &["user-2".to_owned(), "user-1".to_owned()],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &["user-2".to_owned(), "user-1".to_owned()],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2774,11 +2785,13 @@ mod booking_refunds {
             &mut fake,
             &FakeProvider::ok(),
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "missing",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "missing",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2809,11 +2822,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2832,11 +2847,13 @@ mod booking_refunds {
             &mut fake,
             &FakeProvider::ok(),
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2858,11 +2875,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .expect("retry approved");
@@ -2893,11 +2912,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2927,11 +2948,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-2")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-2")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2943,11 +2966,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-2")),
-            &[],
-            "req-1",
-            "Provider failed once",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-2")),
+                person_ids: &[],
+                id: "req-1",
+                reason: "Provider failed once",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();
@@ -2974,11 +2999,13 @@ mod booking_refunds {
             &mut fake,
             &provider,
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            &reason,
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: &reason,
+                now: 13,
+            },
         )
         .await
         .expect("retry approved");
@@ -2995,11 +3022,13 @@ mod booking_refunds {
             &mut fake,
             &FakeProvider::ok(),
             &Guard,
-            &actor("user-2", Some("branch-1")),
-            &[],
-            "req-1",
-            " ab ",
-            13,
+            RetryRefund {
+                actor: &actor("user-2", Some("branch-1")),
+                person_ids: &[],
+                id: "req-1",
+                reason: " ab ",
+                now: 13,
+            },
         )
         .await
         .unwrap_err();

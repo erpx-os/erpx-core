@@ -43,7 +43,7 @@ async function seedQueuedNotice(db:PostgresDatabase,owner:{userId:string;assignm
 export async function seedBusinessWorkerSources(db:PostgresDatabase,files:FileStore,options:{now:number;label:string;proof:'declared-source-fixture'|'clamav';nativeOpening?:boolean;adapter?:'sandbox'|'resend'}){
  const {now}=options,adapter=options.adapter??'sandbox';
  const url=new URL(String(db.pool.options.connectionString));
- if(url.hostname!=='127.0.0.1'||url.port!=='5432'||url.username!=='erpx_test_admin'||!/^\/erpx_browser_[a-f0-9]{12}_h001_db$/.test(url.pathname))throw new Error('EXACT_ISOLATED_BUSINESS_WORKER_DATABASE_REQUIRED');
+ if(url.hostname!=='127.0.0.1'||!['5432','49152'].includes(url.port)||url.username!=='erpx_test_admin'||!/^\/erpx_browser_[a-f0-9]{12}_h001_db$/.test(url.pathname))throw new Error('EXACT_ISOLATED_BUSINESS_WORKER_DATABASE_REQUIRED');
  const f=await seedExpenseCompany(db,files);await mapSpendingOrganization(f);
  const reviewer={...f.tie,role:'holding_owner',assignmentId:await f.grant(f.tie,'holding_owner')},qualityReviewer={...f.manager,role:'quality_manager',assignmentId:await f.grant(f.manager,'quality_manager')};
  const modules=moduleRegistry.map(module=>module.id);for(const actor of [f.owner,reviewer,qualityReviewer,f.claimant,f.manager]){actor.modules=modules;await db.prepare('UPDATE assignments SET modules_json=? WHERE id=?').bind(JSON.stringify(modules),actor.assignmentId).run();}

@@ -14,7 +14,7 @@ import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http"
  * Missing or unknown targets, malformed replies and failed requests fail
  * closed with an explicit 503.
  */
-export type NativeLane11Actor = Pick<WorkContext, "holdingId" | "holdingSlug" | "companyId">;
+export type NativeLane11Actor = Pick<WorkContext, "holdingId" | "holdingSlug" | "companyId"> & Partial<Pick<WorkContext, "userId">>;
 
 type LaneHolding = Readonly<{
   origin: string;
@@ -183,7 +183,7 @@ function configuration(): NativeConfig {
   return { base: base.origin, timeoutMs: value.timeoutMs as number, holdings };
 }
 
-type ResolvedTarget = Readonly<{ holding: LaneHolding; companyId: string }>;
+type ResolvedTarget = Readonly<{ holding: LaneHolding; companyId: string; userId?: string }>;
 
 function validCompanyId(value: unknown): value is string {
   return text(value, 200) && /^[A-Za-z0-9_.:-]+$/.test(value);
@@ -223,7 +223,7 @@ function selectTarget(
       throw new ApiError(409, "WORK_CONTEXT_CHANGED", "The selected Company changed. Reload and retry.");
     if (!validCompanyId(actor.companyId))
       throw new ApiError(422, "IDENTITY_ACCESS_NATIVE_LANE_11_REQUEST_INVALID", "Use a bounded Company.");
-    return { holding, companyId: actor.companyId };
+    return { holding, companyId: actor.companyId, ...(bounded(actor.userId) ? { userId: actor.userId } : {}) };
   }
   if (!validCompanyId(legacyCompanyId))
     throw new ApiError(422, "IDENTITY_ACCESS_NATIVE_LANE_11_REQUEST_INVALID", "Use a bounded Company.");
@@ -254,6 +254,7 @@ async function post(
   config: NativeConfig,
   holding: LaneHolding,
   companyId: string,
+  userId: string | undefined,
   path: string,
   body: unknown,
 ): Promise<unknown> {
@@ -270,6 +271,7 @@ async function post(
           "content-type": "application/json",
           "cache-control": "no-cache",
           "x-erpx-context-company": companyId,
+          ...(userId !== undefined ? { "x-erpx-context-user": userId } : {}),
         },
         body: JSON.stringify(body),
       },
@@ -339,7 +341,7 @@ export async function nativeIdentityIds(
   if (testReader) return testReader.identityIds(actor, ids, legacyCompanyId);
   const config = configuration();
   const target = selectTarget(config, actor, legacyCompanyId);
-  return parseIdentityIds(await post(config, target.holding, target.companyId, "person/identity-ids", { ids }));
+  return parseIdentityIds(await post(config, target.holding, target.companyId, target.userId, "person/identity-ids", { ids }));
 }
 
 export async function nativePrincipals(
@@ -355,7 +357,7 @@ export async function nativePrincipals(
   const config = configuration();
   const target = selectTarget(config, actor, legacyCompanyId);
   return parsePrincipals(
-    await post(config, target.holding, target.companyId, "person/principals", { ids, snapshot }),
+    await post(config, target.holding, target.companyId, target.userId, "person/principals", { ids, snapshot }),
   );
 }
 
@@ -414,7 +416,7 @@ export async function nativeDirectoryConfig(
   if (testReader) return testReader.directory(actor, kind, canManage, legacyCompanyId);
   const config = configuration();
   const target = selectTarget(config, actor, legacyCompanyId);
-  const payload = await post(config, target.holding, target.companyId, `directory/${kind}`, {
+  const payload = await post(config, target.holding, target.companyId, target.userId, `directory/${kind}`, {
     canManage,
   });
   return parseDirectoryRows(payload);
@@ -431,7 +433,7 @@ export async function nativeRole(
   if (testReader) return testReader.role(actor, id, legacyCompanyId);
   const config = configuration();
   const target = selectTarget(config, actor, legacyCompanyId);
-  const payload = await post(config, target.holding, target.companyId, `role/${encodeURIComponent(id)}`, {});
+  const payload = await post(config, target.holding, target.companyId, target.userId, `role/${encodeURIComponent(id)}`, {});
   if (!object(payload) || !("role" in payload))
     return unavailable("The native role reply was invalid.");
   return payload.role === null ? null : parseRole(payload.role);
@@ -445,7 +447,7 @@ export async function nativeRoleIds(
   if (testReader) return testReader.roleIds(actor, legacyCompanyId);
   const config = configuration();
   const target = selectTarget(config, actor, legacyCompanyId);
-  const payload = await post(config, target.holding, target.companyId, "role-ids", {});
+  const payload = await post(config, target.holding, target.companyId, target.userId, "role-ids", {});
   if (!object(payload) || !Array.isArray(payload.ids) || payload.ids.length > MAX_IDS || payload.ids.some((id) => !bounded(id)))
     return unavailable("The native role reply was invalid.");
   return payload.ids as string[];

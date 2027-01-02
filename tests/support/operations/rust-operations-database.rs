@@ -18,6 +18,22 @@ where
     F: FnOnce(DatabasePool) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    with_database_port(max_connections, test).await
+}
+
+pub async fn with_staff_work_database<F, Fut>(max_connections: u32, test: F)
+where
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    with_database_port(max_connections, test).await
+}
+
+async fn with_database_port<F, Fut>(max_connections: u32, test: F)
+where
+    F: FnOnce(DatabasePool) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
     let admin_url = std::env::var("ERPX_TEST_ADMIN_URL")
         .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
     let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
@@ -27,8 +43,8 @@ where
     );
     assert_eq!(
         admin_options.get_port(),
-        5432,
-        "only existing shared PostgreSQL port is authorized"
+        49152,
+        "only disposable test PostgreSQL port is authorized"
     );
     assert_eq!(admin_options.get_database(), Some("postgres"));
     assert_eq!(admin_options.get_username(), "erpx_test_admin");

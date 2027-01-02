@@ -46,7 +46,6 @@ use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use sqlx::{PgConnection, Row};
-use std::future::Future;
 
 type TxResult<T> = Result<T, PgTransactionError<BusinessError>>;
 
@@ -226,8 +225,7 @@ pub async fn initialize_legacy_approvals_for_list<P: ExpensePurchasedReadPorts>(
     for id in legacy_init_ids_for_list(&ids) {
         ports
             .initialize_legacy_approval(connection, actor, &id)
-            .await
-            .map_err(PgTransactionError::from)?;
+            .await?;
     }
     Ok(())
 }
@@ -244,8 +242,7 @@ pub async fn initialize_legacy_approval_for_get<P: ExpensePurchasedReadPorts>(
     if legacy_init_needed_for_get(expense_is_legacy(connection, company_id, id).await?) {
         ports
             .initialize_legacy_approval(connection, actor, id)
-            .await
-            .map_err(PgTransactionError::from)?;
+            .await?;
     }
     Ok(())
 }
@@ -295,8 +292,7 @@ pub(crate) async fn with_expense_purchased_read_with_mode<R, P: ExpensePurchased
     // 4. Deferred-effects flush (composition-bound finance flush).
     ports
         .flush_deferred_effects(connection)
-        .await
-        .map_err(PgTransactionError::from)?;
+        .await?;
     // 5. Authority recheck.
     let after = expense_purchase_authority_image(connection, actor).await?;
     if after.as_deref() != Some(before.as_str()) {

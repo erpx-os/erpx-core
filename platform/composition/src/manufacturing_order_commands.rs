@@ -18,7 +18,10 @@ use erpx_files_server::public::business_evidence::{
 use erpx_finance_server::public::{
     FinanceActor, FinanceCollation, JournalAuthority, JournalDraft, JournalError, JournalStatus,
     PgJournalPreparation, PgJournalStore, embedded_currency_rules,
-    money_snapshot::{MoneySnapshotInput, PreparedMoneySnapshot, prepare_money_snapshot},
+    money_snapshot::{
+        MoneySnapshotInput, PreparedMoneySnapshot, lock_money_snapshot_sources,
+        prepare_money_snapshot,
+    },
     prepare_journal,
 };
 use erpx_identity_access_server::public::{
@@ -34,12 +37,17 @@ use erpx_manufacturing_server::public::lots::{
     OutputLotRequest, PgManufacturingLots, TrackingMode, plan_material_lots, plan_output_lots,
     post_material_lots, post_output_lots, scaled_amount,
 };
+use erpx_manufacturing_server::public::production_order_command::{
+    ProductionOrderActor, ProductionOrderPostingFuture, ProductionOrderReportPostingPort,
+    ReportPostingPrepared, ReportPostingRequest,
+};
 use erpx_records_server::public::business_evidence::{
     BusinessEvidenceRequest, prepare_business_evidence,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
+    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
+    IdentifierSource, RecordId, TimestampMillis, UserId,
 };
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandJson, CommandOutcome, PgCommandAuthority,
@@ -51,6 +59,10 @@ use sqlx::{PgConnection, Row};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
+
+#[cfg(test)]
+#[path = "../../../tests/support/rust-postgres.rs"]
+mod fixture;
 
 const ISSUE_CAPABILITIES: &[&str] = &[
     "manufacturing.execution",
@@ -77,6 +89,18 @@ const SCRAP_CAPABILITIES: &[&str] = &[
     "manufacturing.costs",
     "finance.production-costing",
 ];
+const CANCEL_REVERSAL_CAPABILITIES: &[&str] = &[
+    "manufacturing.costs",
+    "finance.production-costing",
+];
+
+fn cancel_reversal_capabilities(status: &str, total: i64) -> Option<&'static [&'static str]> {
+    if status == "in_progress" && total > 0 {
+        Some(CANCEL_REVERSAL_CAPABILITIES)
+    } else {
+        None
+    }
+}
 
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
@@ -116,20 +140,36 @@ fn utc_date(ms: i64) -> String {
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    value.is_ascii()
-        && bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-        && value[5..7]
-            .parse::<u8>()
-            .is_ok_and(|month| (1..=12).contains(&month))
-        && value[8..10]
-            .parse::<u8>()
-            .is_ok_and(|day| (1..=31).contains(&day))
+    if !value.is_ascii() || bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits =
+        |range: std::ops::Range<usize>| value[range].bytes().all(|byte| byte.is_ascii_digit());
+    if !(digits(0..4) && digits(5..7) && digits(8..10)) {
+        return false;
+    }
+    let year: i64 = value[0..4].parse().unwrap_or(0);
+    let month: u32 = value[5..7].parse().unwrap_or(0);
+    let day: u32 = value[8..10].parse().unwrap_or(0);
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    day <= days[(month - 1) as usize]
 }
 
 fn decimal_minor(value: i64) -> String {
@@ -272,6 +312,29 @@ impl ManufacturingOrderInput {
                 "Select at most five hundred output lots.",
             ));
         }
+        if action == ManufacturingOrderAction::PassQc {
+            let identity_invalid = |identity: &Option<String>| {
+                identity.as_deref().is_some_and(|text| {
+                    let trimmed = text.trim();
+                    trimmed.is_empty() || trimmed.chars().count() > 120
+                })
+            };
+            for allocation in &self.output_lot_allocations {
+                let invalid_expiry = allocation
+                    .expiry_date
+                    .as_deref()
+                    .is_some_and(|expiry| !valid_date(expiry));
+                if identity_invalid(&allocation.lot_code)
+                    || identity_invalid(&allocation.serial_number)
+                    || invalid_expiry
+                {
+                    return Err(invalid(
+                        "MANUFACTURING_LOT_INVALID",
+                        "Select output lot codes and quantities.",
+                    ));
+                }
+            }
+        }
         if action == ManufacturingOrderAction::Cancel
             && (!self.material_lot_allocations.is_empty()
                 || !self.output_lot_allocations.is_empty())
@@ -313,8 +376,8 @@ impl ManufacturingOrderInput {
             .map(|allocation| {
                 erpx_manufacturing_server::public::lots::parse_output_allocation(
                     &allocation.quantity,
-                    allocation.lot_code.as_deref(),
-                    allocation.serial_number.as_deref(),
+                    allocation.lot_code.as_deref().map(str::trim),
+                    allocation.serial_number.as_deref().map(str::trim),
                     allocation.expiry_date.as_deref(),
                 )
                 .ok_or_else(|| {
@@ -371,6 +434,7 @@ impl HoldingWorkSourcePreparation for OrderSources {
             .execute(&mut *c)
             .await?;
             lock_business_evidence_sources(c).await?;
+            lock_money_snapshot_sources(c).await?;
             Ok(())
         })
     }
@@ -504,6 +568,60 @@ struct IssueLinePlan {
     value_minor: i64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ReturnLinePlan {
+    product_id: String,
+    quantity_milli: i64,
+    value_minor: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LotReturnPlan {
+    product_id: String,
+    lot_id: String,
+    quantity_milli: i64,
+    value_minor: i64,
+}
+
+fn plan_cancel_return(
+    issue_moves: &[(String, i64, i64)],
+    material_cost_minor: i64,
+) -> Result<Vec<ReturnLinePlan>, Error> {
+    let changed = || {
+        conflict(
+            "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+            "Issued material changed. Reload and retry.",
+        )
+    };
+    let mut plans = Vec::with_capacity(issue_moves.len());
+    let mut total = 0_i64;
+    for (product_id, quantity_milli, value_minor) in issue_moves {
+        if product_id.is_empty() || *quantity_milli >= 0 || *value_minor > 0 {
+            return Err(changed().into());
+        }
+        let quantity = quantity_milli.checked_neg().ok_or_else(changed)?;
+        let value = value_minor.checked_neg().ok_or_else(changed)?;
+        total = total.checked_add(value).ok_or_else(changed)?;
+        plans.push(ReturnLinePlan {
+            product_id: product_id.clone(),
+            quantity_milli: quantity,
+            value_minor: value,
+        });
+    }
+    if total != material_cost_minor {
+        return Err(changed().into());
+    }
+    Ok(plans)
+}
+
+fn issue_stock_version(prepared: i64, current: i64) -> Option<i64> {
+    if current == prepared || prepared.checked_add(1) == Some(current) {
+        Some(current)
+    } else {
+        None
+    }
+}
+
 async fn read_order(
     c: &mut PgConnection,
     company: &str,
@@ -572,6 +690,8 @@ struct ApprovedProfile {
     chart_id: String,
     inventory_account_id: String,
     wip_account_id: String,
+    labor_account_id: String,
+    overhead_account_id: String,
     scrap_account_id: String,
     version: i64,
     currency: String,
@@ -599,6 +719,8 @@ async fn read_approved_profile(
             chart_id: row.try_get("chart_id")?,
             inventory_account_id: row.try_get("inventory_account_id")?,
             wip_account_id: row.try_get("wip_account_id")?,
+            labor_account_id: row.try_get("labor_account_id")?,
+            overhead_account_id: row.try_get("overhead_account_id")?,
             scrap_account_id: row.try_get("scrap_account_id")?,
             version: row.try_get("version")?,
             currency: row.try_get("currency")?,
@@ -765,8 +887,6 @@ fn journal_lines(
                 "WIP relieved at independent disposition",
             );
         }
-        // Cancellation releases reservations and capacity only; it posts no
-        // accounting journal, matching the retained TS transition.
         ManufacturingOrderAction::Scrap => {
             add(
                 &mut lines,
@@ -783,9 +903,22 @@ fn journal_lines(
                 "WIP relieved at independent disposition",
             );
         }
-        // Cancellation releases reservations and capacity only; it posts no
-        // accounting journal, matching the retained TS transition.
-        ManufacturingOrderAction::Cancel => {}
+        ManufacturingOrderAction::Cancel => {
+            add(
+                &mut lines,
+                &profile.inventory_account_id,
+                total,
+                0,
+                "Materials returned from cancelled run",
+            );
+            add(
+                &mut lines,
+                &profile.wip_account_id,
+                0,
+                material,
+                "WIP relieved at cancelled run",
+            );
+        }
     }
     lines
 }
@@ -801,6 +934,8 @@ struct OrderEffects<'a, C> {
     order: Option<OrderFacts>,
     lines: Vec<LineFacts>,
     issue_plan: Vec<IssueLinePlan>,
+    returns: Vec<ReturnLinePlan>,
+    lot_returns: Vec<LotReturnPlan>,
     profile: Option<ApprovedProfile>,
     entry_date: String,
     journal: Option<erpx_finance_server::public::JournalPreparation>,
@@ -825,6 +960,8 @@ fn evidence_binding(
         command_id: key.to_owned(),
         binding_type: "manufacturing_pass-qc".into(),
         binding_id: format!("mfg-event-{key}"),
+        linked_transit_id: None,
+        linked_transit_version: None,
     })
 }
 
@@ -911,7 +1048,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     journal = Some(
                         prepare_order_journal(
                             c,
-                            self.current,
+                            &finance_actor(self.current),
                             self.clock,
                             self.request,
                             &entry_date,
@@ -953,38 +1090,191 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.entry_date = entry_date;
                 self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
             ManufacturingOrderAction::Cancel => {
-                if !["planned", "reserved"].contains(&order.status.as_str()) {
+                if !["planned", "reserved", "in_progress"].contains(&order.status.as_str()) {
                     return Err(conflict(
                         "INVALID_MANUFACTURING_TRANSITION",
-                        "Only an unissued order can be cancelled.",
+                        "Only an unissued order or a released in-progress order can be cancelled.",
                     )
                     .into());
                 }
-                // The released reservation rows and the Planning capacity rows
-                // are taken in `apply` inside the same owner transaction. No
-                // journal, lot profile or evidence binding is required here.
+                if order.status == "in_progress" {
+                    if order.reported_output_milli.unwrap_or(0) != 0
+                        || order.labor_cost_minor != 0
+                        || order.overhead_cost_minor != 0
+                    {
+                        return Err(conflict(
+                            "INVALID_MANUFACTURING_TRANSITION",
+                            "Only a released order without reported output can be cancelled with materials returned.",
+                        )
+                        .into());
+                    }
+                    let returned: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM manufacturing_inventory_moves \
+                         WHERE order_id=$1 AND phase='return')",
+                    )
+                    .bind(self.id)
+                    .fetch_one(&mut *c)
+                    .await?;
+                    if returned {
+                        return Err(conflict(
+                            "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+                            "Issued material changed. Reload and retry.",
+                        )
+                        .into());
+                    }
+                    let rows = sqlx::query(
+                        "SELECT product_id,quantity_milli,value_minor \
+                         FROM manufacturing_inventory_moves \
+                         WHERE order_id=$1 AND phase='issue' ORDER BY product_id",
+                    )
+                    .bind(self.id)
+                    .fetch_all(&mut *c)
+                    .await?;
+                    let issue_moves: Vec<(String, i64, i64)> = rows
+                        .into_iter()
+                        .map(|row| {
+                            Ok::<_, Error>((
+                                row.try_get("product_id")?,
+                                row.try_get("quantity_milli")?,
+                                row.try_get("value_minor")?,
+                            ))
+                        })
+                        .collect::<Result<_, _>>()?;
+                    let returns = plan_cancel_return(&issue_moves, order.material_cost_minor)?;
+                    let total: i64 = returns.iter().map(|line| line.value_minor).sum();
+                    if let Some(capabilities) = cancel_reversal_capabilities(&order.status, total) {
+                        let mode = manufacturing_purchase_mode()?;
+                        if mode != PackageEnforcementMode::Disabled {
+                            let catalogue = current_package_catalogue()?;
+                            let mut reader = PgCompanyPurchaseReader::new(
+                                self.current.holding_id().clone(),
+                                self.company.clone(),
+                                &mut *c,
+                                &catalogue,
+                            );
+                            reader
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: capabilities
+                                            .iter()
+                                            .map(|capability| (*capability).to_owned())
+                                            .collect(),
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        mode,
+                                    },
+                                    self.clock.now(),
+                                )
+                                .await?
+                                .require_allowed()?;
+                        }
+                    }
+                    let lot_rows = sqlx::query(
+                        "SELECT product_id,lot_id,quantity_milli,value_minor \
+                         FROM manufacturing_material_lot_issues WHERE order_id=$1 \
+                         ORDER BY product_id,lot_id",
+                    )
+                    .bind(self.id)
+                    .fetch_all(&mut *c)
+                    .await?;
+                    let lot_returns: Vec<LotReturnPlan> = lot_rows
+                        .into_iter()
+                        .map(|row| {
+                            Ok::<_, Error>(LotReturnPlan {
+                                product_id: row.try_get("product_id")?,
+                                lot_id: row.try_get("lot_id")?,
+                                quantity_milli: row.try_get("quantity_milli")?,
+                                value_minor: row.try_get("value_minor")?,
+                            })
+                        })
+                        .collect::<Result<_, _>>()?;
+                    for lot_return in &lot_returns {
+                        let returnable: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM inventory_lots \
+                             WHERE id=$1 AND status IN ('active', 'depleted'))",
+                        )
+                        .bind(&lot_return.lot_id)
+                        .fetch_one(&mut *c)
+                        .await?;
+                        if !returnable {
+                            return Err(conflict(
+                                "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+                                "Issued material changed. Reload and retry.",
+                            )
+                            .into());
+                        }
+                    }
+                    if total > 0 {
+                        let profile = read_approved_profile(c, self.company.as_str()).await?;
+                        functional_currency_guard(
+                            c,
+                            self.company.as_str(),
+                            &profile.chart_id,
+                            &profile.inventory_account_id,
+                        )
+                        .await?;
+                        let period = read_period(c, self.company.as_str(), &entry_date).await?;
+                        let lines =
+                            journal_lines(&profile, ManufacturingOrderAction::Cancel, total, total);
+                        journal = Some(
+                            prepare_order_journal(
+                                c,
+                                &finance_actor(self.current),
+                                self.clock,
+                                self.request,
+                                &entry_date,
+                                &period,
+                                &profile,
+                                "cancel",
+                                next,
+                                lines,
+                            )
+                            .await?,
+                        );
+                        self.money.push(
+                            prepare_money_snapshot(
+                                c,
+                                self.company,
+                                MoneySnapshotInput {
+                                    source_type: "manufacturing_cost_movement".into(),
+                                    source_id: format!("mfg-movement-{}-0", self.request.key),
+                                    amount_kind: "material_return".into(),
+                                    transaction_date: entry_date.clone(),
+                                    currency: profile.currency.clone(),
+                                    currency_scale: Some(2),
+                                    amount_units: total,
+                                },
+                                self.clock,
+                            )
+                            .await?,
+                        );
+                        self.profile = Some(profile);
+                    }
+                    self.returns = returns;
+                    self.lot_returns = lot_returns;
+                }
                 let result = ManufacturingOrderResult {
                     id: order.id.clone(),
                     status: self.action.status().into(),
                     version: next,
-                    journal_id: None,
+                    journal_id: journal.as_ref().map(|plan| plan.journal_id().to_owned()),
                 };
                 self.order = Some(order);
                 self.lines = lines;
                 self.entry_date = entry_date;
+                self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
             ManufacturingOrderAction::Issue => {
                 if order.status != "reserved" {
@@ -1132,7 +1422,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     journal = Some(
                         prepare_order_journal(
                             c,
-                            self.current,
+                            &finance_actor(self.current),
                             self.clock,
                             self.request,
                             &entry_date,
@@ -1175,11 +1465,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.entry_date = entry_date;
                 self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
             ManufacturingOrderAction::PassQc => {
                 if order.status != "awaiting_qc" {
@@ -1263,7 +1553,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     journal = Some(
                         prepare_order_journal(
                             c,
-                            self.current,
+                            &finance_actor(self.current),
                             self.clock,
                             self.request,
                             &entry_date,
@@ -1319,11 +1609,11 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 self.entry_date = entry_date;
                 self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
-                return Ok(WorkflowOutput {
+                Ok(WorkflowOutput {
                     version: next,
                     result,
                     event_scope: None,
-                });
+                })
             }
         }
     }
@@ -1349,9 +1639,99 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
             // consumed by Issue. It only releases Planning capacity below.
             ManufacturingOrderAction::Scrap => {}
             ManufacturingOrderAction::Cancel => {
+                if order.status == "in_progress" {
+                    for (index, line) in self.returns.iter().enumerate() {
+                        sqlx::query(
+                            "INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,\
+                             value_minor,version) VALUES($1,$2,$3,$4,1) \
+                             ON CONFLICT(warehouse_id,product_id) DO UPDATE SET \
+                             quantity_milli=commerce_stock.quantity_milli+excluded.quantity_milli,\
+                             value_minor=commerce_stock.value_minor+excluded.value_minor,\
+                             version=commerce_stock.version+1",
+                        )
+                        .bind(&order.warehouse_id)
+                        .bind(&line.product_id)
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .execute(&mut *c)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO manufacturing_inventory_moves(id,order_id,warehouse_id,\
+                             product_id,phase,source_order_version,quantity_milli,value_minor,\
+                             movement_date,created_by,created_at) \
+                             VALUES($1,$2,$3,$4,'return',$5,$6,$7,$8,$9,$10)",
+                        )
+                        .bind(format!("mfg-stock-return-{}-{index}", self.request.key))
+                        .bind(self.id)
+                        .bind(&order.warehouse_id)
+                        .bind(&line.product_id)
+                        .bind(next)
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .bind(&self.entry_date)
+                        .bind(&actor)
+                        .bind(now)
+                        .execute(&mut *c)
+                        .await?;
+                    }
+                    for line in &self.lot_returns {
+                        let balance = sqlx::query(
+                            "UPDATE inventory_lot_balances SET \
+                             quantity_milli=quantity_milli+$1,value_minor=value_minor+$2,\
+                             version=version+1 WHERE lot_id=$3 AND warehouse_id=$4",
+                        )
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .bind(&line.lot_id)
+                        .bind(&order.warehouse_id)
+                        .execute(&mut *c)
+                        .await?;
+                        if balance.rows_affected() != 1 {
+                            return Err(conflict(
+                                "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+                                "Issued material changed. Reload and retry.",
+                            )
+                            .into());
+                        }
+                        sqlx::query(
+                            "UPDATE inventory_lots SET status='active' \
+                             WHERE id=$1 AND status='depleted'",
+                        )
+                        .bind(&line.lot_id)
+                        .execute(&mut *c)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO inventory_lot_moves(id,lot_id,warehouse_id,source_type,\
+                             source_id,quantity_milli,value_minor,movement_date,created_by,created_at) \
+                             VALUES($1,$2,$3,'manufacturing_return',$4,$5,$6,$7,$8,$9)",
+                        )
+                        .bind(format!("mfg-lot-return-{}-{}", self.request.key, line.lot_id))
+                        .bind(&line.lot_id)
+                        .bind(&order.warehouse_id)
+                        .bind(format!("{}:v{}:{}", self.id, next, line.product_id))
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .bind(&self.entry_date)
+                        .bind(&actor)
+                        .bind(now)
+                        .execute(&mut *c)
+                        .await?;
+                    }
+                    let returned_total: i64 =
+                        self.returns.iter().map(|line| line.value_minor).sum();
+                    sqlx::query(
+                        "UPDATE manufacturing_orders SET \
+                         material_cost_minor=material_cost_minor-$1 WHERE id=$2",
+                    )
+                    .bind(returned_total)
+                    .bind(self.id)
+                    .execute(&mut *c)
+                    .await?;
+                }
                 let released = sqlx::query(
                     "UPDATE manufacturing_material_reservations \
-                     SET released_milli=quantity_milli-consumed_milli WHERE order_id=$1",
+                     SET released_milli=quantity_milli-consumed_milli \
+                     WHERE order_id=$1 AND released_milli<>(quantity_milli-consumed_milli)",
                 )
                 .bind(self.id)
                 .execute(&mut *c)
@@ -1383,6 +1763,22 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                         )
                         .into());
                     }
+                    let current_version: Option<i64> = sqlx::query_scalar(
+                        "SELECT version FROM commerce_stock \
+                         WHERE warehouse_id=$1 AND product_id=$2 FOR UPDATE",
+                    )
+                    .bind(&order.warehouse_id)
+                    .bind(&line.product_id)
+                    .fetch_optional(&mut *c)
+                    .await?;
+                    let stock_version = current_version
+                        .and_then(|version| issue_stock_version(line.stock_version, version))
+                        .ok_or_else(|| {
+                            conflict(
+                                "MATERIAL_RESERVATION_REQUIRED",
+                                "Material stock changed. Reload and retry.",
+                            )
+                        })?;
                     let stock = sqlx::query(
                         "UPDATE commerce_stock SET quantity_milli=quantity_milli-$1,\
                          value_minor=value_minor-$2,version=version+1 \
@@ -1393,7 +1789,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                     .bind(line.value_minor)
                     .bind(&order.warehouse_id)
                     .bind(&line.product_id)
-                    .bind(line.stock_version)
+                    .bind(stock_version)
                     .execute(&mut *c)
                     .await?;
                     if stock.rows_affected() != 1 {
@@ -1641,7 +2037,10 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
             }
         }
         let (phase, amount, quantity) = match self.action {
-            ManufacturingOrderAction::Cancel => ("cancel", 0_i64, 0_i64),
+            ManufacturingOrderAction::Cancel => {
+                let returned: i64 = self.returns.iter().map(|line| line.value_minor).sum();
+                ("cancel", returned, 0_i64)
+            }
             ManufacturingOrderAction::Scrap => (
                 "scrap",
                 order
@@ -1667,76 +2066,24 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 order.reported_output_milli.unwrap_or(0),
             ),
         };
-        let journal_id = self
-            .journal
-            .as_ref()
-            .map(|plan| plan.journal_id().to_owned());
-        if amount > 0 {
-            let profile = self.profile.as_ref().ok_or_else(|| {
-                conflict(
-                    "MANUFACTURING_ACCOUNTING_REQUIRED",
-                    "Finance must approve the production account map.",
-                )
-            })?;
-            let journal_id = journal_id.as_deref().ok_or_else(|| {
-                conflict(
-                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
-                    "The production Finance posting is unavailable.",
-                )
-            })?;
-            sqlx::query(
-                "INSERT INTO manufacturing_order_postings(id,company_id,order_id,\
-                 source_order_version,phase,profile_id,profile_version,journal_id,currency,\
-                 amount_minor,account_snapshot_json,created_by,created_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-            )
-            .bind(format!("mfg-posting-{}", self.request.key))
-            .bind(self.company.as_str())
-            .bind(self.id)
-            .bind(next)
-            .bind(phase)
-            .bind(&profile.id)
-            .bind(profile.version)
-            .bind(journal_id)
-            .bind(&profile.currency)
-            .bind(amount)
-            .bind(&profile.account_snapshot)
-            .bind(&actor)
-            .bind(now)
-            .execute(&mut *c)
-            .await
-            .map_err(|_| {
-                conflict(
-                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
-                    "The production posting could not be recorded.",
-                )
-            })?;
-            sqlx::query(
-                "INSERT INTO manufacturing_cost_movements(id,company_id,order_id,\
-                 movement_kind,quantity_milli,amount_minor,journal_id,source_type,\
-                 source_id,occurred_on,version,created_by,created_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,'production_event',$8,$9,1,$10,$11)",
-            )
-            .bind(format!("mfg-movement-{}-0", self.request.key))
-            .bind(self.company.as_str())
-            .bind(self.id)
-            .bind(phase)
-            .bind(quantity)
-            .bind(amount)
-            .bind(journal_id)
-            .bind(format!("mfg-event-{}", self.request.key))
-            .bind(&self.entry_date)
-            .bind(&actor)
-            .bind(now)
-            .execute(&mut *c)
-            .await?;
-        }
-        if let Some(journal) = self.journal.take() {
-            PgJournalStore::new(self.current.holding_id().clone(), self.company.clone(), c)
-                .persist(&journal)
-                .await
-                .map_err(journal_error)?;
-        }
+        let profile = self.profile.as_ref();
+        persist_journal_and_posting(
+            c,
+            self.current.holding_id(),
+            self.company,
+            self.journal.take(),
+            profile,
+            phase,
+            amount,
+            quantity,
+            next,
+            self.request.key.as_str(),
+            self.id,
+            &self.entry_date,
+            &actor,
+            now,
+        )
+        .await?;
         for snapshot in self.money.drain(..) {
             snapshot.persist(&mut *c).await?;
         }
@@ -1820,9 +2167,110 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn persist_journal_and_posting(
+    c: &mut PgConnection,
+    holding_id: &HoldingId,
+    company: &CompanyId,
+    journal: Option<erpx_finance_server::public::JournalPreparation>,
+    profile: Option<&ApprovedProfile>,
+    phase: &str,
+    amount: i64,
+    quantity: i64,
+    next: i64,
+    key: &str,
+    order_id: &str,
+    entry_date: &str,
+    actor: &str,
+    now: i64,
+) -> Result<(), Error> {
+    if let Some(journal) = &journal {
+        PgJournalStore::new(holding_id.clone(), company.clone(), c)
+            .persist(journal)
+            .await
+            .map_err(journal_error)?;
+    }
+    if amount > 0 {
+        let profile = profile.ok_or_else(|| {
+            conflict(
+                "MANUFACTURING_ACCOUNTING_REQUIRED",
+                "Finance must approve the production account map.",
+            )
+        })?;
+        let journal_id = journal.as_ref().map(|plan| plan.journal_id()).ok_or_else(|| {
+            conflict(
+                "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                "The production Finance posting is unavailable.",
+            )
+        })?;
+        sqlx::query(
+            "INSERT INTO manufacturing_order_postings(id,company_id,order_id,\
+             source_order_version,phase,profile_id,profile_version,journal_id,currency,\
+             amount_minor,account_snapshot_json,created_by,created_at) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        )
+        .bind(format!("mfg-posting-{key}"))
+        .bind(company.as_str())
+        .bind(order_id)
+        .bind(next)
+        .bind(phase)
+        .bind(&profile.id)
+        .bind(profile.version)
+        .bind(journal_id)
+        .bind(&profile.currency)
+        .bind(amount)
+        .bind(&profile.account_snapshot)
+        .bind(actor)
+        .bind(now)
+        .execute(&mut *c)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                order_id,
+                phase,
+                sqlstate = ?error
+                    .as_database_error()
+                    .and_then(|db| db.code()),
+                error = %error,
+                "production posting insert failed"
+            );
+            conflict(
+                "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                "The production posting could not be recorded.",
+            )
+        })?;
+        let movement_kind = match phase {
+            "issue" => "material_issue",
+            "cancel" => "material_return",
+            "scrap" => "abnormal_scrap",
+            other => other,
+        };
+        sqlx::query(
+            "INSERT INTO manufacturing_cost_movements(id,company_id,order_id,\
+             movement_kind,quantity_milli,amount_minor,journal_id,source_type,\
+             source_id,occurred_on,version,created_by,created_at) \
+             VALUES($1,$2,$3,$4,$5,$6,$7,'production_event',$8,$9,1,$10,$11)",
+        )
+        .bind(format!("mfg-movement-{key}-0"))
+        .bind(company.as_str())
+        .bind(order_id)
+        .bind(movement_kind)
+        .bind(quantity)
+        .bind(amount)
+        .bind(journal_id)
+        .bind(format!("mfg-event-{key}"))
+        .bind(entry_date)
+        .bind(actor)
+        .bind(now)
+        .execute(&mut *c)
+        .await?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn prepare_order_journal<C: Clock + Sync>(
     c: &mut PgConnection,
-    current: &AuthorizedWorkContext,
+    actor: &FinanceActor,
     clock: &C,
     request: &WorkflowRequest,
     entry_date: &str,
@@ -1832,7 +2280,7 @@ async fn prepare_order_journal<C: Clock + Sync>(
     order_version: i64,
     lines: Vec<erpx_finance_server::public::JournalLineInput>,
 ) -> Result<erpx_finance_server::public::JournalPreparation, Error> {
-    let actor = finance_actor(current);
+    let actor = actor.clone();
     let draft = JournalDraft {
         chart_id: profile.chart_id.clone(),
         period_id: period_id.to_owned(),
@@ -1877,37 +2325,320 @@ async fn prepare_order_journal<C: Clock + Sync>(
     .map_err(journal_error)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ManufacturingOrderAction, utc_date, valid_date};
+struct ReportPostingClock(Arc<dyn Clock + Send + Sync>);
 
-    #[test]
-    fn cancel_action_uses_the_native_owner_contract() {
-        let action = ManufacturingOrderAction::parse("cancel").expect("cancel is native");
-        assert_eq!(action.as_str(), "cancel");
-        assert_eq!(action.status(), "cancelled");
-        assert_eq!(action.permission(), "records.write");
-        assert!(action.capabilities().contains(&"manufacturing.execution"));
-        assert!(action.capabilities().contains(&"inventory.stock-core"));
-        let scrap = ManufacturingOrderAction::parse("scrap").expect("scrap is native");
-        assert_eq!(scrap.as_str(), "scrap");
-        assert_eq!(scrap.status(), "cancelled");
-        assert_eq!(scrap.permission(), "records.review");
-        assert!(scrap.capabilities().contains(&"finance.production-costing"));
+impl Clock for ReportPostingClock {
+    fn now(&self) -> TimestampMillis {
+        self.0.now()
+    }
+}
+
+fn report_journal_lines(
+    profile: &ApprovedProfile,
+    labor: i64,
+    overhead: i64,
+    total: i64,
+) -> Vec<erpx_finance_server::public::JournalLineInput> {
+    let mut lines = Vec::new();
+    fn add(
+        lines: &mut Vec<erpx_finance_server::public::JournalLineInput>,
+        account: &str,
+        debit: i64,
+        credit: i64,
+        description: &str,
+    ) {
+        if debit != 0 || credit != 0 {
+            lines.push(erpx_finance_server::public::JournalLineInput {
+                account_id: account.to_owned(),
+                description: Some(description.to_owned()),
+                debit: decimal_minor(debit),
+                credit: decimal_minor(credit),
+                dimensions: None,
+            });
+        }
+    }
+    add(
+        &mut lines,
+        &profile.wip_account_id,
+        total,
+        0,
+        "Production work in progress",
+    );
+    add(
+        &mut lines,
+        &profile.labor_account_id,
+        0,
+        labor,
+        "Actual labor clearing",
+    );
+    add(
+        &mut lines,
+        &profile.overhead_account_id,
+        0,
+        overhead,
+        "Actual overhead clearing",
+    );
+    lines
+}
+
+const REPORT_PERIOD_SQL: &str = "SELECT id FROM finance_periods WHERE company_id=$1 AND state='open' AND start_date<=$2 AND end_date>=$2 ORDER BY start_date DESC,id LIMIT 1";
+
+async fn read_report_period(
+    c: &mut PgConnection,
+    company: &str,
+    entry_date: &str,
+) -> Result<String, Error> {
+    let period: Option<String> = sqlx::query_scalar(REPORT_PERIOD_SQL)
+    .bind(company)
+    .bind(entry_date)
+    .fetch_optional(&mut *c)
+    .await?;
+    match period {
+        Some(period) => Ok(period),
+        None => Err(invalid(
+            "MANUFACTURING_PERIOD_REQUIRED",
+            "Open a Finance period covering the production entry date.",
+        )
+        .into()),
+    }
+}
+
+fn report_workflow_request(request: &ReportPostingRequest) -> Result<WorkflowRequest, Error> {
+    Ok(WorkflowRequest {
+        key: request.key.clone(),
+        operation: "manufacturing.order.report".to_owned(),
+        record_id: request.order_id.clone(),
+        input: CommandJson::from_serializable(&json!({
+            "orderId": request.order_id,
+            "orderVersion": request.order_version,
+        }))?,
+    })
+}
+
+pub struct ManufacturingReportPostingPort {
+    holding_id: HoldingId,
+    clock: ReportPostingClock,
+}
+
+impl ManufacturingReportPostingPort {
+    pub fn new(holding_id: HoldingId, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        Self {
+            holding_id,
+            clock: ReportPostingClock(clock),
+        }
     }
 
-    #[test]
-    fn utc_date_derives_the_retained_iso_day() {
-        assert_eq!(utc_date(0), "1970-01-01");
-        assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
+    fn finance_actor(
+        &self,
+        actor: &ProductionOrderActor,
+        assignment_id: &str,
+    ) -> Result<FinanceActor, Error> {
+        let binding = || {
+            conflict(
+                "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                "The production Finance posting is unavailable.",
+            )
+        };
+        Ok(FinanceActor {
+            holding_id: self.holding_id.clone(),
+            company_id: actor.company_id.clone(),
+            user_id: UserId::new(actor.user_id.clone()).map_err(|_| binding())?,
+            assignment_id: AssignmentId::new(assignment_id.to_owned())
+                .map_err(|_| binding())?,
+        })
+    }
+}
+
+impl ProductionOrderReportPostingPort for ManufacturingReportPostingPort {
+    fn prepare_report<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        assignment_id: &'a str,
+        request: &'a ReportPostingRequest,
+    ) -> ProductionOrderPostingFuture<'a, Option<ReportPostingPrepared>> {
+        Box::pin(async move {
+            let total = request.total().ok_or_else(|| {
+                invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+            })?;
+            if request.labor_minor < 0 || request.overhead_minor < 0 {
+                return Err(invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+                .into());
+            }
+            if total == 0 {
+                return Ok(None);
+            }
+            let profile = read_approved_profile(connection, actor.company_id.as_str()).await?;
+            let period =
+                read_report_period(connection, actor.company_id.as_str(), &request.entry_date)
+                    .await?;
+            let finance_actor = self.finance_actor(actor, assignment_id)?;
+            let workflow_request = report_workflow_request(request)?;
+            let lines = report_journal_lines(
+                &profile,
+                request.labor_minor,
+                request.overhead_minor,
+                total,
+            );
+            let prepared = prepare_order_journal(
+                connection,
+                &finance_actor,
+                &self.clock,
+                &workflow_request,
+                &request.entry_date,
+                &period,
+                &profile,
+                "report",
+                request.order_version,
+                lines,
+            )
+            .await?;
+            Ok(Some(ReportPostingPrepared {
+                journal_id: prepared.journal_id().to_owned(),
+                request: request.clone(),
+            }))
+        })
     }
 
-    #[test]
-    fn entry_date_validation_rejects_malformed_dates() {
-        assert!(valid_date("2026-11-13"));
-        assert!(!valid_date("2026-13-13"));
-        assert!(!valid_date("2026-11-3"));
-        assert!(!valid_date("13/11/2026"));
+    fn persist_report<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        actor: &'a ProductionOrderActor,
+        assignment_id: &'a str,
+        prepared: &'a ReportPostingPrepared,
+    ) -> ProductionOrderPostingFuture<'a, ()> {
+        Box::pin(async move {
+            let request = &prepared.request;
+            let total = request.total().ok_or_else(|| {
+                invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+            })?;
+            if total <= 0 || request.labor_minor < 0 || request.overhead_minor < 0 {
+                return Err(invalid(
+                    "MONEY_OVERFLOW",
+                    "Production costs exceed ledger precision.",
+                )
+                .into());
+            }
+            lock_money_snapshot_sources(connection).await?;
+            let profile = read_approved_profile(connection, actor.company_id.as_str()).await?;
+            let period =
+                read_report_period(connection, actor.company_id.as_str(), &request.entry_date)
+                    .await?;
+            let finance_actor = self.finance_actor(actor, assignment_id)?;
+            let workflow_request = report_workflow_request(request)?;
+            let lines = report_journal_lines(
+                &profile,
+                request.labor_minor,
+                request.overhead_minor,
+                total,
+            );
+            let journal = prepare_order_journal(
+                connection,
+                &finance_actor,
+                &self.clock,
+                &workflow_request,
+                &request.entry_date,
+                &period,
+                &profile,
+                "report",
+                request.order_version,
+                lines,
+            )
+            .await?;
+            if journal.journal_id() != prepared.journal_id.as_str() {
+                return Err(conflict(
+                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                    "The production Finance posting is unavailable.",
+                )
+                .into());
+            }
+            PgJournalStore::new(self.holding_id.clone(), actor.company_id.clone(), connection)
+                .persist(&journal)
+                .await
+                .map_err(journal_error)?;
+            let now = self.clock.now().get();
+            sqlx::query(
+                "INSERT INTO manufacturing_order_postings(id,company_id,order_id,source_order_version,phase,profile_id,profile_version,journal_id,currency,amount_minor,account_snapshot_json,created_by,created_at) VALUES($1,$2,$3,$4,'report',$5,$6,$7,$8,$9,$10,$11,$12)",
+            )
+            .bind(format!("mfg-posting-{}", request.key))
+            .bind(actor.company_id.as_str())
+            .bind(&request.order_id)
+            .bind(request.order_version)
+            .bind(&profile.id)
+            .bind(profile.version)
+            .bind(prepared.journal_id.as_str())
+            .bind(&profile.currency)
+            .bind(total)
+            .bind(&profile.account_snapshot)
+            .bind(&actor.user_id)
+            .bind(now)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    order_id = request.order_id.as_str(),
+                    phase = "report",
+                    sqlstate = ?error.as_database_error().and_then(|db| db.code()),
+                    error = %error,
+                    "production posting insert failed"
+                );
+                conflict(
+                    "MANUFACTURING_FINANCE_BINDING_REQUIRED",
+                    "The production posting could not be recorded.",
+                )
+            })?;
+            for (n, (kind, amount)) in [
+                ("labor", request.labor_minor),
+                ("overhead", request.overhead_minor),
+            ]
+            .into_iter()
+            .filter(|(_, amount)| *amount > 0)
+            .enumerate()
+            {
+                let movement_id = format!("mfg-movement-{}-{n}", request.key);
+                sqlx::query(
+                    "INSERT INTO manufacturing_cost_movements(id,company_id,order_id,movement_kind,quantity_milli,amount_minor,journal_id,source_type,source_id,occurred_on,version,created_by,created_at) VALUES($1,$2,$3,$4,0,$5,$6,'production_event',$7,$8,1,$9,$10)",
+                )
+                .bind(&movement_id)
+                .bind(actor.company_id.as_str())
+                .bind(&request.order_id)
+                .bind(kind)
+                .bind(amount)
+                .bind(prepared.journal_id.as_str())
+                .bind(format!("mfg-event-{}", request.key))
+                .bind(&request.entry_date)
+                .bind(&actor.user_id)
+                .bind(now)
+                .execute(&mut *connection)
+                .await?;
+                let snapshot = prepare_money_snapshot(
+                    connection,
+                    &actor.company_id,
+                    MoneySnapshotInput {
+                        source_type: "manufacturing_cost_movement".to_owned(),
+                        source_id: movement_id,
+                        amount_kind: kind.to_owned(),
+                        transaction_date: request.entry_date.clone(),
+                        currency: profile.currency.clone(),
+                        currency_scale: Some(2),
+                        amount_units: amount,
+                    },
+                    &self.clock,
+                )
+                .await?;
+                snapshot.persist(&mut *connection).await?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -2033,6 +2764,8 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
                             order: None,
                             lines: Vec::new(),
                             issue_plan: Vec::new(),
+                            returns: Vec::new(),
+                            lot_returns: Vec::new(),
                             profile: None,
                             entry_date: String::new(),
                             journal: None,
@@ -2057,5 +2790,359 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
                 },
             )
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ManufacturingOrderAction, ManufacturingOrderInput, REPORT_PERIOD_SQL, WireOutputAllocation,
+        issue_stock_version, utc_date, valid_date,
+    };
+
+    #[test]
+    fn cancel_action_uses_the_native_owner_contract() {
+        let action = ManufacturingOrderAction::parse("cancel").expect("cancel is native");
+        assert_eq!(action.as_str(), "cancel");
+        assert_eq!(action.status(), "cancelled");
+        assert_eq!(action.permission(), "records.write");
+        assert!(action.capabilities().contains(&"manufacturing.execution"));
+        assert!(action.capabilities().contains(&"inventory.stock-core"));
+        assert!(!action.capabilities().contains(&"manufacturing.costs"));
+        assert!(!action.capabilities().contains(&"finance.production-costing"));
+        let scrap = ManufacturingOrderAction::parse("scrap").expect("scrap is native");
+        assert_eq!(scrap.as_str(), "scrap");
+        assert_eq!(scrap.status(), "cancelled");
+        assert_eq!(scrap.permission(), "records.review");
+        assert!(scrap.capabilities().contains(&"finance.production-costing"));
+    }
+
+    #[test]
+    fn utc_date_derives_the_retained_iso_day() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn cancel_return_plan_reverses_issue_moves() {
+        use super::{plan_cancel_return, ReturnLinePlan};
+        let moves = vec![
+            ("mat-1".to_owned(), -2_000_i64, -1_000_i64),
+            ("mat-2".to_owned(), -500_i64, -250_i64),
+        ];
+        assert_eq!(
+            plan_cancel_return(&moves, 1_250).expect("return plan"),
+            vec![
+                ReturnLinePlan {
+                    product_id: "mat-1".to_owned(),
+                    quantity_milli: 2_000,
+                    value_minor: 1_000,
+                },
+                ReturnLinePlan {
+                    product_id: "mat-2".to_owned(),
+                    quantity_milli: 500,
+                    value_minor: 250,
+                },
+            ]
+        );
+        assert!(plan_cancel_return(&moves, 1_000).is_err());
+        assert!(plan_cancel_return(&moves, 0).is_err());
+        assert!(plan_cancel_return(&[], 0).expect("empty return").is_empty());
+        assert!(plan_cancel_return(&[], 1).is_err());
+        assert!(plan_cancel_return(&[("mat-1".to_owned(), 2_000, -1_000)], 1_000).is_err());
+        assert!(plan_cancel_return(&[("".to_owned(), -2_000, -1_000)], 1_000).is_err());
+        assert!(plan_cancel_return(&[("mat-1".to_owned(), -2_000, 1_000)], 0).is_err());
+    }
+
+    #[test]
+    fn cancel_journal_returns_materials_from_wip() {
+        use super::{journal_lines, ApprovedProfile, ManufacturingOrderAction};
+        let profile = ApprovedProfile {
+            id: "profile-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            inventory_account_id: "acct-inv".to_owned(),
+            wip_account_id: "acct-wip".to_owned(),
+            labor_account_id: "acct-lab".to_owned(),
+            overhead_account_id: "acct-ovh".to_owned(),
+            scrap_account_id: "acct-scr".to_owned(),
+            version: 2,
+            currency: "THB".to_owned(),
+            account_snapshot: "{}".to_owned(),
+        };
+        let lines = journal_lines(&profile, ManufacturingOrderAction::Cancel, 700, 700);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].account_id, "acct-inv");
+        assert_eq!(lines[0].debit, "7.00");
+        assert_eq!(lines[0].credit, "0.00");
+        assert_eq!(lines[1].account_id, "acct-wip");
+        assert_eq!(lines[1].debit, "0.00");
+        assert_eq!(lines[1].credit, "7.00");
+        assert!(journal_lines(&profile, ManufacturingOrderAction::Cancel, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn cancel_reversal_requires_finance_capabilities_only_for_released_reversal() {
+        use super::{CANCEL_REVERSAL_CAPABILITIES, cancel_reversal_capabilities};
+        assert_eq!(cancel_reversal_capabilities("planned", 1), None);
+        assert_eq!(cancel_reversal_capabilities("reserved", 1), None);
+        assert_eq!(cancel_reversal_capabilities("planned", 0), None);
+        assert_eq!(cancel_reversal_capabilities("reserved", 0), None);
+        assert_eq!(cancel_reversal_capabilities("in_progress", 0), None);
+        assert_eq!(cancel_reversal_capabilities("in_progress", -1), None);
+        assert_eq!(
+            cancel_reversal_capabilities("in_progress", 1),
+            Some(CANCEL_REVERSAL_CAPABILITIES)
+        );
+        assert_eq!(CANCEL_REVERSAL_CAPABILITIES.len(), 2);
+        assert!(CANCEL_REVERSAL_CAPABILITIES.contains(&"manufacturing.costs"));
+        assert!(CANCEL_REVERSAL_CAPABILITIES.contains(&"finance.production-costing"));
+    }
+
+    #[test]
+    fn issue_stock_version_allows_only_the_consume_trigger_bump() {
+        assert_eq!(issue_stock_version(2, 2), Some(2));
+        assert_eq!(issue_stock_version(2, 3), Some(3));
+        assert_eq!(issue_stock_version(2, 4), None);
+        assert_eq!(issue_stock_version(2, 1), None);
+        assert_eq!(issue_stock_version(i64::MAX, i64::MAX), Some(i64::MAX));
+        assert_eq!(issue_stock_version(i64::MAX, i64::MIN), None);
+    }
+
+    struct FixedClock(erpx_platform_shared_server::public::TimestampMillis);
+
+    impl erpx_platform_shared_server::public::Clock for FixedClock {
+        fn now(&self) -> erpx_platform_shared_server::public::TimestampMillis {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_issue_posting_persists_journal_posting_movement_and_snapshot() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            eprintln!("skipping issue posting Postgres: ERPX_TEST_ADMIN_URL absent");
+            return;
+        }
+        super::fixture::with_database(2, |pool| async move {
+            use erpx_platform_runtime_server::public::postgres::{
+                MigrationTrack, load_migrations, migrate_database,
+            };
+            use sqlx::Connection;
+            let root =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let files = load_migrations(root, MigrationTrack::HoldingWrite)
+                .await
+                .unwrap();
+            migrate_database(&pool, MigrationTrack::HoldingWrite, &files)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES('chart-1','company-1','Main','THB','accrual','user-1',0,0); \
+                 INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,created_at,updated_at) VALUES('acct-inv','company-1','chart-1','1001','Inventory','asset','THB',0,0),('acct-wip','company-1','chart-1','1002','WIP','asset','THB',0,0),('acct-lab','company-1','chart-1','6001','Labor','expense','THB',0,0),('acct-ovh','company-1','chart-1','6002','Overhead','expense','THB',0,0),('acct-scr','company-1','chart-1','6003','Scrap','expense','THB',0,0); \
+                 INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES('period-1','company-1','December','2026-12-01','2026-12-31',0); \
+                 INSERT INTO manufacturing_accounting_profiles(id,company_id,chart_id,currency,inventory_account_id,wip_account_id,labor_account_id,overhead_account_id,scrap_account_id,status,version,created_by,reviewed_by,created_at,updated_at) VALUES('profile-1','company-1','chart-1','THB','acct-inv','acct-wip','acct-lab','acct-ovh','acct-scr','approved',2,'creator-1','reviewer-1',1,1); \
+                 INSERT INTO commerce_products(id,company_id,sku,name,price_minor) VALUES('out-1','company-1','OUT-1','Output',0),('mat-1','company-1','MAT-1','Material',0); \
+                 INSERT INTO organization_nodes(id,kind,slug,display_name,company_id) VALUES('company-1','company','co','Company','company-1'),('branch-1','branch','main','Main','company-1'); \
+                 INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('wh-1','company-1','branch-1','WH1','Main'); \
+                 INSERT INTO manufacturing_specifications(id,company_id,name,mode,output_product_id,batch_quantity_milli,expected_yield_bps,created_by,created_at,updated_at) VALUES('spec-1','company-1','Spec','bom','out-1',4000,10000,'user-1',1,1); \
+                 INSERT INTO manufacturing_specification_lines(id,specification_id,product_id,quantity_milli,ordinal) VALUES('line-1','spec-1','mat-1',1001,1); \
+                 INSERT INTO planning_scenarios(id,company_id,branch_id,warehouse_id,specification_id,specification_version,demand_quantity_milli,due_date,capacity_minutes,shortages_json,created_by,created_at,updated_at) VALUES('scen-1','company-1','branch-1','wh-1','spec-1',1,10000,'2026-12-31',0,'[]','user-1',1,1); \
+                 INSERT INTO planning_recommendations(id,scenario_id,scenario_version,recommended_quantity_milli,required_minutes,feasible_date,created_by,created_at,updated_at) VALUES('rec-1','scen-1',1,10000,0,'2026-12-31','user-1',1,1); \
+                 INSERT INTO manufacturing_orders(id,company_id,branch_id,warehouse_id,recommendation_id,specification_id,specification_version,planned_quantity_milli,status,created_by,version,created_at,updated_at) VALUES('order-1','company-1','branch-1','wh-1','rec-1','spec-1',1,10000,'reserved','user-1',3,1,1); \
+                 INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) VALUES('wh-1','mat-1',10000,5000,3); \
+                 INSERT INTO manufacturing_material_reservations(id,order_id,warehouse_id,product_id,quantity_milli,consumed_milli,released_milli,expires_at,created_by,created_at) VALUES('res-1','order-1','wh-1','mat-1',2000,0,0,1797788268810,'user-1',1); \
+                 INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at) VALUES('fx-1','company-1','THB','2026-12-20',36,'user-1',1)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let profile = super::read_approved_profile(&mut tx, "company-1")
+                .await
+                .unwrap();
+            super::functional_currency_guard(
+                &mut tx,
+                "company-1",
+                &profile.chart_id,
+                &profile.inventory_account_id,
+            )
+            .await
+            .unwrap();
+            let period = super::read_period(&mut tx, "company-1", "2026-12-20")
+                .await
+                .unwrap();
+            let now = 1797784800000_i64;
+            let clock = FixedClock(
+                erpx_platform_shared_server::public::TimestampMillis::new(now),
+            );
+            let company =
+                erpx_platform_shared_server::public::CompanyId::new("company-1").unwrap();
+            let actor = erpx_finance_server::public::FinanceActor {
+                user_id: erpx_platform_shared_server::public::UserId::new("user-1").unwrap(),
+                holding_id: erpx_platform_shared_server::public::HoldingId::new("holding-1")
+                    .unwrap(),
+                company_id: company.clone(),
+                assignment_id: erpx_platform_shared_server::public::AssignmentId::new(
+                    "assignment-1",
+                )
+                .unwrap(),
+            };
+            let request = erpx_workflow_server::public::commands::WorkflowRequest {
+                key: "fleet763-issue-key".to_owned(),
+                operation: "manufacturing.order.issue".to_owned(),
+                record_id: "order-1".to_owned(),
+                input: erpx_workflow_server::public::commands::CommandJson::from_serializable(
+                    &serde_json::json!({}),
+                )
+                .unwrap(),
+            };
+            let lines = super::journal_lines(
+                &profile,
+                ManufacturingOrderAction::Issue,
+                1000,
+                1000,
+            );
+            let journal = super::prepare_order_journal(
+                &mut tx,
+                &actor,
+                &clock,
+                &request,
+                "2026-12-20",
+                &period,
+                &profile,
+                "issue",
+                4,
+                lines,
+            )
+            .await
+            .unwrap();
+            erpx_finance_server::public::money_snapshot::lock_money_snapshot_sources(&mut tx)
+                .await
+                .unwrap();
+            let snapshot =
+                erpx_finance_server::public::money_snapshot::prepare_money_snapshot(
+                    &mut tx,
+                    &company,
+                    erpx_finance_server::public::money_snapshot::MoneySnapshotInput {
+                        source_type: "manufacturing_cost_movement".to_owned(),
+                        source_id: "mfg-movement-fleet763-issue-key-0".to_owned(),
+                        amount_kind: "material_issue".to_owned(),
+                        transaction_date: "2026-12-20".to_owned(),
+                        currency: "THB".to_owned(),
+                        currency_scale: Some(2),
+                        amount_units: 1000,
+                    },
+                    &clock,
+                )
+                .await
+                .unwrap();
+            super::persist_journal_and_posting(
+                &mut tx,
+                &actor.holding_id,
+                &company,
+                Some(journal),
+                Some(&profile),
+                "issue",
+                1000,
+                0,
+                4,
+                "fleet763-issue-key",
+                "order-1",
+                "2026-12-20",
+                "user-1",
+                now,
+            )
+            .await
+            .unwrap();
+            snapshot.persist(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+            let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM finance_journals WHERE company_id='company-1' AND source_type='manufacturing_issue'),(SELECT count(*) FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company-1' AND j.source_type='manufacturing_issue'),(SELECT count(*) FROM manufacturing_order_postings WHERE order_id='order-1'),(SELECT count(*) FROM manufacturing_cost_movements WHERE order_id='order-1'),(SELECT count(*) FROM money_transaction_snapshots WHERE company_id='company-1' AND source_type='manufacturing_cost_movement')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 2, 1, 1, 1));
+        })
+        .await;
+    }
+
+    #[test]
+    fn entry_date_validation_rejects_malformed_dates() {
+        assert!(valid_date("2026-11-13"));
+        assert!(!valid_date("2026-13-13"));
+        assert!(!valid_date("2026-11-3"));
+        assert!(!valid_date("13/11/2026"));
+        assert!(!valid_date("2026/11/13"));
+        assert!(!valid_date("2026a11b13"));
+        assert!(!valid_date("2026-02-29"));
+        assert!(valid_date("2028-02-29"));
+        assert!(!valid_date("2026-02-30"));
+        assert!(!valid_date("2026-04-31"));
+        assert!(!valid_date("2026-00-10"));
+        assert!(!valid_date("2026-01-00"));
+    }
+
+    #[test]
+    fn pass_qc_output_allocations_follow_the_retained_schema() {
+        let input = |allocation: WireOutputAllocation| ManufacturingOrderInput {
+            expected_version: 1,
+            reason: Some("accept the reported output".into()),
+            entry_date: None,
+            material_lot_allocations: Vec::new(),
+            output_lot_allocations: vec![allocation],
+            attachment_set_ids: Vec::new(),
+        };
+        let allocation = |lot_code: Option<&str>,
+                          serial_number: Option<&str>,
+                          expiry_date: Option<&str>| {
+            WireOutputAllocation {
+                quantity: "1".into(),
+                lot_code: lot_code.map(str::to_owned),
+                serial_number: serial_number.map(str::to_owned),
+                expiry_date: expiry_date.map(str::to_owned),
+            }
+        };
+        let lot121 = "L".repeat(121);
+        let serial121 = "S".repeat(121);
+        for invalid in [
+            allocation(Some("  "), None, None),
+            allocation(Some(lot121.as_str()), None, None),
+            allocation(None, Some(serial121.as_str()), None),
+            allocation(None, None, Some("2027-02-30")),
+            allocation(None, None, Some("2027/03/01")),
+        ] {
+            let error = input(invalid)
+                .validate(ManufacturingOrderAction::PassQc)
+                .unwrap_err();
+            assert_eq!(error.code, "MANUFACTURING_LOT_INVALID");
+        }
+        let lot120 = "L".repeat(120);
+        input(allocation(Some(lot120.as_str()), None, None))
+            .validate(ManufacturingOrderAction::PassQc)
+            .unwrap();
+        let trimmed = input(allocation(
+            Some("  LOT-1  "),
+            Some("  S1 "),
+            Some("2027-03-01"),
+        ));
+        trimmed
+            .validate(ManufacturingOrderAction::PassQc)
+            .unwrap();
+        let parsed = trimmed.output_allocations().unwrap();
+        assert_eq!(parsed[0].lot_code.as_deref(), Some("LOT-1"));
+        assert_eq!(parsed[0].serial_number.as_deref(), Some("S1"));
+        assert_eq!(parsed[0].expiry_date.as_deref(), Some("2027-03-01"));
+    }
+
+    #[test]
+    fn report_period_sql_has_two_params() {
+        assert!(REPORT_PERIOD_SQL.contains("$1"));
+        assert!(REPORT_PERIOD_SQL.contains("$2"));
+        assert!(!REPORT_PERIOD_SQL.contains("$3"));
+        assert_eq!(REPORT_PERIOD_SQL.matches('$').count(), 3);
     }
 }

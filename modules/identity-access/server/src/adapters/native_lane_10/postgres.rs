@@ -23,6 +23,7 @@ pub const SQL_INVITATION_STATUS: &str = "SELECT status FROM account_invitations 
 pub const SQL_INVITATION_BY_TOKEN: &str = "SELECT * FROM account_invitations WHERE token_hash=$1 AND (status='pending' OR (status='accepted' AND accepted_at IS NULL)) AND expires_at>$2";
 pub const SQL_RECOVERY_ACCOUNT_EMAIL: &str = r#"SELECT email FROM "user" WHERE id=$1"#;
 pub const SQL_RECOVERY_LATEST_JOB: &str = "SELECT id FROM account_recovery_delivery_jobs WHERE user_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1";
+pub const SQL_ACTOR_EXISTS: &str = r#"SELECT 1 FROM "user" WHERE id=$1"#;
 
 /// Pre-migration TypeScript statements (`?` placeholders), kept only as the
 /// byte-identical result oracle for the inventory and parity tests.
@@ -211,6 +212,26 @@ impl AccountAccessRead for PgAccountAccessRead {
                     row.map(|row| row.try_get::<String, _>("id").map_err(|_| invalid_result()))
                         .transpose()
                         .map_err(PgTransactionError::Business)
+                })
+            })
+            .await
+            .map_err(persistence)
+        })
+    }
+
+    fn actor_exists<'a>(&'a self, user_id: &'a str) -> AccountAccessReadFuture<'a, bool> {
+        let unit = PgUnitOfWork::new(self.control.clone());
+        let user_id = user_id.to_owned();
+        Box::pin(async move {
+            unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let user_id = user_id.clone();
+                Box::pin(async move {
+                    let row = sqlx::query(SQL_ACTOR_EXISTS)
+                        .bind(user_id.as_str())
+                        .fetch_optional(&mut *connection)
+                        .await
+                        .map_err(|_| unavailable())?;
+                    Ok(row.is_some())
                 })
             })
             .await

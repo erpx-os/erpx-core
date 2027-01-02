@@ -72,7 +72,7 @@ impl ConnectionFields {
             || self
                 .last_error
                 .as_deref()
-                .is_some_and(|value| value.len() > 2048 || value.chars().any(char::is_control))
+                .is_some_and(|value| value.chars().count() > 2048 || value.chars().any(char::is_control))
             || !valid_id(&self.created_by)
             || self.created_at < 0
         {
@@ -100,6 +100,14 @@ pub fn invalid() -> BusinessError {
     BusinessError::invalid(
         "IDENTITY_CONNECTION_READ_REQUEST_INVALID",
         "Use one bounded directory connection read.",
+    )
+}
+
+pub fn forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "IDENTITY_CONNECTION_READ_ACTOR_FORBIDDEN",
+        "The actor is not an active member of this company.",
     )
 }
 
@@ -131,7 +139,7 @@ pub fn unavailable() -> BusinessError {
 pub fn valid_id(value: &str) -> bool {
     RecordId::new(value).is_ok()
         && !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -141,14 +149,14 @@ pub fn valid_id(value: &str) -> bool {
 /// Company for Platform connections, so letters and `_` are accepted too.
 pub fn valid_token(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'*')
 }
 
 fn valid_text(value: &str, max: usize) -> bool {
-    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
 fn valid_provider(value: &str) -> bool {

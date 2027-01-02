@@ -163,3 +163,36 @@ async fn target_version_and_compatibility_gates_use_real_current_rows() {
         tx.rollback().await.unwrap();
     }).await;
 }
+#[tokio::test]
+async fn wrong_company_history_cannot_supply_attachment_proof() {
+    use erpx_files_server::public::count_history_attachment_sources::{
+        inspect_count_history_attachment_sources, lock_count_history_attachment_sources,
+    };
+    fixture::with_database(3, |p| async move {
+        setup(&p).await;
+        let mut tx = begin(&p).await;
+        lock_count_history_attachment_sources(&mut tx).await.unwrap();
+        let files = inspect_count_history_attachment_sources(&mut tx).await.unwrap();
+        sqlx::raw_sql("INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,state,created_by,created_at,updated_at,bound_at,bound_command_id) VALUES('foreign-set','other-company','stock_count','count','action','submit','count_sheet',1,1,'internal','{}','bound','user',3,3,3,'foreign-command'); INSERT INTO attachment_events(id,company_id,set_id,actor_id,action,details_json,created_at) VALUES('foreign-event','other-company','foreign-set','user','set.bound','{\"bindingId\":\"count\",\"bindingType\":\"stock_count_submission\"}',3)").execute(&mut *tx).await.unwrap();
+        let ids = vec!["set-a".to_string(), "set-b".to_string(), "foreign-set".to_string()];
+        let targets = read_count_binding_target_types(&mut tx, &CompanyId::new("company").unwrap(), &ids).await.unwrap();
+        assert_eq!(targets, vec![("set-a".to_string(), "stock_count".to_string()), ("set-b".to_string(), "stock_count".to_string())]);
+        let foreign_targets = read_count_binding_target_types(&mut tx, &CompanyId::new("other-company").unwrap(), &ids).await.unwrap();
+        assert_eq!(foreign_targets, vec![("foreign-set".to_string(), "stock_count".to_string())]);
+        let mut fo = owner();
+        fo.facts.set_ids = vec!["set-a".into(), "foreign-set".into()];
+        match prepare_count_submission(&mut tx, &fo).await {
+            Err(PgTransactionError::Business(e)) => assert_eq!(e.code, "ATTACHMENT_BINDING_CONTEXT"),
+            _ => panic!("foreign-company set supplied count proof"),
+        }
+        let history = format!("WITH {} SELECT count(*) FROM count_history_attachment_sets source JOIN count_history_attachment_events event ON event.company_id=source.company_id AND event.set_id=source.id AND event.action='set.bound' WHERE source.company_id=$1 AND source.target_id='count' AND source.state='bound' AND event.details_json::jsonb->>'bindingId'='count'", files.cte_sql());
+        let foreign_proof: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(history.as_str())).bind("company").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(foreign_proof, 0);
+        let own_proof: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(history.as_str())).bind("other-company").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(own_proof, 1);
+        files.require_current(&mut tx).await.unwrap();
+        let bound: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_sets WHERE company_id='company' AND state='bound'").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(bound, 0);
+        tx.rollback().await.unwrap();
+    }).await;
+}

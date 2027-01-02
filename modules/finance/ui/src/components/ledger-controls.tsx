@@ -831,7 +831,7 @@ export function JournalAction({
   periods: LedgerRow[];
 }) {
   const draftScope = useFinanceDraftScope();
-  const { send, pending, error, notice, canSend, canPostSend } = useFinanceCommand(base,"settle-existing","finance.accounting",{path:`journals/${journal.id}/post`,canPost:sourceCanPost});
+  const { error, notice, canSend, canPostSend } = useFinanceCommand(base,"settle-existing","finance.accounting",{path:`journals/${journal.id}/post`,canPost:sourceCanPost});
   return (
     <section>
       {notice && <p role="status">{notice}</p>}{error && (
@@ -839,61 +839,8 @@ export function JournalAction({
           {error}
         </InlineNotice>
       )}
-      {nativePost ? nativePost.context ? <NativeJournalPost url={`${base.replace(canonicalUiHref("/holdings/"), "/api/v1/holdings/")}/finance/journals/${encodeURIComponent(String(journal.id))}`} id={String(journal.id)} version={journal.version} context={nativePost.context} allowed={canPost && canPostSend && ["draft", "in_review"].includes(String(journal.status))} /> : <InlineNotice tone="danger" role="alert">The current work context cannot be confirmed.</InlineNotice> : canPost && canPostSend && ["draft", "in_review"].includes(String(journal.status)) ? <Button appearance="standard"
-          type="submit"
-          variant="primary"
-          disabled={pending || !canPostSend}
-          onClick={() =>
-            void send(`journals/${journal.id}/post`, { expectedVersion: journal.version })
-          }
-        >
-          Approve and post journal
-        </Button> : null}
-      {nativeReverse ? nativeReverse.context ? <NativeJournalReverse url={`${base.replace(canonicalUiHref("/holdings/"), "/api/v1/holdings/")}/finance/journals/${encodeURIComponent(String(journal.id))}`} id={String(journal.id)} version={journal.version} context={nativeReverse.context} allowed={canPost && canSend && journal.status === "posted" && ["manual", "opening_import", "reversal"].includes(String(journal.source_type))} periods={periods} draftScope={draftScope} /> : <InlineNotice tone="danger" role="alert">The current work context cannot be confirmed.</InlineNotice> : canPost &&
-        journal.status === "posted" &&
-        ["manual", "opening_import", "reversal"].includes(String(journal.source_type)) && (
-          <FormLayout data-finance-draft={draftScope}
-            className="ui-form-grid"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const f = new FormData(e.currentTarget);
-              void send(`journals/${journal.id}/reverse`, {
-                periodId: f.get("periodId"),
-                entryDate: f.get("entryDate"),
-                memo: f.get("memo"),
-              });
-            }}
-          >
-            <Field appearance="standard">
-              Reversal period
-              <Select appearance="standard" name="periodId" required>
-                {periods
-                  .filter((p) => p.state === "open")
-                  .map((p) => (
-                    <option key={String(p.id)} value={String(p.id)}>
-                      {String(p.name)}
-                    </option>
-                  ))}
-              </Select>
-            </Field>
-            <Field appearance="standard">
-              Reversal date
-              <TextInput appearance="standard"
-                name="entryDate"
-                type="date"
-                required
-                defaultValue={new Date().toISOString().slice(0, 10)}
-              />
-            </Field>
-            <Field appearance="standard">
-              Reason
-              <TextInput appearance="standard" name="memo" required minLength={3} />
-            </Field>
-            <Button appearance="standard" clientManaged type="submit" variant="secondary" disabled={pending || !canSend}>
-              Post reversing journal
-            </Button>
-          </FormLayout>
-        )}
+      {nativePost ? nativePost.context ? <NativeJournalPost url={`${base.replace(canonicalUiHref("/holdings/"), "/api/v1/holdings/")}/finance/journals/${encodeURIComponent(String(journal.id))}`} id={String(journal.id)} version={journal.version} context={nativePost.context} allowed={canPost && canPostSend && ["draft", "in_review"].includes(String(journal.status))} /> : <InlineNotice tone="danger" role="alert">The current work context cannot be confirmed.</InlineNotice> : null}
+      {nativeReverse ? nativeReverse.context ? <NativeJournalReverse url={`${base.replace(canonicalUiHref("/holdings/"), "/api/v1/holdings/")}/finance/journals/${encodeURIComponent(String(journal.id))}`} id={String(journal.id)} version={journal.version} context={nativeReverse.context} allowed={canPost && canSend && journal.status === "posted" && ["manual", "opening_import", "reversal"].includes(String(journal.source_type))} periods={periods} draftScope={draftScope} /> : <InlineNotice tone="danger" role="alert">The current work context cannot be confirmed.</InlineNotice> : null}
     </section>
   );
 }

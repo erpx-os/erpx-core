@@ -1,9 +1,6 @@
 //! Owner-owned SQL registry for the Maintenance read, guard, write and lock plans.
 //!
 //! The mounted `maintenance/command-plan` route resolves one closed kind to the
-//! exact fixed statement. The TypeScript caller executes the returned statement
-//! on its own open unit, so no SQL is composed in TypeScript and no statement is
-//! executed by this route. A guard is a fixed boolean condition for the Workflow
 //! assertion writer; a write is an owner effect; a lock is a caller-unit lock.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -6,8 +6,9 @@
 //! Collaboration/Files/Workflow ports and the serializable owner unit remain
 //! composition responsibilities behind [`StaffWorkHttpBackend`].
 use crate::domain::staff_tasks::{
-    DelegateTaskCommand, RevokeTaskDelegationCommand, SaveTaskCommand, TaskRerouteCommand,
-    TransitionTaskCommand,
+    DelegateTaskCommand, ReassignTaskCommand, ReopenTaskCommand, RescheduleTaskCommand,
+    RevokeTaskDelegationCommand, SaveTaskCommand, SetProjectTaskCommand, TaskRerouteCommand,
+    TransitionTaskCommand, UnblockTaskCommand,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -29,6 +30,7 @@ pub type StaffWorkHttpFuture<'a, T> =
 #[derive(Clone, Debug)]
 pub enum StaffWorkHttpReadKind {
     Workspace { project_id: Option<String> },
+    Inbox { project_id: Option<String> },
     Detail(String),
 }
 
@@ -44,11 +46,15 @@ pub enum StaffWorkHttpCommand {
     Save {
         id: Option<String>,
         revision: bool,
-        command: SaveTaskCommand,
+        command: Box<SaveTaskCommand>,
     },
     Transition {
         id: String,
         command: TransitionTaskCommand,
+    },
+    Reschedule {
+        id: String,
+        command: RescheduleTaskCommand,
     },
     Delegate {
         id: String,
@@ -58,6 +64,22 @@ pub enum StaffWorkHttpCommand {
         id: String,
         delegation_id: String,
         command: RevokeTaskDelegationCommand,
+    },
+    Reopen {
+        id: String,
+        command: ReopenTaskCommand,
+    },
+    Reassign {
+        id: String,
+        command: ReassignTaskCommand,
+    },
+    Unblock {
+        id: String,
+        command: UnblockTaskCommand,
+    },
+    SetProject {
+        id: String,
+        command: SetProjectTaskCommand,
     },
     /// Administrative reroute of the current pending approval step. `id` is
     /// the approval-instance id, matching the Workplace `approvals/{id}/reroute` route.
@@ -136,7 +158,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -215,14 +237,15 @@ fn hex(value: u8) -> Option<u8> {
         _ => None,
     }
 }
-fn query_project(request: &Request) -> Result<Option<String>, BusinessError> {
+fn query_workspace(request: &Request) -> Result<(Option<String>, bool), BusinessError> {
     let Some(query) = request.uri().query() else {
-        return Ok(None);
+        return Ok((None, false));
     };
-    if query.len() > QUERY_LIMIT {
+    if query.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut project = None;
+    let mut inbox = false;
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
         if name == "projectId" {
@@ -230,11 +253,16 @@ fn query_project(request: &Request) -> Result<Option<String>, BusinessError> {
                 return Err(malformed());
             }
             project = Some(RecordId::new(query_value(value)?)?.as_str().to_owned());
+        } else if name == "view" {
+            if inbox || value != "inbox" {
+                return Err(malformed());
+            }
+            inbox = true;
         } else if name == "id" || name == "path" {
             return Err(malformed());
         }
     }
-    Ok(project)
+    Ok((project, inbox))
 }
 
 pub fn staff_work_router(targets: Vec<StaffWorkHttpTarget>) -> Result<Router, BusinessError> {
@@ -271,12 +299,32 @@ pub fn staff_work_router(targets: Vec<StaffWorkHttpTarget>) -> Result<Router, Bu
             post(command_transition),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/reschedule",
+            post(command_reschedule),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/delegate",
             post(command_delegate),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/reassign",
+            post(command_reassign),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/delegate/revoke/{delegation_id}",
             post(command_revoke),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/reopen",
+            post(command_reopen),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/unblock",
+            post(command_unblock),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/staff-tasks/{id}/set-project",
+            post(command_set_project),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/staff-tasks/approval/{id}/reroute",
@@ -361,18 +409,26 @@ fn decode_command(
         None => Ok(StaffWorkHttpCommand::Save {
             id,
             revision: false,
-            command: decode(value)?,
+            command: Box::new(decode(value)?),
         }),
         Some("revise") => Ok(StaffWorkHttpCommand::Save {
             id,
             revision: true,
-            command: decode(value)?,
+            command: Box::new(decode(value)?),
         }),
         Some("transition") => Ok(StaffWorkHttpCommand::Transition {
             id: id.ok_or_else(malformed)?,
             command: decode(value)?,
         }),
+        Some("reschedule") => Ok(StaffWorkHttpCommand::Reschedule {
+            id: id.ok_or_else(malformed)?,
+            command: decode(value)?,
+        }),
         Some("delegate") => Ok(StaffWorkHttpCommand::Delegate {
+            id: id.ok_or_else(malformed)?,
+            command: decode(value)?,
+        }),
+        Some("reassign") => Ok(StaffWorkHttpCommand::Reassign {
             id: id.ok_or_else(malformed)?,
             command: decode(value)?,
         }),
@@ -395,6 +451,18 @@ fn decode_command(
                 command: decode(value)?,
             })
         }
+        Some("reopen") => Ok(StaffWorkHttpCommand::Reopen {
+            id: id.ok_or_else(malformed)?,
+            command: decode(value)?,
+        }),
+        Some("unblock") => Ok(StaffWorkHttpCommand::Unblock {
+            id: id.ok_or_else(malformed)?,
+            command: decode(value)?,
+        }),
+        Some("set-project") => Ok(StaffWorkHttpCommand::SetProject {
+            id: id.ok_or_else(malformed)?,
+            command: decode(value)?,
+        }),
         _ => Err(malformed()),
     }
 }
@@ -466,6 +534,13 @@ async fn command_transition(
 ) -> Response {
     run_command(state, slug, request, Some(id), Some("transition"), None).await
 }
+async fn command_reschedule(
+    State(state): State<Arc<StaffWorkHttpState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    run_command(state, slug, request, Some(id), Some("reschedule"), None).await
+}
 async fn command_delegate(
     State(state): State<Arc<StaffWorkHttpState>>,
     Path((slug, id)): Path<(String, String)>,
@@ -473,6 +548,14 @@ async fn command_delegate(
 ) -> Response {
     run_command(state, slug, request, Some(id), Some("delegate"), None).await
 }
+async fn command_reassign(
+    State(state): State<Arc<StaffWorkHttpState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    run_command(state, slug, request, Some(id), Some("reassign"), None).await
+}
+
 async fn command_revoke(
     State(state): State<Arc<StaffWorkHttpState>>,
     Path((slug, id, delegation_id)): Path<(String, String, String)>,
@@ -489,6 +572,27 @@ async fn command_revoke(
     .await
 }
 
+async fn command_reopen(
+    State(state): State<Arc<StaffWorkHttpState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    run_command(state, slug, request, Some(id), Some("reopen"), None).await
+}
+async fn command_unblock(
+    State(state): State<Arc<StaffWorkHttpState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    run_command(state, slug, request, Some(id), Some("unblock"), None).await
+}
+async fn command_set_project(
+    State(state): State<Arc<StaffWorkHttpState>>,
+    Path((slug, id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    run_command(state, slug, request, Some(id), Some("set-project"), None).await
+}
 async fn command_save(
     State(state): State<Arc<StaffWorkHttpState>>,
     Path(slug): Path<String>,
@@ -516,7 +620,7 @@ async fn read_workspace(
     };
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let project_id = query_project(&request)?;
+        let (project_id, inbox) = query_workspace(&request)?;
         let headers = request.headers().clone();
         let _ = to_bytes(request.into_body(), 0)
             .await
@@ -527,7 +631,11 @@ async fn read_workspace(
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: &headers,
-                kind: StaffWorkHttpReadKind::Workspace { project_id },
+                kind: if inbox {
+                    StaffWorkHttpReadKind::Inbox { project_id }
+                } else {
+                    StaffWorkHttpReadKind::Workspace { project_id }
+                },
             })
             .await
     }

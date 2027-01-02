@@ -23,8 +23,10 @@ pub struct LaneTarget {
     pub holding_slug: String,
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn PersonImageRead>>;
+
 struct LaneState {
-    targets: BTreeMap<(String, String), Arc<dyn PersonImageRead>>,
+    targets: Readers,
 }
 
 fn missing() -> BusinessError {
@@ -95,7 +97,7 @@ fn bounded(body: serde_json::Value) -> Response {
 /// fail closed instead of silently reusing another Holding's reader.
 fn configure_readers(
     entries: impl IntoIterator<Item = (LaneTarget, Arc<dyn PersonImageRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn PersonImageRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()

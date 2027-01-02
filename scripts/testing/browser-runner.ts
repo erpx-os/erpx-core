@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { loadCatalogue, repositoryRoot, selectSuites, type Suite } from "./catalogue";
 import { assertBrowserCasePassed, browserCaseProjectRequirement, browserCases, exactTitlePattern, type BrowserCase } from "./browser-results";
+import { cargoRunnerCommand } from "./cargo";
 import { runtimeSourceFingerprint, verificationSourceFingerprint } from "../local/source-fingerprint";
 import { requiredUatAuthProfiles } from "./uat-auth";
 import { prepareBrowserCasePrerequisites } from "./browser-prerequisites";
@@ -22,7 +23,7 @@ import { executiveWorkHostBrowserFile, startExecutiveWorkHostEdge } from "./exec
 import { formsHostBrowserFile, formsHostCaseTitle, formsHostOrigin, formsHostPlan, startFormsHostEdge } from "./forms-host-cohort";
 import {captureUiBrowserEvidence,uiLocalFrontAppForCase,verifyUiBrowserEvidence,type UiBrowserEvidenceWitness} from "./ui-evidence-witness";
 import {captureProductHostReceiptBindings} from "./product-host-commercial-evidence";
-import { developmentHostProfile, developmentHostOrigin, type DevelopmentHostProfile } from './development-host-profile';
+import { assertDevelopmentHostDomPreflight, developmentHostProfile, developmentHostOrigin, type DevelopmentHostProfile } from './development-host-profile';
 import { startDevelopmentHostProcess } from './development-host-process';
 import { preparePdfAssets } from "../assets/prepare-pdf-assets";
 import { resolveRegisteredCase, suiteForRegisteredCase } from "./exact-case-selection";
@@ -67,6 +68,7 @@ export async function runBrowserSuites(suites: Suite[], options: { mode?: "devel
   const development = options.mode === "development-smoke";
   const workspace = options.workspace ? developmentHostProfile(options.workspace) : undefined;
   if(workspace&&!development)throw new Error('WORKSPACE_BROWSER_DEVELOPMENT_MODE_REQUIRED');
+  if(workspace?.holdingOrigin)assertDevelopmentHostDomPreflight(process.env);
   if (development && (!options.caseSelection?.length || options.faultProbe || options.caseOrder && options.caseOrder !== "forward" || options.releaseDirectory || options.projects?.some(project => project !== "desktop"))) throw new Error("DEVELOPMENT_SMOKE_FORWARD_SELECTION_REQUIRED");
   const caseOrder = parseBrowserCaseOrder(options.caseOrder ?? "forward");
   const selection = options.caseSelection;
@@ -96,7 +98,7 @@ export async function runBrowserSuites(suites: Suite[], options: { mode?: "devel
   // cohort in this suite starts the same reviewed executable.
   let nativeAccountBinary: string | undefined;
   if (process.env.ERPX_NATIVE_BROWSER_ACCOUNT === "1") {
-    await execute(["cargo", "build", "-p", "erpx-platform-composition", "--features", "private-field-api,existing-business", "--bin", "erpx-server"], process.env, join(evidence, "native-account-build.log"));
+    await execute(cargoRunnerCommand(root, ["cargo", "build", "--locked", "-p", "erpx-platform-composition", "--features", "private-field-api,existing-business", "--bin", "erpx-server"]), process.env, join(evidence, "native-account-build.log"));
     const built = join(root, "target/debug/erpx-server"), digest = createHash("sha256").update(await readFile(built)).digest("hex");
     const directory = join(root, ".scratch/dev/rust-migration/browser-native-account");
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -265,7 +267,7 @@ export async function runBrowserSuites(suites: Suite[], options: { mode?: "devel
     const env = {
       ERPX_BROWSER_SIMULATION_RUN_ID: run, ERPX_BROWSER_SIMULATION_PORT: String(port), ERPX_BROWSER_SIMULATION_PROFILE: suite.fixture,
       ERPX_BROWSER_EXECUTION_MODE: development ? "development-smoke" : "acceptance",
-      ...(workspace?{...(workspace.fixtureProfile?{ERPX_BROWSER_WORKSPACE_FIXTURE_PROFILE:workspace.fixtureProfile}:{}),ERPX_BROWSER_WORKSPACE_APPS:JSON.stringify(workspace.apps),ERPX_BROWSER_WORKSPACE_BUNDLER:workspace.bundler??'webpack',...(workspace.consoleRetired?{ERPX_BROWSER_WORKSPACE_CONSOLE_RETIRED:'1'}:{})}:{}),
+      ...(workspace?{...(workspace.fixtureProfile?{ERPX_BROWSER_WORKSPACE_FIXTURE_PROFILE:workspace.fixtureProfile}:{}),ERPX_BROWSER_WORKSPACE_APPS:JSON.stringify(workspace.apps),ERPX_BROWSER_WORKSPACE_BUNDLER:workspace.bundler??'webpack',...(workspace.consoleRetired?{ERPX_BROWSER_WORKSPACE_CONSOLE_RETIRED:'1'}:{}),...(workspace.holdingOrigin?{ERPX_BROWSER_WORKSPACE_DOM:'1',ERPX_BROWSER_DOM_BUNDLE_DIR:process.env.ERPX_BROWSER_DOM_BUNDLE_DIR}:{})}:{}),
       ERPX_BROWSER_SIMULATION_ATTACHMENTS: requirements.scanner ? "local" : "none", ERPX_BROWSER_SIMULATION_JOBS: requirements.jobs ? "1" : "0",
       ERPX_BROWSER_SIMULATION_LEGAL: suite.fixture === "legal" || suite.fixture === "uat" ? "1" : "0",
       ERPX_BROWSER_SIMULATION_MENU_IMAGES: options.investorCapture ? "1" : "0",
@@ -323,7 +325,7 @@ export async function runBrowserSuites(suites: Suite[], options: { mode?: "devel
         if (!Number.isInteger(started.pid) || started.pid < 1) throw new Error("BROWSER_COHORT_PROCESS_REQUIRED");
         if(workspace){
           developmentEdge=await startDevelopmentHostProcess({root,run,output,node,sourceFingerprint:runtimeFingerprint,profile:workspace});
-          Object.assign(testEnv,{ERPX_DEVELOPMENT_HOST_LEASE:developmentEdge.path,NODE_EXTRA_CA_CERTS:developmentEdge.certificatePath});
+          Object.assign(testEnv,{ERPX_DEVELOPMENT_HOST_LEASE:developmentEdge.path,NODE_EXTRA_CA_CERTS:developmentEdge.certificatePath,...(workspace.holdingOrigin?{ERPX_BROWSER_DOM_HOLDING_ORIGIN:workspace.holdingOrigin}:{})});
         }else{
         await execute([node, "scripts/testing/browser-readiness.mts", origin, String(started.pid), ...(development ? ["--development", ...(requirements.jobs ? ["--jobs"] : []), ...(requirements.scanner ? ["--scanner"] : [])] : [])], env, join(output, "readiness.log"));
         Object.assign(testEnv, await prepareBrowserCasePrerequisites({ suite, wanted, run, directory: join(root, ".runtime/browser", run), releaseDirectory, evidenceDirectory: output, environment: testEnv, execute }));

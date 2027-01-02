@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   calculateThaiHotelPayrollFixture,
@@ -146,5 +147,39 @@ describe("Thai Hotel browser-simulation adapters", () => {
     expect(result.applied.map((component) => component.label)).toContain(
       "MOCK ONLY · Synthetic withholding input",
     );
+  });
+
+  it("seeds the DOM848 menu approver only behind the workspace DOM opt-in", () => {
+    const source = readFileSync(
+      new URL("../../../scripts/local/browser-simulation.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source.match(/process\.env\.ERPX_BROWSER_WORKSPACE_DOM==='1'/g)).toHaveLength(1);
+    expect(source.match(/const menuApproverRole='custom_demo_dom848_menu_approver';/g)).toHaveLength(1);
+    const gate = source.indexOf("if(process.env.ERPX_BROWSER_WORKSPACE_DOM==='1'){");
+    const block = source.slice(gate, source.indexOf("await extraGrant(f.tie,'sales_manager');", gate));
+    expect(gate).toBeGreaterThan(-1);
+    expect(source.indexOf("custom_demo_dom848_menu_approver")).toBeGreaterThan(gate);
+    expect(source.indexOf("custom_demo_dom848_menu_approver")).toBeLessThan(gate + block.length);
+    expect(block).toContain("VALUES(?,?,?,false,1)");
+    expect(block).toContain("JSON.stringify(['agent.menu.publish','agent.menu.visible:*'])");
+    expect(block).toContain("'[]','[\\\"holding\\\"]','fixture'");
+    expect(block).toContain("await f.grant(f.owner,menuApproverRole)");
+    expect(block).toContain("JSON.stringify(['agent'])");
+    expect(block).not.toContain("f.payer");
+    expect(block).not.toContain("extraGrant");
+  });
+
+  it("keeps the DOM848 author distinct from the approver and existing fixture grants intact", () => {
+    const source = readFileSync(
+      new URL("../../../scripts/local/browser-simulation.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).toContain("[f.owner,'holding_owner','Source operator','source@simulation.test']");
+    expect(source).toContain("[f.payer,'quality_manager','Quality release manager','quality-manager@simulation.test']");
+    expect(source).toContain("const collaborationOwnerRole='custom_demo_sales_collaboration_owner';");
+    expect(source).toContain("await extraGrant(f.owner,'payroll_preparer');");
+    expect(source).toContain("await extraGrant(f.payer,'holding_owner');");
+    expect(source).toContain("users.find(user=>user.userId===f.owner.userId)!.roles.push(menuApproverRole)");
   });
 });

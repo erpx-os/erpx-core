@@ -172,11 +172,11 @@ async fn gpo_rules_wire_contract_is_native_owned() {
     assert_eq!(body["error"]["code"], "GPO_TARGET_INVALID");
 
     // Publish requires the reviewed preview token.
-    let (status, body) = http(addr, post(&format!("{base}/publish"), Some("key-1"), RULE)).await;
+    let (status, body) = http(addr, post(&format!("{base}/publish"), Some("key-gpo-1"), RULE)).await;
     assert_eq!(status, 422, "{body}");
     assert_eq!(body["error"]["code"], "GPO_PREVIEW_REQUIRED");
     let publish = format!("{},\"previewToken\":\"{TOKEN}\"}}", RULE.strip_suffix('}').unwrap());
-    let (status, body) = http(addr, post(&format!("{base}/publish"), Some("key-1"), &publish)).await;
+    let (status, body) = http(addr, post(&format!("{base}/publish"), Some("key-gpo-1"), &publish)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["positionId"], "position-1");
 
@@ -195,20 +195,20 @@ async fn gpo_rules_wire_contract_is_native_owned() {
     assert_eq!(body["error"]["code"], "GPO_TARGET_INVALID");
 
     // Remove requires the token, then resolves and unmaps.
-    let (status, body) = http(addr, post(&format!("{base}/remove"), Some("key-2"), removal)).await;
+    let (status, body) = http(addr, post(&format!("{base}/remove"), Some("key-gpo-2"), removal)).await;
     assert_eq!(status, 422, "{body}");
     assert_eq!(body["error"]["code"], "GPO_PREVIEW_REQUIRED");
     let remove = format!("{},\"previewToken\":\"{TOKEN}\"}}", removal.strip_suffix('}').unwrap());
-    let (status, body) = http(addr, post(&format!("{base}/remove"), Some("key-2"), &remove)).await;
+    let (status, body) = http(addr, post(&format!("{base}/remove"), Some("key-gpo-2"), &remove)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["mapped"], false);
 
     // Retry-config resolves; not-required passes through.
-    let (status, body) = http(addr, post(&format!("{base}/retry-config"), Some("key-3"), removal)).await;
+    let (status, body) = http(addr, post(&format!("{base}/retry-config"), Some("key-gpo-3"), removal)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["positionId"], "position-1");
     let not_required = r#"{"positionId":"position-1","expectedVersion":1,"reason":"No mapping needed"}"#;
-    let (status, body) = http(addr, post(&format!("{base}/not-required"), Some("key-4"), not_required)).await;
+    let (status, body) = http(addr, post(&format!("{base}/not-required"), Some("key-gpo-4"), not_required)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["status"], "not_required");
 
@@ -219,7 +219,7 @@ async fn gpo_rules_wire_contract_is_native_owned() {
     )
     .await;
     assert_eq!(status, 404);
-    let (status, _) = http(addr, post(&format!("{base}/no-such-op"), Some("key-5"), removal)).await;
+    let (status, _) = http(addr, post(&format!("{base}/no-such-op"), Some("key-gpo-5"), removal)).await;
     assert_eq!(status, 404);
 
     let seen = seen.lock().unwrap();

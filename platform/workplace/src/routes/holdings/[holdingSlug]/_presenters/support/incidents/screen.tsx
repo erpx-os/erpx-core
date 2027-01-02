@@ -1,12 +1,11 @@
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { Button, Field, Select } from "@erpx/platform-ui/components/foundation";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { createNativeSupportReader } from "@erpx/support-ui/lib/native-support-read";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { headers } from "next/headers";
 import { SupportIncidentConsole } from "@erpx/support-ui/components/support-incident-console";
 import { PageContent, FormLayout, Card } from "@erpx/platform-ui/components/foundation";
 export const dynamic = "force-dynamic";
@@ -24,7 +23,7 @@ export default async function Page({
     { ticketId } = await searchParams;
   if (!config) throw new ApiError(503, "NATIVE_SUPPORT_READ_UNAVAILABLE", "The native Support reader is unavailable.");
   const reader = createNativeSupportReader(config),
-    incoming = await headers(),
+    incoming = (await currentSession()).requestHeaders,
     data = await reader.incidents(incoming, holdingSlug).catch((e) => pageError(e, holdingSlug)),
     source =
       ticketId && data.canManage

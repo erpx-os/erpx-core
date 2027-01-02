@@ -575,10 +575,8 @@ pub fn overtime_setup_blockers(
     if eligible == Some(false) || (worker_type == "contractor" && eligible != Some(true)) {
         blockers.push(MSG_ELIGIBILITY.to_owned());
     }
-    if let Some(reason) = route_blocked_reason {
-        if !reason.is_empty() {
-            blockers.push(reason.to_owned());
-        }
+    if let Some(reason) = route_blocked_reason && !reason.is_empty() {
+        blockers.push(reason.to_owned());
     }
     blockers
 }
@@ -844,6 +842,27 @@ pub trait OvertimeApprovalOpenPort: Send + Sync {
     ) -> PgWorkFuture<'a, String, BusinessError>;
 }
 
+pub struct OvertimeSubmissionOpenInput<'a> {
+    pub key: &'a str,
+    pub actor: &'a OvertimeFlowFactsActor,
+    pub record_id: &'a str,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub row: &'a OvertimeSubmitRowFacts,
+    pub record_version: i64,
+    pub verdict: &'a OvertimeSubmitVerdict,
+    pub now: TimestampMillis,
+}
+
+pub struct OvertimeWithdrawalClose<'a> {
+    pub actor: &'a OvertimeFlowFactsActor,
+    pub key: &'a str,
+    pub record_id: &'a str,
+    pub row_version: i64,
+    pub note: &'a str,
+    pub now: TimestampMillis,
+}
+
 /// Build the workflow open request from a submit verdict: phase
 /// and steps verbatim (the verdict already filtered
 /// `department_approval` steps for authorization), requester is
@@ -851,16 +870,19 @@ pub trait OvertimeApprovalOpenPort: Send + Sync {
 /// `openApproval(key, 'overtime', id, phase, row.created_by, null,
 /// route, version)` call.
 pub fn overtime_submission_open_request(
-    key: &str,
-    actor: &OvertimeFlowFactsActor,
-    record_id: &str,
-    branch_id: Option<&str>,
-    department_id: Option<&str>,
-    row: &OvertimeSubmitRowFacts,
-    record_version: i64,
-    verdict: &OvertimeSubmitVerdict,
-    now: TimestampMillis,
+    input: OvertimeSubmissionOpenInput<'_>,
 ) -> OvertimeSubmissionOpenRequest {
+    let OvertimeSubmissionOpenInput {
+        key,
+        actor,
+        record_id,
+        branch_id,
+        department_id,
+        row,
+        record_version,
+        verdict,
+        now,
+    } = input;
     OvertimeSubmissionOpenRequest {
         key: key.to_owned(),
         company_id: actor.company_id.clone(),
@@ -952,7 +974,7 @@ impl PgOvertimeFlowFacts {
     where
         P: OvertimeApprovalOpenPort,
     {
-        let request = overtime_submission_open_request(
+        let request = overtime_submission_open_request(OvertimeSubmissionOpenInput {
             key,
             actor,
             record_id,
@@ -962,7 +984,7 @@ impl PgOvertimeFlowFacts {
             record_version,
             verdict,
             now,
-        );
+        });
         let instance_id = port.open_submission(connection, &request).await?;
 
         let stmt = crate::adapters::native_command_sql::statement("pp_overtime_stmt_3")
@@ -1249,16 +1271,19 @@ impl PgOvertimeFlowFacts {
         &self,
         connection: &mut PgConnection,
         port: &C,
-        actor: &OvertimeFlowFactsActor,
-        key: &str,
-        record_id: &str,
-        row_version: i64,
-        note: &str,
-        now: TimestampMillis,
+        input: OvertimeWithdrawalClose<'_>,
     ) -> TxResult<()>
     where
         C: OvertimeApprovalClosePort,
     {
+        let OvertimeWithdrawalClose {
+            actor,
+            key,
+            record_id,
+            row_version,
+            note,
+            now,
+        } = input;
         let request = OvertimeCloseRequest {
             key: key.to_owned(),
             company_id: actor.company_id.clone(),
@@ -1465,17 +1490,17 @@ impl PgOvertimeFlowFacts {
             .execute(&mut *connection)
             .await?;
 
-        let request = overtime_submission_open_request(
+        let request = overtime_submission_open_request(OvertimeSubmissionOpenInput {
             key,
             actor,
             record_id,
             branch_id,
             department_id,
             row,
-            row_version + 1,
-            &verdict,
+            record_version: row_version + 1,
+            verdict: &verdict,
             now,
-        );
+        });
         let instance_id = port.open_submission(connection, &request).await?;
 
         let stmt = crate::adapters::native_command_sql::statement("pp_overtime_stmt_3")
@@ -2367,17 +2392,17 @@ mod tests {
             &route,
             &[],
         ));
-        let request = overtime_submission_open_request(
-            "key-1",
-            &actor,
-            "ot-1",
-            Some("branch-1"),
-            Some("dept-a"),
-            &row,
-            3,
-            &verdict,
-            now(),
-        );
+        let request = overtime_submission_open_request(OvertimeSubmissionOpenInput {
+            key: "key-1",
+            actor: &actor,
+            record_id: "ot-1",
+            branch_id: Some("branch-1"),
+            department_id: Some("dept-a"),
+            row: &row,
+            record_version: 3,
+            verdict: &verdict,
+            now: now(),
+        });
         assert_eq!(request.key, "key-1");
         assert_eq!(request.company_id, "company");
         assert_eq!(request.branch_id.as_deref(), Some("branch-1"));
@@ -3055,12 +3080,14 @@ mod tests {
                 .close_overtime_withdrawal(
                     &mut transaction,
                     &close,
-                    &actor,
-                    "wd-1",
-                    "ot-pending",
-                    2,
-                    "no longer needed",
-                    now(),
+                    OvertimeWithdrawalClose {
+                        actor: &actor,
+                        key: "wd-1",
+                        record_id: "ot-pending",
+                        row_version: 2,
+                        note: "no longer needed",
+                        now: now(),
+                    },
                 )
                 .await
                 .unwrap();

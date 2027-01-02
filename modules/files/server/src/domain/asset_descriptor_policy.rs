@@ -128,7 +128,7 @@ pub fn asset_descriptor_scope(
     operation: Operation,
     row: Option<&AssetDescriptorFacts>,
 ) -> Result<AssetDescriptorScope, BusinessError> {
-    if !actor.has_permission(&asset_descriptor_required_permission(operation.is_read())) {
+    if !actor.has_permission(asset_descriptor_required_permission(operation.is_read())) {
         return Err(err(
             FailureKind::Forbidden,
             "ATTACHMENT_FORBIDDEN",

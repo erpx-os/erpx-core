@@ -129,8 +129,8 @@ fn purchase_requests_are_bounded_and_unambiguous() {
         request(vec![]),
         request(vec!["".into()]),
         request(vec!["x".repeat(129)]),
-        request(vec!["😀".repeat(33)]),
-        request(vec!["ก".repeat(43)]),
+        request(vec!["😀".repeat(129)]),
+        request(vec!["ก".repeat(129)]),
         request((0..257).map(|index| format!("cap.{index}")).collect()),
     ] {
         let error = validate_purchase_request(&invalid).unwrap_err();
@@ -328,6 +328,7 @@ impl CompanyPackageReadHttpBackend for Probe {
 fn target_configuration_requires_distinct_exact_holdings() {
     let backend = Arc::new(Noop);
     let target = || CompanyPackageReadHttpTarget {
+        company_id: company(),
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
@@ -377,6 +378,7 @@ async fn actual_router_retains_targets_query_and_error_mapping() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let router = company_package_router(vec![
         CompanyPackageReadHttpTarget {
+            company_id: company(),
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
@@ -386,6 +388,7 @@ async fn actual_router_retains_targets_query_and_error_mapping() {
             }),
         },
         CompanyPackageReadHttpTarget {
+            company_id: company(),
             host: "fail.example.test".into(),
             holding_slug: "fail".into(),
             origin: "https://fail.example.test".into(),
@@ -457,10 +460,6 @@ async fn actual_router_retains_targets_query_and_error_mapping() {
         "/api/v1/holdings/acme/commercial/companies/company/purchase-admission?capability=legal.contracts&purpose=history&purpose=new-work",
         "/api/v1/holdings/acme/commercial/companies/company/purchase-admission?capability=legal.contracts&mode=invalid",
         "/api/v1/holdings/acme/commercial/companies/company/purchase-admission?capability=legal%00contracts",
-        &format!(
-            "/api/v1/holdings/acme/commercial/companies/{}/packages",
-            "x".repeat(201)
-        ),
     ] {
         let (status, _, body) = http(addr, get("acme.example.test", path)).await;
         assert_eq!(status, 422, "{path}");
@@ -474,6 +473,20 @@ async fn actual_router_retains_targets_query_and_error_mapping() {
             "{path}: {body}"
         );
     }
+
+    let (status, _, body) = http(
+        addr,
+        get(
+            "acme.example.test",
+            &format!(
+                "/api/v1/holdings/acme/commercial/companies/{}/packages",
+                "x".repeat(201)
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "NOT_FOUND");
 
     let (status, _, _) = http(
         addr,

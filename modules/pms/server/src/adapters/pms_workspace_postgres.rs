@@ -16,8 +16,8 @@ use crate::adapters::native_read_sql::{
 };
 use crate::adapters::room_board::{record_row, serializable};
 use crate::application::pms_workspace::{
-    PmsOperationsPage, PmsWorkspaceCrossOwner, PmsWorkspaceData, PmsWorkspaceRepository,
-    pms_workspace,
+    PmsOperationsPage, PmsWorkspaceCrossOwner, PmsWorkspaceData, PmsWorkspaceOps,
+    PmsWorkspaceRepository, PmsWorkspaceSection, pms_workspace,
 };
 use crate::application::room_board::{PmsBoardEntitlementPort, PmsBoardFuture, PmsStaffDirectory};
 use crate::domain::pms_workspace::{
@@ -240,16 +240,19 @@ impl PmsWorkspaceRepository for PgPmsWorkspaceRead<'_> {
 
     fn operations<'a>(
         &'a mut self,
-        property_id: &'a str,
-        business_date: &'a str,
-        kind: &'a str,
-        status: &'a str,
-        q: &'a str,
-        from: &'a str,
-        to: &'a str,
-        page: u32,
-        selected_id: Option<&'a str>,
+        ops: &'a PmsWorkspaceOps<'a>,
     ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error> {
+        let PmsWorkspaceOps {
+            property_id,
+            business_date,
+            kind,
+            status,
+            q,
+            from,
+            to,
+            page,
+            selected_id,
+        } = *ops;
         Box::pin(async move {
             serializable(self.connection).await?;
             let offset = i64::from(page) * PAGE_SIZE as i64;
@@ -304,20 +307,23 @@ impl PmsWorkspaceRepository for PgPmsWorkspaceRead<'_> {
 
     fn section<'a>(
         &'a mut self,
-        property_id: &'a str,
-        business_date: &'a str,
-        section: PmsWorkspaceListSection,
-        kind: &'a str,
-        status: &'a str,
-        q: &'a str,
-        building: &'a str,
-        floor: &'a str,
-        type_id: &'a str,
-        from: &'a str,
-        to: &'a str,
-        page: u32,
-        selected_id: Option<&'a str>,
+        query: &'a PmsWorkspaceSection<'a>,
     ) -> PmsBoardFuture<'a, PmsOperationsPage, Self::Error> {
+        let PmsWorkspaceSection {
+            property_id,
+            business_date,
+            section,
+            kind,
+            status,
+            q,
+            building,
+            floor,
+            type_id,
+            from,
+            to,
+            page,
+            selected_id,
+        } = *query;
         Box::pin(async move {
             serializable(self.connection).await?;
             let offset = i64::from(page) * PAGE_SIZE as i64;
@@ -599,21 +605,33 @@ impl PmsWorkspaceRepository for PgPmsWorkspaceRead<'_> {
 /// [`PgPmsWorkspaceRead`]. Composition supplies the actor, beta flag and
 /// the cross-owner / staff / entitlement ports resolved behind its
 /// authorizer; this helper owns no session or scope.
+pub struct PmsWorkspaceReadRequest<'a, X, S, E> {
+    pub beta: bool,
+    pub selection: &'a PmsWorkspaceSelection,
+    pub cross_owner: &'a mut X,
+    pub staff_directory: &'a mut S,
+    pub entitlement: &'a mut E,
+    pub now: i64,
+}
+
 pub async fn read_pms_workspace<X, S, E>(
     connection: &mut PgConnection,
     actor: &PmsBoardActor,
-    beta: bool,
-    selection: &PmsWorkspaceSelection,
-    cross_owner: &mut X,
-    staff_directory: &mut S,
-    entitlement: &mut E,
-    now: i64,
+    request: PmsWorkspaceReadRequest<'_, X, S, E>,
 ) -> Result<PmsWorkspaceData, Error>
 where
     X: PmsWorkspaceCrossOwner<Error = BusinessError>,
     S: PmsStaffDirectory<Error = BusinessError>,
     E: PmsBoardEntitlementPort<Error = BusinessError>,
 {
+    let PmsWorkspaceReadRequest {
+        beta,
+        selection,
+        cross_owner,
+        staff_directory,
+        entitlement,
+        now,
+    } = request;
     lock_workspace_sources(connection).await?;
     let mut repository = PgPmsWorkspaceRead::new(connection);
     pms_workspace(

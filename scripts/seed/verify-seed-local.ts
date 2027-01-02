@@ -18,6 +18,9 @@ try {
     const badJournals = await db.prepare("SELECT j.id FROM finance_journals j WHERE j.status IN ('posted','reversed') AND (SELECT COALESCE(SUM(base_debit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=j.id) != (SELECT COALESCE(SUM(base_credit_minor),0) FROM finance_journal_lines l WHERE l.journal_id=j.id)").all<{ id: string }>();
     if (badJournals.results.length) throw new Error(`${id}: unbalanced posted journals (${badJournals.results.map((row) => row.id).join(", ")})`);
 
+    const mismatchedCharts = await db.prepare("SELECT c.id FROM finance_charts c JOIN finance_accounts a ON a.chart_id=c.id WHERE c.id IN ('chart-acme-co','chart-beacon-co','chart-northstar-co') AND a.currency IS NOT NULL AND a.currency<>c.base_currency GROUP BY c.id").all<{ id: string }>();
+    if (mismatchedCharts.results.length) throw new Error(`${id}: seeded chart account currency differs from chart base currency (${mismatchedCharts.results.map((row) => row.id).join(", ")})`);
+
     // Only seeded runs carry their declared totals; live in-progress runs have
     // an empty totals document and are not seed evidence.
     const payrollRuns = await db.prepare("SELECT id,totals_json FROM hr_payroll_runs WHERE id LIKE 'payrun-%' AND totals_json <> '{}'").all<{ id: string; totals_json: string }>();
@@ -86,6 +89,11 @@ try {
     if (number(selfLeaveReviews?.count) || number(selfPayrollReviews?.count) || number(selfJournalReviews?.count)) throw new Error(`${id}: seeded approval actor was also the creator`);
     const auditEvents = await count("audit_events", "id LIKE 'audit-%'");
     if (auditEvents === 0) throw new Error(`${id}: seeded audit history is missing`);
+    const serviceCompany = id === "h001" ? "acme-co" : "northstar-co";
+    const serviceGrants = await count("company_package_grants", "company_id=? AND package_id IN ('service','service-parts-assets') AND state='active' AND starts_at<=?", [serviceCompany, Date.now()]);
+    if (serviceGrants !== 2) throw new Error(`${id}: seeded service purchase grants are missing for ${serviceCompany}`);
+    const serviceOrders = await count("field_service_orders", "company_id=?", [serviceCompany]);
+    if (!serviceOrders) throw new Error(`${id}: seeded field service orders are missing for ${serviceCompany}`);
 
     const objects = await files.list({ prefix: `${id}/` });
     // Legacy rich-seed leave files were immutable synthetic rows; the current
@@ -137,6 +145,8 @@ try {
       attachments: attachments.results.length,
       paymentExports: paymentFiles.results.length,
       auditEvents,
+      serviceGrants,
+      serviceOrders,
       r2Objects: objects.objects.length,
       unbalancedPostedJournals: badJournals.results.length,
       foreignKeyErrors: foreignKeys.results.length,

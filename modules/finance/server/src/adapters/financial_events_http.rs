@@ -18,7 +18,7 @@
 use crate::adapters::native_lane_2::domain::valid_calendar_date;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -187,21 +187,18 @@ fn parse_query(raw: Option<&str>) -> Result<ParsedFinancialEventsQuery, Business
     let chart_id = chart_id
         .filter(|value| !value.is_empty())
         .ok_or_else(query_invalid)?;
-    if let Some(value) = &start_date {
-        if !valid_calendar_date(value) {
+    if let Some(value) = &start_date
+        && !valid_calendar_date(value) {
             return Err(query_invalid());
         }
-    }
-    if let Some(value) = &end_date {
-        if !valid_calendar_date(value) {
+    if let Some(value) = &end_date
+        && !valid_calendar_date(value) {
             return Err(query_invalid());
         }
-    }
-    if let (Some(start), Some(end)) = (&start_date, &end_date) {
-        if start > end {
+    if let (Some(start), Some(end)) = (&start_date, &end_date)
+        && start > end {
             return Err(query_invalid());
         }
-    }
     Ok(ParsedFinancialEventsQuery {
         chart_id,
         start_date,
@@ -255,7 +252,7 @@ impl FinanceFinancialEventsHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -374,6 +371,7 @@ pub fn finance_financial_events_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
     use std::sync::Mutex;
 
     #[test]

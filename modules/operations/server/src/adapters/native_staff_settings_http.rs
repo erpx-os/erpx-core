@@ -164,7 +164,7 @@ fn missing() -> BusinessError {
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -315,7 +315,7 @@ fn router_with_organization(
 
 fn key(headers: &HeaderMap) -> Result<CommandKey, BusinessError> {
     let raw = unique_header(headers, HeaderName::from_static("idempotency-key"))?
-        .ok_or_else(|| invalid())?;
+        .ok_or_else(invalid)?;
     CommandKey::new(raw).map_err(|_| invalid())
 }
 

@@ -45,7 +45,7 @@ pub fn unavailable() -> BusinessError {
 
 /// Canonicalise a page path with the same owner rule the assistant view uses.
 pub fn canonical(path: &str) -> Result<String, BusinessError> {
-    if path.is_empty() || path.len() > MAX_PATH {
+    if path.is_empty() || path.chars().count() > MAX_PATH {
         return Err(invalid());
     }
     canonical_page(path).map(|(value, _)| value)
@@ -53,7 +53,7 @@ pub fn canonical(path: &str) -> Result<String, BusinessError> {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))

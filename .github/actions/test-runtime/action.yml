@@ -22,18 +22,50 @@ runs:
     - name: Install pinned dependencies
       shell: bash
       run: bun install --frozen-lockfile
-    - name: Install PostgreSQL 18 and attachment verification tools
+    - name: Install PostgreSQL 18 runtime libraries and attachment verification tools
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install -y postgresql-common
         sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-        sudo apt-get install -y postgresql-client-18 clamav clamav-daemon libheif-examples libheif-plugin-libde265 poppler-utils lsof age
+        sudo apt-get install -y libgssapi-krb5-2 libicu74 libldap2 liblz4-1 libnuma1 libpam0g libpq5 libreadline8t64 libselinux1 libssl3t64 libsystemd0 liburing2 libuuid1 libxml2 libxslt1.1 libzstd1 zlib1g clamav clamav-daemon libheif-examples libheif-plugin-libde265 poppler-utils lsof age
+    - name: Provision pinned PostgreSQL 18.6 server and client
+      shell: bash
+      run: |
+        grep -Fxq 'VERSION_CODENAME=noble' /etc/os-release
+        python3 --version
+        v=18.6-1.pgdg24.04+2
+        root=$(mktemp -d "$RUNNER_TEMP/erpx-pg.XXXXXX")
+        d=$(mktemp -d "$RUNNER_TEMP/erpx-pg-debs.XXXXXX")
+        (cd "$d" && apt-get download "postgresql-18=$v" "postgresql-client-18=$v")
+        printf '%s  %s\n' c0773357df8769abb70e92722196d9b53422d71c0f29a4f39c834b94276cfa3d "$d/postgresql-18_${v}_amd64.deb" b9d10d99a73bf7aa375be2fe36626c40499cfdf553d0ad174674a88a1b256b43 "$d/postgresql-client-18_${v}_amd64.deb" | sha256sum -c -
+        dpkg-deb -x "$d/postgresql-18_${v}_amd64.deb" "$root"
+        dpkg-deb -x "$d/postgresql-client-18_${v}_amd64.deb" "$root"
+        test -d "$root/usr/lib/postgresql/18"
+        test -d "$root/usr/share/postgresql/18"
+        if test -e /usr/lib/postgresql/18 || test -L /usr/lib/postgresql/18 || test -e /usr/share/postgresql/18 || test -L /usr/share/postgresql/18; then echo 'refusing to overwrite existing PostgreSQL 18 installation' >&2; exit 1; fi
+        sudo mkdir -p /usr/lib/postgresql /usr/share/postgresql
+        sudo cp -a "$root/usr/lib/postgresql/18" /usr/lib/postgresql/18
+        sudo cp -a "$root/usr/share/postgresql/18" /usr/share/postgresql/18
+        b=/usr/lib/postgresql/18/bin
+        "$b/postgres" --version | grep -Fxq 'postgres (PostgreSQL) 18.6'
+        "$b/initdb" --version | grep -Fxq 'initdb (PostgreSQL) 18.6'
+        "$b/pg_ctl" --version | grep -Fxq 'pg_ctl (PostgreSQL) 18.6'
+        "$b/psql" --version | grep -Fxq 'psql (PostgreSQL) 18.6'
+        "$b/pg_dump" --version | grep -Fxq 'pg_dump (PostgreSQL) 18.6'
+        "$b/pg_restore" --version | grep -Fxq 'pg_restore (PostgreSQL) 18.6'
+        test "$("$b/pg_config" --bindir)" = "$b"
+        test "$("$b/pg_config" --sharedir)" = /usr/share/postgresql/18
+        test -d "$("$b/pg_config" --pkglibdir)"
+        if ldd "$b/postgres" "$b/initdb" "$b/pg_ctl" "$b/psql" "$b/pg_dump" "$b/pg_restore" | grep -q 'not found'; then exit 1; fi
+        echo "ERPX_TEST_PG_BIN=$b" >> "$GITHUB_ENV"
+        echo "$b" >> "$GITHUB_PATH"
     - name: Provision the guarded disposable database administrator
       shell: bash
       env:
         PGPASSWORD: erpx-ci-only
-      run: psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE erpx_test_admin LOGIN PASSWORD 'erpx-ci-only' CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION;"
+      run: |
+        "$ERPX_TEST_PG_BIN/psql" -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE erpx_test_admin LOGIN PASSWORD 'erpx-ci-only' CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION;"
     - name: Prove the isolated PostgreSQL startup configuration
       shell: bash
       env:
@@ -53,6 +85,30 @@ runs:
         ERPX_CI_CLAMAV_VERSION=$(clamd --version | sed -E 's/^ClamAV ([0-9]+\.[0-9]+\.[0-9]+).*/\1/')
         [[ "$ERPX_CI_CLAMAV_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
         echo "ERPX_CLAMAV_VERSION=$ERPX_CI_CLAMAV_VERSION" >> "$GITHUB_ENV"
+    - name: Install preview development packages
+      shell: bash
+      run: |
+        rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+        sudo apt-get install -y sccache libssl-dev build-essential binutils pkg-config python3-venv libglib2.0-dev libexpat1-dev libjpeg-dev libpng-dev libwebp-dev libheif-dev libexif-dev liblcms2-dev zlib1g-dev
+    - name: Select shared preview native paths
+      shell: bash
+      run: |
+        printf 'ERPX_NATIVE_VIPS_PREFIX=%s/erpx-preview-vips-8.18.7\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        printf 'PKG_CONFIG_PATH=%s/erpx-preview-vips-8.18.7/lib/pkgconfig\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        printf 'ERPX_FILES_PREVIEW_BIN=%s/target/debug/erpx-render-preview\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+        printf 'CARGO_TARGET_DIR=%s/target\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+    - name: Provision the hash-pinned native prefix
+      shell: bash
+      run: bun scripts/testing/provision-native-worker.ts --prefix="$ERPX_NATIVE_VIPS_PREFIX"
+    - name: Persist compiler link configuration for quality and provider rebuilds
+      shell: bash
+      run: bun scripts/testing/native-worker-toolchain.ts export-env
+    - name: Preflight and link the actual preview executable
+      shell: bash
+      run: bun scripts/testing/native-worker-toolchain.ts build
+    - name: Inspect actual ELF RUNPATH and isolated startup
+      shell: bash
+      run: bun scripts/testing/native-worker-toolchain.ts inspect-linked
     - name: Prove the real scanner and decoder prerequisites
       shell: bash
       run: |

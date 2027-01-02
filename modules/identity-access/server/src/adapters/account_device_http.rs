@@ -4,7 +4,8 @@ use crate::{
         cors_response, failure, invalid, json, one_header, presented, private, sign_in_response,
     },
     application::account_auth::AccountAuthentication,
-    domain::account_auth::RequestAudience,
+    domain::account_auth::{AccountPolicy, RequestAudience},
+    domain::account_sso::SsoReturnPath,
     public::{account_contracts::*, account_device_http::DeviceAccountsResponse},
 };
 use axum::{
@@ -19,6 +20,7 @@ use std::sync::Arc;
 
 pub(crate) fn device_accounts_router(service: Arc<AccountAuthentication>) -> Router {
     Router::new()
+        .route("/account/device-return", get(device_return))
         .route(
             "/api/v1/account/device-accounts",
             get(devices).delete(remove).options(preflight),
@@ -41,6 +43,184 @@ pub(crate) fn device_accounts_router(service: Arc<AccountAuthentication>) -> Rou
         ))
         .with_state(service)
 }
+const DEVICE_RETURN_APPS: &[&str] = &[
+    "apps",
+    "admin",
+    "pos",
+    "pms",
+    "finance",
+    "people",
+    "sales",
+    "supply",
+    "assets",
+    "projects",
+    "recruit",
+    "learn",
+    "support",
+    "service",
+    "legal",
+    "manufacturing",
+];
+const DEVICE_RETURN_HOLDINGS: &[(&str, &str)] = &[
+    ("acme", "h001"),
+    ("northstar", "h002"),
+    ("erpx", "h003"),
+    ("ezze", "h004"),
+];
+
+fn device_return_target(value: &str) -> Option<(String, String, Option<String>)> {
+    if value.len() > 4096 || !value.starts_with("/account/device-return?") {
+        return None;
+    }
+    let url = url::Url::parse(&format!("https://account.invalid{value}")).ok()?;
+    if url.path() != "/account/device-return" || url.fragment().is_some() {
+        return None;
+    }
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    if pairs
+        .iter()
+        .any(|(key, _)| !matches!(key.as_str(), "app" | "next" | "holding"))
+    {
+        return None;
+    }
+    let count = |name: &str| pairs.iter().filter(|(key, _)| key == name).count();
+    let one = |name: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+    };
+    if count("app") != 1 || count("next") > 1 || count("holding") > 1 {
+        return None;
+    }
+    let app = one("app")?;
+    if !DEVICE_RETURN_APPS.contains(&app.as_str()) {
+        return None;
+    }
+    let holding = one("holding");
+    if let Some(slug) = &holding
+        && !DEVICE_RETURN_HOLDINGS
+            .iter()
+            .any(|(known, _)| known == slug)
+    {
+        return None;
+    }
+    let next = SsoReturnPath::sanitize(one("next").as_deref())
+        .as_str()
+        .to_owned();
+    Some((app, next, holding))
+}
+
+fn device_return_query(app: &str, next: &str, holding: Option<&str>) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("app", app);
+    query.append_pair("next", next);
+    if let Some(slug) = holding {
+        query.append_pair("holding", slug);
+    }
+    query.finish()
+}
+
+fn device_return_holding_origin(policy: &AccountPolicy, slug: &str) -> Option<String> {
+    let id = DEVICE_RETURN_HOLDINGS
+        .iter()
+        .find(|(known, _)| *known == slug)
+        .map(|(_, id)| *id)?;
+    policy
+        .holdings
+        .iter()
+        .find(|holding| {
+            let parts: Vec<&str> = holding.audience.splitn(4, ':').collect();
+            parts.len() == 4
+                && parts[0] == "holding"
+                && parts[1] == policy.environment
+                && parts[2] == id
+                && parts[3] == holding.host
+        })
+        .map(|holding| holding.origin.clone())
+}
+
+fn device_return_response(status: StatusCode, body: &'static str) -> Response {
+    if body.is_empty() {
+        private(status.into_response(), None)
+    } else {
+        private((status, body).into_response(), None)
+    }
+}
+
+fn device_return_redirect(origin: &str, path: &str, pairs: &[(&str, &str)]) -> Option<Response> {
+    let mut url = url::Url::parse(origin).ok()?;
+    url.set_path(path);
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(pairs.iter().copied());
+    let mut response = StatusCode::SEE_OTHER.into_response();
+    response
+        .headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_str(url.as_str()).ok()?);
+    Some(private(response, None))
+}
+
+#[cfg_attr(feature="contracts",utoipa::path(get,path="/account/device-return",params(("app"=String,Query,description="Closed product key"),("next"=Option<String>,Query,description="Cleaned product-relative return"),("holding"=Option<String>,Query,description="Configured Holding slug")),responses((status=303,description="Account login or exact product/Holding SSO start redirect"),(status=400,description="Invalid account return"),(status=404))))]
+async fn device_return(
+    State(service): State<Arc<AccountAuthentication>>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    let host = one_header(&parts.headers, "host").ok().flatten();
+    if host.as_deref() != Some(service.policy.account_host.as_str()) {
+        return device_return_response(StatusCode::NOT_FOUND, "");
+    }
+    let Some(target) = parts
+        .uri
+        .path_and_query()
+        .and_then(|value| device_return_target(value.as_str()))
+    else {
+        return device_return_response(StatusCode::BAD_REQUEST, "Invalid account return");
+    };
+    let (app, next, holding) = target;
+    let signed_in = match presented(&parts.headers, &RequestAudience::Account) {
+        Ok(proof) => match service.session(&proof, RequestAudience::Account).await {
+            Ok(session) => session.is_some(),
+            Err(error) => return failure(error),
+        },
+        Err(_) => false,
+    };
+    if !signed_in {
+        let target = format!(
+            "/account/device-return?{}",
+            device_return_query(&app, &next, holding.as_deref())
+        );
+        return device_return_redirect(
+            &service.policy.account_origin,
+            "/login",
+            &[("next", &target)],
+        )
+        .unwrap_or_else(|| device_return_response(StatusCode::NOT_FOUND, ""));
+    }
+    let continuing = format!(
+        "/account/continue?{}",
+        device_return_query(&app, &next, None)
+    );
+    let origin = match holding.as_deref() {
+        Some(slug) => device_return_holding_origin(&service.policy, slug),
+        None => service
+            .policy
+            .products
+            .iter()
+            .find(|product| product.audience == app)
+            .map(|product| product.origin.clone()),
+    };
+    let Some(origin) = origin else {
+        return device_return_response(StatusCode::NOT_FOUND, "");
+    };
+    device_return_redirect(&origin, "/sso/start", &[("next", &continuing)])
+        .unwrap_or_else(|| device_return_response(StatusCode::NOT_FOUND, ""))
+}
+
 #[cfg_attr(feature="contracts",utoipa::path(post,path="/api/v1/account/device-accounts/sign-in",request_body=EmailSignInInput,responses((status=200,body=DeviceAccountsResponse),(status=400,body=AccountAuthErrorResponse),(status=401,body=AccountAuthErrorResponse),(status=403,body=AccountAuthErrorResponse),(status=409,body=AccountAuthErrorResponse),(status=503,body=AccountAuthErrorResponse))))]
 async fn device_sign_in(
     State(service): State<Arc<AccountAuthentication>>,
@@ -197,7 +377,7 @@ pub(crate) fn device_openapi() -> utoipa::openapi::OpenApi {
     use utoipa::OpenApi;
     #[derive(OpenApi)]
     #[openapi(
-        paths(devices, initialize, select, remove, device_sign_in),
+        paths(devices, initialize, select, remove, device_sign_in, device_return),
         components(schemas(
             DeviceAccountsResponse,
             DeviceAccountsDto,
@@ -224,15 +404,15 @@ mod tests {
             DeviceSelection, PasswordHashing, ReserveSignIn, SelectedDevice, SignInReservation,
         },
         domain::account_auth::{
-            AccountPolicy, AccountSession, DeviceAccount, DeviceAccounts, HoldingOrigin, Password,
-            PasswordHash,
+            AccountPolicy, AccountSession, AccountUser, DeviceAccount, DeviceAccounts,
+            HoldingOrigin, Password, PasswordHash, ProductOrigin,
         },
     };
     use axum::{
         body::{Body, to_bytes},
         http::{HeaderMap, Request},
     };
-    use erpx_platform_shared_server::public::{Clock, TimestampMillis};
+    use erpx_platform_shared_server::public::{Clock, HoldingId, TimestampMillis};
     use tower::ServiceExt;
 
     const ACCOUNT_ORIGIN: &str = "https://account.example.test";
@@ -263,6 +443,7 @@ mod tests {
         listed: DeviceAccounts,
         initialized: DeviceAccounts,
         removed: DeviceAccounts,
+        session: Option<AccountSession>,
     }
     impl ParityRepository {
         fn account(current: bool) -> DeviceAccount {
@@ -307,7 +488,8 @@ mod tests {
             _: RequestAudience,
             _: i64,
         ) -> AccountFuture<'_, Option<AccountSession>> {
-            Box::pin(async { panic!("session reads are not part of this contract") })
+            let session = self.session.clone();
+            Box::pin(async move { Ok(session) })
         }
         fn devices(&self, _: DeviceProof, _: i64) -> AccountFuture<'_, DeviceAccounts> {
             let listed = self.listed.clone();
@@ -367,6 +549,10 @@ mod tests {
     }
 
     fn router(repository: ParityRepository) -> Router {
+        router_with(repository, Vec::new())
+    }
+
+    fn router_with(repository: ParityRepository, products: Vec<ProductOrigin>) -> Router {
         let service = AccountAuthentication::new(
             AccountPolicy {
                 account_origin: ACCOUNT_ORIGIN.into(),
@@ -378,7 +564,7 @@ mod tests {
                     host: "acme.example.test".into(),
                     audience: "holding:development:h001:acme.example.test".into(),
                 }],
-                products: Vec::new(),
+                products,
             },
             Arc::new(repository),
             Arc::new(ParityPasswords),
@@ -394,7 +580,44 @@ mod tests {
             listed: DeviceAccounts::empty(),
             initialized: ParityRepository::listed(),
             removed: ParityRepository::empty(true, 2),
+            session: None,
         })
+    }
+
+    fn signed_session() -> AccountSession {
+        AccountSession {
+            id: "session-1".into(),
+            user: AccountUser {
+                id: "user-1".into(),
+                name: "Alice Example".into(),
+                email: "a@example.test".into(),
+                email_verified: true,
+                image: None,
+            },
+            authenticated_at: 1_700_000_000_000,
+            expires_at: 1_800_000_000_000,
+        }
+    }
+
+    fn return_router(session: Option<AccountSession>, products: Vec<ProductOrigin>) -> Router {
+        router_with(
+            ParityRepository {
+                listed: DeviceAccounts::empty(),
+                initialized: ParityRepository::listed(),
+                removed: ParityRepository::empty(true, 2),
+                session,
+            },
+            products,
+        )
+    }
+
+    fn finance_product() -> ProductOrigin {
+        ProductOrigin {
+            origin: "https://finance.example.test".into(),
+            host: "finance.example.test".into(),
+            audience: "finance".into(),
+            holding_id: HoldingId::new("h001").unwrap(),
+        }
     }
 
     async fn send(router: &Router, request: Request<Body>) -> (StatusCode, String, HeaderMap) {
@@ -629,6 +852,7 @@ mod tests {
             listed: ParityRepository::listed(),
             initialized: ParityRepository::listed(),
             removed: ParityRepository::empty(true, 2),
+            session: None,
         });
         let (status, body, headers) = send(
             &router,
@@ -674,6 +898,7 @@ mod tests {
             listed: ParityRepository::listed(),
             initialized: ParityRepository::listed(),
             removed: ParityRepository::empty(true, 2),
+            session: None,
         });
         let (status, body, headers) = send(
             &active_router,
@@ -709,6 +934,7 @@ mod tests {
             listed: inactive,
             initialized: ParityRepository::listed(),
             removed: ParityRepository::empty(true, 2),
+            session: None,
         });
         let (status, _, headers) = send(
             &inactive_router,
@@ -741,6 +967,7 @@ mod tests {
             listed: DeviceAccounts::empty(),
             initialized: ParityRepository::listed(),
             removed: ParityRepository::empty(true, 2),
+            session: None,
         });
         let cookie = format!(
             "__Secure-erpx-account.session_token={TOKEN}; \
@@ -803,5 +1030,189 @@ mod tests {
                  Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
             )]
         );
+    }
+
+    const RETURN_NEXT: &str = "%2Fholdings%2Facme%2Ffinance%2Fdocuments%3Fcode%3Dprivate%26token%3Dprivate%26queue%3Dopen";
+    const RETURN_DOUBLE: &str =
+        "%252Fholdings%252Facme%252Ffinance%252Fdocuments%253Fqueue%253Dopen";
+
+    #[tokio::test]
+    async fn account_device_return_anonymous_redirects_to_login_exact() {
+        let router = return_router(None, vec![finance_product()]);
+        let (status, body, headers) = send(
+            &router,
+            request(
+                "GET",
+                &format!("/account/device-return?app=finance&next={RETURN_NEXT}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(body, "");
+        assert_eq!(
+            headers[header::LOCATION],
+            format!(
+                "{ACCOUNT_ORIGIN}/login?next=%2Faccount%2Fdevice-return%3Fapp%3Dfinance%26next%3D{RETURN_DOUBLE}"
+            )
+        );
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(!headers.contains_key(header::SET_COOKIE));
+        assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
+
+    #[tokio::test]
+    async fn account_device_return_signed_in_product_sso_exact() {
+        let router = return_router(Some(signed_session()), vec![finance_product()]);
+        let (status, body, headers) = send(
+            &router,
+            request(
+                "GET",
+                &format!("/account/device-return?app=finance&next={RETURN_NEXT}"),
+            )
+            .header(
+                "cookie",
+                format!("__Secure-erpx-account.session_token={TOKEN}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(body, "");
+        assert_eq!(
+            headers[header::LOCATION],
+            format!(
+                "https://finance.example.test/sso/start?next=%2Faccount%2Fcontinue%3Fapp%3Dfinance%26next%3D{RETURN_DOUBLE}"
+            )
+        );
+        assert!(!headers.contains_key(header::SET_COOKIE));
+    }
+
+    #[tokio::test]
+    async fn account_device_return_signed_in_holding_sso_exact() {
+        let router = return_router(Some(signed_session()), vec![finance_product()]);
+        let (status, _, headers) = send(
+            &router,
+            request(
+                "GET",
+                &format!("/account/device-return?app=finance&next={RETURN_NEXT}&holding=acme"),
+            )
+            .header(
+                "cookie",
+                format!("__Secure-erpx-account.session_token={TOKEN}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers[header::LOCATION],
+            format!(
+                "{ACME_ORIGIN}/sso/start?next=%2Faccount%2Fcontinue%3Fapp%3Dfinance%26next%3D{RETURN_DOUBLE}"
+            )
+        );
+        assert!(!headers.contains_key(header::SET_COOKIE));
+    }
+
+    #[test]
+    fn device_return_holding_origin_resolves_port_host_audience() {
+        let policy = AccountPolicy {
+            account_origin: "https://account.erpx.localhost:3443".into(),
+            account_host: "account.erpx.localhost:3443".into(),
+            environment: "development".into(),
+            require_email_verification: true,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.erpx.localhost:3443".into(),
+                host: "acme.erpx.localhost:3443".into(),
+                audience: "holding:development:h001:acme.erpx.localhost:3443".into(),
+            }],
+            products: Vec::new(),
+        };
+        assert_eq!(
+            device_return_holding_origin(&policy, "acme").as_deref(),
+            Some("https://acme.erpx.localhost:3443")
+        );
+        assert_eq!(device_return_holding_origin(&policy, "ezze"), None);
+    }
+
+    #[tokio::test]
+    async fn account_device_return_explicit_unconfigured_holding_is_not_found() {
+        let router = return_router(Some(signed_session()), vec![finance_product()]);
+        let (status, body, headers) = send(
+            &router,
+            request(
+                "GET",
+                "/account/device-return?app=finance&next=%2F&holding=ezze",
+            )
+            .header(
+                "cookie",
+                format!("__Secure-erpx-account.session_token={TOKEN}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "");
+        assert!(!headers.contains_key(header::LOCATION));
+        assert!(!headers.contains_key(header::SET_COOKIE));
+    }
+
+    #[tokio::test]
+    async fn account_device_return_rejects_exact_wire_contract() {
+        let anonymous = return_router(None, vec![finance_product()]);
+        let signed = return_router(Some(signed_session()), vec![finance_product()]);
+        for path in [
+            "/account/device-return",
+            "/account/device-return?app=portal&next=%2F",
+            "/account/device-return?app=finance&app=people&next=%2F",
+            "/account/device-return?app=finance&next=%2F&next=%2Fprivate",
+            "/account/device-return?app=finance&code=private",
+            "/account/device-return?app=finance&holding=unknown",
+            "/account/device-return?next=%2F",
+        ] {
+            let (status, body, headers) = send(
+                &anonymous,
+                request("GET", path).body(Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(body, "Invalid account return", "{path}");
+            assert!(!headers.contains_key(header::LOCATION), "{path}");
+            assert!(!headers.contains_key(header::SET_COOKIE), "{path}");
+        }
+        let (status, body, headers) = send(
+            &anonymous,
+            Request::builder()
+                .method("GET")
+                .uri("/account/device-return?app=finance&next=%2F")
+                .header("host", ACME_ORIGIN.strip_prefix("https://").unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "");
+        assert!(!headers.contains_key(header::LOCATION));
+        let (status, body, headers) = send(
+            &signed,
+            request("GET", "/account/device-return?app=people&next=%2F")
+                .header(
+                    "cookie",
+                    format!("__Secure-erpx-account.session_token={TOKEN}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "");
+        assert!(!headers.contains_key(header::LOCATION));
+        assert!(!headers.contains_key(header::SET_COOKIE));
     }
 }

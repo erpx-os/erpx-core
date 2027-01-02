@@ -12,11 +12,26 @@ use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, HoldingWorkSourcePreparation,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind};
 use erpx_workflow_server::public::{commands::*, field_intake_command_evidence::*};
 use sqlx::PgConnection;
 type Error = PgTransactionError<BusinessError>;
 type Guard<'a, A> = CurrentFieldIntake<'a, A>;
+fn event_scope(scope: &FieldIntakeScope) -> CommandEventScope {
+    CommandEventScope {
+        company_id: scope.company_id.clone(),
+        branch_id: scope
+            .branch_id
+            .clone()
+            .map(CommandField::Value)
+            .unwrap_or(CommandField::Null),
+        department_id: scope
+            .department_id
+            .clone()
+            .map(CommandField::Value)
+            .unwrap_or(CommandField::Null),
+    }
+}
 fn changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
@@ -98,7 +113,6 @@ struct Effects<
     S: HoldingWorkSourcePreparation,
 > {
     sources: &'a S,
-    current: &'a AuthorizedWorkContext,
     clock: &'a C,
     read: &'a Guard<'a, A>,
     write: &'a Guard<'a, A>,
@@ -165,11 +179,7 @@ impl<C: Clock + Send + Sync, A: FieldIntakeAuthority + Sync, S: HoldingWorkSourc
                 expected_target_version: plan.expected_target_version(),
                 policy_version: plan.policy_version(),
             })?,
-            event_scope: Some(CommandEventScope {
-                company_id: self.current.selection().workspace().company_id.clone(),
-                branch_id: CommandField::Null,
-                department_id: CommandField::Null,
-            }),
+            event_scope: Some(event_scope(self.read.scope())),
         };
         self.evidence = Some(
             plan_field_intake_command_evidence(
@@ -304,6 +314,78 @@ pub async fn create_finance_field_journal_support_set<C: Clock + Send + Sync>(
     )
     .await
 }
+fn replay_output(company: CompanyId, recorded: &RecordedFieldSet) -> Result<WorkflowOutput, Error> {
+    Ok(WorkflowOutput {
+        version: recorded.data["expectedTargetVersion"]
+            .as_i64()
+            .ok_or_else(changed)?,
+        result: CommandJson::from_serializable(&ResultMetadata {
+            set_id: recorded.data["id"].as_str().ok_or_else(changed)?.into(),
+            expected_target_version: recorded.data["expectedTargetVersion"]
+                .as_i64()
+                .ok_or_else(changed)?,
+            policy_version: recorded.data["policyVersion"]
+                .as_i64()
+                .ok_or_else(changed)?,
+        })?,
+        event_scope: Some(CommandEventScope {
+            company_id: company,
+            branch_id: recorded
+                .branch_id
+                .clone()
+                .map(CommandField::Value)
+                .unwrap_or(CommandField::Null),
+            department_id: recorded
+                .department_id
+                .clone()
+                .map(CommandField::Value)
+                .unwrap_or(CommandField::Null),
+        }),
+    })
+}
+async fn native_replay_response<C: Clock + Send + Sync, A: FieldIntakeAuthority + Sync>(
+    c: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    company: CompanyId,
+    clock: &C,
+    input: &FieldSetRequest,
+    key: &str,
+    availability: &FieldIntakeAvailability,
+    read: &CurrentFieldIntake<'_, A>,
+    request: &WorkflowRequest,
+    ordered: &SourceOrderedWorkflowRequest,
+) -> Result<FieldSetCommandResponse, Error> {
+    let recorded = recorded_field_set(c, read, input, key, availability, clock.now().get())
+        .await?
+        .filter(|r| r.kind == RecordedFieldSetKind::Native)
+        .ok_or_else(changed)?;
+    let output = replay_output(company, &recorded)?;
+    verify_historical_field_intake_command(
+        c,
+        &command_actor(current)?,
+        request,
+        ordered,
+        &output,
+        recorded.anchor.as_ref().ok_or_else(changed)?,
+    )
+    .await?;
+    read.require_current(c, clock.now().get()).await?;
+    let after = recorded_field_set(c, read, input, key, availability, clock.now().get())
+        .await?
+        .ok_or_else(changed)?;
+    if after.data != recorded.data
+        || after.kind != recorded.kind
+        || after.anchor != recorded.anchor
+        || after.branch_id != recorded.branch_id
+        || after.department_id != recorded.department_id
+    {
+        return Err(changed().into());
+    }
+    Ok(FieldSetCommandResponse {
+        data: after.data,
+        replayed: true,
+    })
+}
 #[allow(clippy::too_many_arguments)]
 async fn create_finance_intake_set<
     C: Clock + Send + Sync,
@@ -371,51 +453,20 @@ async fn create_finance_intake_set<
         return Err(changed().into());
     }
     if let Some(recorded) = recorded {
-        if !current.has_permission("finance.read") {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "ATTACHMENT_FORBIDDEN",
-                "Your current assignment cannot access files for this record.",
-            )
-            .into());
-        }
         if recorded.kind == RecordedFieldSetKind::Native {
-            let output = WorkflowOutput {
-                version: recorded.data["expectedTargetVersion"]
-                    .as_i64()
-                    .ok_or_else(changed)?,
-                result: CommandJson::from_serializable(&ResultMetadata {
-                    set_id: recorded.data["id"].as_str().ok_or_else(changed)?.into(),
-                    expected_target_version: recorded.data["expectedTargetVersion"]
-                        .as_i64()
-                        .ok_or_else(changed)?,
-                    policy_version: recorded.data["policyVersion"]
-                        .as_i64()
-                        .ok_or_else(changed)?,
-                })?,
-                event_scope: Some(CommandEventScope {
-                    company_id: config.company.clone(),
-                    branch_id: recorded
-                        .branch_id
-                        .clone()
-                        .map(CommandField::Value)
-                        .unwrap_or(CommandField::Null),
-                    department_id: recorded
-                        .department_id
-                        .clone()
-                        .map(CommandField::Value)
-                        .unwrap_or(CommandField::Null),
-                }),
-            };
-            verify_historical_field_intake_command(
+            return native_replay_response(
                 c,
-                &command_actor(current)?,
+                current,
+                config.company.clone(),
+                clock,
+                input,
+                key,
+                availability,
+                &read,
                 &request,
                 &ordered,
-                &output,
-                recorded.anchor.as_ref().ok_or_else(changed)?,
             )
-            .await?;
+            .await;
         }
         read.require_current(c, clock.now().get()).await?;
         let after = recorded_field_set(c, &read, input, key, availability, clock.now().get())
@@ -456,7 +507,6 @@ async fn create_finance_intake_set<
     };
     let mut effects = Effects {
         sources,
-        current,
         clock,
         read: &read,
         write: &write,
@@ -482,7 +532,19 @@ async fn create_finance_intake_set<
     .execute_source_ordered(&ordered, &mut effects)
     .await?;
     if outcome.replayed {
-        return Err(changed().into());
+        return native_replay_response(
+            c,
+            current,
+            config.company.clone(),
+            clock,
+            input,
+            key,
+            availability,
+            &read,
+            &request,
+            &ordered,
+        )
+        .await;
     }
     read.require_current(c, clock.now().get()).await?;
     write.require_current(c, clock.now().get()).await?;
@@ -502,4 +564,79 @@ async fn create_finance_intake_set<
         data: effects.written.as_ref().ok_or_else(changed)?.data().clone(),
         replayed: false,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::CompanyId;
+    fn scope(branch_id: Option<&str>, department_id: Option<&str>) -> FieldIntakeScope {
+        FieldIntakeScope {
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: branch_id.map(str::to_owned),
+            department_id: department_id.map(str::to_owned),
+            version: 3,
+        }
+    }
+    #[test]
+    fn event_scope_retains_company_branch_and_department() {
+        let retained = event_scope(&scope(Some("branch-1"), Some("department-1")));
+        assert_eq!(retained.company_id.as_str(), "company");
+        assert_eq!(
+            retained.branch_id,
+            CommandField::Value("branch-1".to_owned())
+        );
+        assert_eq!(
+            retained.department_id,
+            CommandField::Value("department-1".to_owned())
+        );
+        let company_wide = event_scope(&scope(None, None));
+        assert_eq!(company_wide.company_id.as_str(), "company");
+        assert_eq!(company_wide.branch_id, CommandField::Null);
+        assert_eq!(company_wide.department_id, CommandField::Null);
+    }
+    fn recorded(data: serde_json::Value) -> RecordedFieldSet {
+        RecordedFieldSet {
+            kind: RecordedFieldSetKind::Native,
+            data,
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            anchor: None,
+        }
+    }
+    #[test]
+    fn replay_output_builds_version_result_and_scope() {
+        let output = replay_output(
+            CompanyId::new("company").unwrap(),
+            &recorded(serde_json::json!({"id":"set-1","expectedTargetVersion":3,"policyVersion":2})),
+        )
+        .unwrap_or_else(|_| panic!("complete recorded data must build replay output"));
+        assert_eq!(output.version, 3);
+        let result: serde_json::Value = serde_json::from_str(output.result.as_str()).unwrap();
+        assert_eq!(result["setId"], "set-1");
+        assert_eq!(result["expectedTargetVersion"], 3);
+        assert_eq!(result["policyVersion"], 2);
+        let scope = output.event_scope.unwrap_or_else(|| panic!("replay output retains scope"));
+        assert_eq!(scope.company_id.as_str(), "company");
+        assert_eq!(scope.branch_id, CommandField::Value("branch-1".to_owned()));
+        assert_eq!(scope.department_id, CommandField::Null);
+    }
+    #[test]
+    fn replay_output_rejects_incomplete_recorded_data() {
+        let company = CompanyId::new("company").unwrap();
+        assert!(replay_output(
+            company.clone(),
+            &recorded(serde_json::json!({"expectedTargetVersion":3,"policyVersion":2}))
+        )
+        .is_err());
+        assert!(replay_output(
+            company.clone(),
+            &recorded(serde_json::json!({"id":"set-1","policyVersion":2}))
+        )
+        .is_err());
+        assert!(replay_output(
+            company,
+            &recorded(serde_json::json!({"id":"set-1","expectedTargetVersion":3}))
+        )
+        .is_err());
+    }
 }

@@ -10,6 +10,7 @@
  * compose, so no HTTP-scoped TypeScript GET fallback remains.
  */
 import {nativeInventoryReadAll,nativeInventoryReadFirst} from './native-inventory-read';
+import {nativeCountCommandSave,nativeCountCommandTransition} from './native-count-command';
 import {readLane17CountRows,LANE17_RD_COUNT_LOT_LINES} from './native-lane-17/client';
 
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
@@ -44,5 +45,5 @@ export async function readScopedCount(database:SqlDatabase,actor:WorkContext,id:
 }
 /** Native command only: the composition mount owns create/revision/transition. */
 type CountCommandResult={id:string;status:string;version:number;journalId?:string|null};
-export async function saveCount(..._input:unknown[]):Promise<CountCommandResult>{void _input;throw new ApiError(503,'NATIVE_INVENTORY_COUNT_REQUIRED','The native stock Count command is required.');}
-export async function transitionCount(..._input:unknown[]):Promise<CountCommandResult>{void _input;throw new ApiError(503,'NATIVE_INVENTORY_COUNT_REQUIRED','The native stock Count command is required.');}
+export async function saveCount(actor:WorkContext,id:string|null,input:unknown,key:string):Promise<CountCommandResult>{return nativeCountCommandSave(actor,id,input,key);}
+export async function transitionCount(actor:WorkContext,id:string,action:string,input:unknown,key:string):Promise<CountCommandResult>{return nativeCountCommandTransition(actor,id,action,input,key);}

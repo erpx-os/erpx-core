@@ -24,7 +24,6 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::BusinessError;
-use serde_json::Value;
 use sqlx::Row;
 
 /// The rendered TS statement with `?` replaced by positional `$n` binds.

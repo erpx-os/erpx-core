@@ -179,7 +179,7 @@ pub async fn read_stock_register(
     branch: Option<&str>,
 ) -> Result<StockRegister, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(invalid());
     }
     let stock_rows: Vec<StockSqlRow> = sqlx::query_as(STOCK)

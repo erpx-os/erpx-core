@@ -78,16 +78,20 @@ pub struct SalesWorkspace {
 pub type SalesWorkspaceCommerceFuture<'a> =
     Pin<Box<dyn Future<Output = Result<SalesWorkspacePage, Error>> + Send + 'a>>;
 
+pub struct SalesDocumentsPageRequest<'a> {
+    pub view: &'a str,
+    pub q: &'a str,
+    pub status: &'a str,
+    pub start_date: Option<&'a str>,
+    pub end_date: Option<&'a str>,
+    pub cursor: Option<&'a str>,
+}
+
 pub trait SalesWorkspaceCommercePort: Send + Sync {
     fn sales_documents_page<'a>(
         &'a self,
         connection: &'a mut PgConnection,
-        view: &'a str,
-        q: &'a str,
-        status: &'a str,
-        start_date: Option<&'a str>,
-        end_date: Option<&'a str>,
-        cursor: Option<&'a str>,
+        request: SalesDocumentsPageRequest<'a>,
     ) -> SalesWorkspaceCommerceFuture<'a>;
 }
 
@@ -176,14 +180,14 @@ fn scope_hash(
 }
 
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
-    if raw.is_empty() || raw.len() > 4096 {
+    if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(raw)
         .map_err(|_| invalid_cursor())?;
     let cursor: Cursor = serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.len() > 200 {
+    if cursor.key.is_empty() || cursor.id.is_empty() || cursor.scope.chars().count() > 200 {
         return Err(invalid_cursor());
     }
     Ok(cursor)
@@ -206,7 +210,7 @@ fn parse(value: String) -> Result<Value, Error> {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -227,13 +231,13 @@ fn validate(query: &SalesWorkspaceQuery) -> Result<(), Error> {
     ) {
         return Err(invalid("Use the sales workspace filters."));
     }
-    if query.q.len() > 200 || query.status.len() > 40 {
+    if query.q.chars().count() > 200 || query.status.chars().count() > 40 {
         return Err(invalid("Use the sales workspace filters."));
     }
     if query
         .cursor
         .as_deref()
-        .is_some_and(|value| value.is_empty() || value.len() > 2000)
+        .is_some_and(|value| value.is_empty() || value.chars().count() > 2000)
     {
         return Err(invalid("Use the sales workspace filters."));
     }
@@ -257,7 +261,7 @@ fn validate(query: &SalesWorkspaceQuery) -> Result<(), Error> {
         return Err(invalid("End date must follow start date."));
     }
     if query.currency.as_deref().is_some_and(|value| {
-        value.len() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase())
+        value.chars().count() != 3 || !value.bytes().all(|byte| byte.is_ascii_uppercase())
     }) {
         return Err(invalid("Use an ISO currency in the sales workspace."));
     }
@@ -289,7 +293,7 @@ const SUMMARY_SQL: &str = "SELECT jsonb_build_object(\
     'awaiting_minor',COALESCE(SUM(CASE WHEN i.status IN ('posted','partially_paid') THEN i.outstanding_minor ELSE 0 END),0),\
     'overdue_minor',COALESCE(SUM(CASE WHEN i.status IN ('posted','partially_paid') AND i.due_date<(now() AT TIME ZONE 'Asia/Bangkok')::date::text THEN i.outstanding_minor ELSE 0 END),0)\
     )::text \
-    FROM finance_invoices i JOIN finance_parties party ON party.id=i.party_id \
+    FROM finance_invoices i JOIN finance_parties party ON party.id=i.party_id AND party.company_id=i.company_id \
     WHERE i.company_id=$1 AND i.kind='receivable' \
       AND (($2::text IS NULL AND $3::text IS NULL) OR EXISTS(\
         SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
@@ -302,20 +306,21 @@ const SUMMARY_SQL: &str = "SELECT jsonb_build_object(\
 
 const RECEIVED_SQL: &str = "SELECT jsonb_build_object('currency',p.currency,'received_minor',COALESCE(SUM(p.amount_minor),0))::text \
     FROM finance_payments p \
-    LEFT JOIN finance_customer_receipts r ON r.payment_id=p.id \
-    JOIN finance_parties party ON party.id=p.party_id \
-    JOIN finance_journals j ON j.id=p.journal_id \
+    LEFT JOIN finance_customer_receipts r ON r.payment_id=p.id AND r.company_id=p.company_id \
+    JOIN finance_parties party ON party.id=p.party_id AND party.company_id=p.company_id \
+    JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
     WHERE p.company_id=$1 AND p.kind='receipt' AND p.status='settled' AND j.status='posted' \
-      AND (($2::text IS NULL AND $3::text IS NULL) OR (EXISTS(SELECT 1 FROM finance_allocations WHERE payment_id=p.id) AND NOT EXISTS(\
-        SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id \
-        WHERE a.payment_id=p.id AND NOT (($2::text IS NULL AND $3::text IS NULL) OR EXISTS(\
+      AND NOT EXISTS(SELECT 1 FROM finance_allocations mixed WHERE mixed.payment_id=p.id AND (mixed.company_id<>p.company_id OR (mixed.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices linked WHERE linked.id=mixed.invoice_id AND linked.company_id=p.company_id)))) \
+      AND (($2::text IS NULL AND $3::text IS NULL) OR (EXISTS(SELECT 1 FROM finance_allocations WHERE payment_id=p.id AND company_id=p.company_id) AND NOT EXISTS(\
+        SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=p.company_id \
+        WHERE a.payment_id=p.id AND a.company_id=p.company_id AND NOT (($2::text IS NULL AND $3::text IS NULL) OR EXISTS(\
           SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
           WHERE f.invoice_id=i.id AND o.company_id=i.company_id AND o.kind='sales' \
             AND ($2::text IS NULL OR o.branch_id=$2) \
             AND ($3::text IS NULL OR o.department_id=$3)))))) \
       AND ($4='' OR strpos(lower(COALESCE(r.document_number,'')||' '||party.name||' '||p.payment_number),lower($4))>0 \
-        OR EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices related ON related.id=a.invoice_id \
-          WHERE a.payment_id=p.id AND strpos(lower(related.invoice_number),lower($4))>0)) \
+        OR EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices related ON related.id=a.invoice_id AND related.company_id=p.company_id \
+          WHERE a.payment_id=p.id AND a.company_id=p.company_id AND strpos(lower(related.invoice_number),lower($4))>0)) \
       AND ($5='' OR p.payment_date>=$5) AND ($6='' OR p.payment_date<=$6) \
     GROUP BY p.currency ORDER BY p.currency";
 
@@ -329,7 +334,7 @@ fn invoice_page_inner() -> &'static str {
         'party_name',party.name,\
         'page_key',i.created_at::text)) AS value,\
         i.created_at::text AS page_key,i.id AS id \
-        FROM finance_invoices i JOIN finance_parties party ON party.id=i.party_id \
+        FROM finance_invoices i JOIN finance_parties party ON party.id=i.party_id AND party.company_id=i.company_id \
         WHERE i.company_id=$1 AND i.kind='receivable' \
           AND (($2::text IS NULL AND $3::text IS NULL) OR EXISTS(\
             SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
@@ -355,20 +360,21 @@ fn receipts_page_inner() -> &'static str {
         'status',CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END,\
         'page_key',p.created_at::text) AS value,\
         p.created_at::text AS page_key,p.id AS id \
-        FROM finance_payments p LEFT JOIN finance_customer_receipts r ON r.payment_id=p.id \
-        JOIN finance_parties party ON party.id=p.party_id \
-        JOIN finance_journals j ON j.id=p.journal_id \
+        FROM finance_payments p LEFT JOIN finance_customer_receipts r ON r.payment_id=p.id AND r.company_id=p.company_id \
+        JOIN finance_parties party ON party.id=p.party_id AND party.company_id=p.company_id \
+        JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
         WHERE p.company_id=$1 AND p.kind='receipt' AND (p.status='settled' AND j.status='posted' OR r.id IS NOT NULL) \
-          AND (($2::text IS NULL AND $3::text IS NULL) OR (EXISTS(SELECT 1 FROM finance_allocations WHERE payment_id=p.id) AND NOT EXISTS(\
-            SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id \
-            WHERE a.payment_id=p.id AND NOT (($2::text IS NULL AND $3::text IS NULL) OR EXISTS(\
+          AND NOT EXISTS(SELECT 1 FROM finance_allocations mixed WHERE mixed.payment_id=p.id AND (mixed.company_id<>p.company_id OR (mixed.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices linked WHERE linked.id=mixed.invoice_id AND linked.company_id=p.company_id)))) \
+          AND (($2::text IS NULL AND $3::text IS NULL) OR (EXISTS(SELECT 1 FROM finance_allocations WHERE payment_id=p.id AND company_id=p.company_id) AND NOT EXISTS(\
+            SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=p.company_id \
+            WHERE a.payment_id=p.id AND a.company_id=p.company_id AND NOT (($2::text IS NULL AND $3::text IS NULL) OR EXISTS(\
               SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
               WHERE f.invoice_id=i.id AND o.company_id=i.company_id AND o.kind='sales' \
                 AND ($2::text IS NULL OR o.branch_id=$2) \
                 AND ($3::text IS NULL OR o.department_id=$3)))))) \
           AND ($4='' OR strpos(lower(COALESCE(r.document_number,'')||' '||party.name||' '||p.payment_number),lower($4))>0 \
-            OR EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices related ON related.id=a.invoice_id \
-              WHERE a.payment_id=p.id AND strpos(lower(related.invoice_number),lower($4))>0)) \
+            OR EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices related ON related.id=a.invoice_id AND related.company_id=p.company_id \
+              WHERE a.payment_id=p.id AND a.company_id=p.company_id AND strpos(lower(related.invoice_number),lower($4))>0)) \
           AND ($5='' OR p.payment_date>=$5) AND ($6='' OR p.payment_date<=$6) \
           AND ($7='' OR CASE WHEN p.status IN ('cancelled','reversed','voided') THEN 'cancelled' WHEN r.id IS NULL THEN 'ready' ELSE 'issued' END=$7) \
           AND ($8='' OR p.currency=$8) \
@@ -475,7 +481,7 @@ pub async fn read_sales_workspace(
 ) -> Result<SalesWorkspace, Error> {
     serializable(c).await?;
     validate(query)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let scope = scope_hash(company, branch, department, query)?;
@@ -522,12 +528,14 @@ pub async fn read_sales_workspace(
         let page = port
             .sales_documents_page(
                 c,
-                view,
-                &query.q,
-                &query.status,
-                query.start_date.as_deref(),
-                query.end_date.as_deref(),
-                query.cursor.as_deref(),
+                SalesDocumentsPageRequest {
+                    view,
+                    q: &query.q,
+                    status: &query.status,
+                    start_date: query.start_date.as_deref(),
+                    end_date: query.end_date.as_deref(),
+                    cursor: query.cursor.as_deref(),
+                },
             )
             .await?;
         return Ok(SalesWorkspace {

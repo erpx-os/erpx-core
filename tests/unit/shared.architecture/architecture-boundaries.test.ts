@@ -19,7 +19,8 @@ const rules = (source: string, text: string) => inspectSource(root, source, text
 describe("architecture enforcement", () => {
   test("owns exactly the canonical module registry and every legacy server source has one owner", () => {
     expect([...moduleIds].sort()).toEqual(registry.map((module) => module.id).sort());
-    expect(serviceOwnership.owners.filter((owner) => owner.kind === "business").map((owner) => owner.id).sort()).toEqual([...moduleIds].sort());
+    expect([...moduleIds].sort()).toEqual(serviceOwnership.owners.filter((owner) => (moduleIds as readonly string[]).includes(owner.id)).map((owner) => owner.id).sort());
+    expect(serviceOwnership.owners.filter((owner) => owner.kind === "business").map((owner) => owner.id).sort()).toEqual([...moduleIds].filter((id) => serviceOwnership.owners.find((owner) => owner.id === id)?.kind === "business").sort());
     for (const owner of serviceOwnership.owners) {
       for (const source of owner.source.filter((source) => !source.includes("*"))) expect(ownersForSource(source).map((entry) => entry.id)).toEqual([owner.id]);
       if(owner.kind==="business"){const dir=owner.id.replaceAll("_","-");expect(fs.existsSync(path.join(root,"modules",dir,"server","src/index.ts"))||fs.existsSync(path.join(root,"modules",dir,"server","src/lib.rs"))).toBe(true);}
@@ -201,7 +202,7 @@ describe("architecture enforcement", () => {
       'const queries=await import("@erpx/pos-server/public/pos-core"); queries.all(db,query);',
       'const modulePath="@erpx/pos-server/public/pos-core"; const {one:read}=require(modulePath); read(db,query);',
       'import queries = require("@erpx/pos-server/public/pos-core"); queries.one(db,query);',
-      'const {run:write}=require("@erpx/work-projection-server/public/calendar/access"); write(db,query);',
+      'const {run:write}=require("@erpx/pos-server/public/pos-core"); write(db,query);',
       'import {readListPage as read} from "@erpx/work-projection-server/public/list-page"; read(db,{sql:query,args:[]});',
       'import {assertion as guard} from "@erpx/workflow-server/public/commands"; guard(db,key,value,predicate,bindings);',
     ]) expect(rules(source, code)).toContain("presentation-runtime-composition");
@@ -429,4 +430,39 @@ test("full architecture acceptance rejects incomplete semantic owners after boun
  expect(commands).toEqual([["scripts/architecture/check.ts"],["scripts/architecture/status.ts","--require-clean"]]);
  await expect(runArchitectureAcceptance(async()=>1)).rejects.toThrow("ARCHITECTURE_ACCEPTANCE_FAILED:scripts/architecture/check.ts");
  await expect(runArchitectureAcceptance(async()=>0)).resolves.toBeUndefined();
+});
+
+test("rejects private imports between products while allowing public entries, same-product, platform, and app composition", () => {
+  const cross = (source: string, code: string) => inspectSource(root, source, code).filter((issue) => issue.rule === "cross-product-private-import");
+  const srcPage = "products/alpha/ui/src/routes/page.ts";
+  const srcSetup = "products/alpha/ui/src/routes/setup.ts";
+  const tgtHelper = "products/beta/ui/src/lib/helper.ts";
+  const tgtScreen = "products/beta/ui/src/screens/private-screen.ts";
+  const pageCode = `import {helper} from "../../../../beta/ui/src/lib/helper";
+import {screen} from "@erpx/product-beta-ui/screens/private-screen";
+import type {Contract} from "@erpx/product-beta-ui/contracts";
+import {enroll} from "@erpx/product-beta-ui/public/enroll";
+import {beta} from "@erpx/product-beta-ui";
+import {Button} from "@erpx/platform-shared-ui/components/button";
+import {own} from "../lib/own";
+export const pageExports=[helper,screen,enroll,beta,Button,own];
+export type {Contract};`;
+  const setupCode = `import type {Private} from "../../../../beta/ui/src/lib/helper";
+export {helper} from "../../../../beta/ui/src/lib/helper";
+const load=()=>import("../../../../beta/ui/src/lib/helper");
+const spec="@erpx/product-beta-ui/screens/private-screen";
+const lazy=()=>import(spec);
+const read=()=>require("../../../../beta/ui/src/lib/helper");
+export const setupExports=[load,lazy,read];
+export type {Private};`;
+  const pageIssues = cross(srcPage, pageCode);
+  const setupIssues = cross(srcSetup, setupCode);
+  expect(pageIssues.filter((issue) => issue.target === tgtHelper)).toHaveLength(1);
+  expect(pageIssues.filter((issue) => issue.target === tgtScreen)).toHaveLength(1);
+  expect(setupIssues.filter((issue) => issue.target === tgtHelper)).toHaveLength(4);
+  expect(setupIssues.filter((issue) => issue.target === tgtScreen)).toHaveLength(1);
+  expect(pageIssues.length + setupIssues.length).toBe(7);
+  expect([...pageIssues, ...setupIssues].every((issue) => !issue.grandfatherable)).toBe(true);
+  expect(cross("apps/demo/src/app/page.ts", 'export {screen} from "@erpx/product-beta-ui/screens/private-screen";')).toEqual([]);
+  for (const allowed of ["products/beta/ui/src/contracts.ts", "products/beta/ui/src/public/enroll.ts", "products/beta/ui/src/index.ts", "products/alpha/ui/src/lib/own.ts", "platform/shared/ui/src/components/button.ts"]) expect([...pageIssues, ...setupIssues].some((issue) => issue.target === allowed)).toBe(false);
 });

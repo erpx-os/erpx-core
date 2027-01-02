@@ -41,7 +41,7 @@ export const modulePlacement = {
   assets: "assets", maintenance: "assets", inventory: "supply", procurement: "supply", quality: "supply",
   operations: "apps", collaboration: "apps", legal: "legal", people_payroll: "people", benefits: "people",
   marketing: "sales", ecommerce: "sales", manufacturing: "manufacturing", planning: "manufacturing",
-  projects: "projects", learning: "learn", talent: "recruit", field_service: "service", agent: "shared",
+  projects: "projects", learning: "learn", talent: "recruit", field_service: "service", agent: "shared", catalogue: "shared",
 } as const;
 
 export function product(id: string) { return products.find(entry => entry.id === id); }

@@ -2,13 +2,14 @@
 //!
 //! Faithful port of the retained application
 //! (`modules/legal/server/src/application/signing.ts`). This release accepts
-//! externally signed originals under independent review, so `signing.send`,
-//! `signing.sign` and `signing.decline` refuse with the retained
-//! `LEGAL_SIGNING_DISABLED` conflict after their retained access checks;
-//! only `signing.view` (recording that the assigned signer viewed the
-//! envelope) writes, through the same serializable receipt/audit/outbox
-//! unit as the other Legal command families.
-use crate::domain::auxiliary::LegalAuxiliaryActor;
+//! externally signed originals under independent review, so `signing.send`
+//! refuses with the retained `LEGAL_SIGNING_DISABLED` conflict after its
+//! retained access checks; `signing.view` (recording that the assigned
+//! signer viewed the envelope), `signing.sign` (recording the assigned
+//! signer's signature) and `signing.decline` (recording the assigned
+//! signer's rejection reason) write, through the same serializable
+//! receipt/audit/outbox unit as the other Legal command families.
+use crate::domain::auxiliary::{LegalAuxiliaryActor, validate_reason};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, FailureKind, IdentifierSource,
@@ -35,10 +36,12 @@ pub struct SigningCommand {
     pub id: String,
     pub expected_version: i64,
     pub envelope_id: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SigningItemRow {
+    pub kind: String,
     pub state: String,
     pub version: i64,
 }
@@ -59,6 +62,7 @@ pub struct SigningEnvelopeRow {
 pub trait LegalSigningPorts {
     fn replay<'a>(
         &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
         key: &'a CommandKey,
         request_hash: &'a str,
         operation: &'a str,
@@ -70,6 +74,11 @@ pub trait LegalSigningPorts {
         actor: &'a LegalAuxiliaryActor,
         id: &'a str,
     ) -> SigningFuture<'a, Option<SigningItemRow>>;
+    fn require_purchased_read<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        kind: &'a str,
+    ) -> SigningFuture<'a, ()>;
     /// `legal_rd_settings_enabled` fact for the retained `legal.sign`
     /// access check on the send path.
     fn company_enabled<'a>(&'a mut self, actor: &'a LegalAuxiliaryActor)
@@ -98,9 +107,21 @@ pub trait LegalSigningPorts {
         user_id: &'a str,
         viewed_at: i64,
     ) -> SigningFuture<'a, ()>;
+    fn signer_decline<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        declined_at: i64,
+    ) -> SigningFuture<'a, ()>;
+    fn signer_sign<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        signed_at: i64,
+    ) -> SigningFuture<'a, ()>;
     /// Writes receipt, audit, outbox, the item version advance
     /// (compare-and-swap on the expected version) and the
-    /// `signing.view` event (note: the envelope document hash) in the
+    /// signing event (view/sign: document hash; decline: rejection reason) in the
     /// caller's transaction.
     #[allow(clippy::too_many_arguments)]
     fn commit<'a>(
@@ -148,6 +169,8 @@ struct SigningWire {
     consent: Option<String>,
     #[serde(default)]
     envelope_id: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// Parse one signing command body against the retained zod schemas
@@ -175,7 +198,7 @@ pub fn parse_signing_command(raw: &Value) -> Result<SigningCommand, BusinessErro
             return Err(invalid("Supply every required Legal signing field."));
         }
         let consent = wire.consent.as_deref().unwrap_or_default().trim();
-        if !(20..=10000).contains(&consent.chars().count()) {
+        if !(20..=10000).contains(&consent.encode_utf16().count()) {
             return Err(invalid("Record signer consent in 20 to 10,000 characters."));
         }
         return Ok(SigningCommand {
@@ -183,17 +206,24 @@ pub fn parse_signing_command(raw: &Value) -> Result<SigningCommand, BusinessErro
             id,
             expected_version,
             envelope_id: None,
+            reason: None,
         });
     }
     let envelope_id = wire
         .envelope_id
         .clone()
         .ok_or_else(|| invalid("Supply every required Legal signing field."))?;
+    let reason = if kind == SigningKind::Decline {
+        Some(validate_reason(wire.reason.as_deref().unwrap_or_default())?)
+    } else {
+        None
+    };
     Ok(SigningCommand {
         kind,
         id,
         expected_version,
         envelope_id: Some(envelope_id),
+        reason,
     })
 }
 
@@ -229,9 +259,9 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
             if !actor.can("legal.sign") {
                 return Err(forbidden("Your selected role cannot sign Legal records.").into());
             }
-            if ports.item(actor, &command.id).await?.is_none() {
+            let Some(item) = ports.item(actor, &command.id).await? else {
                 return Err(not_found().into());
-            }
+            };
             if !ports.company_enabled(actor).await? {
                 return Err(conflict(
                     "LEGAL_DISABLED",
@@ -239,10 +269,15 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
                 )
                 .into());
             }
+            ports.require_purchased_read(actor, &item.kind).await?;
             Err(refused().into())
         }
-        SigningKind::Sign | SigningKind::Decline => Err(refused().into()),
-        SigningKind::View => {
+        SigningKind::View | SigningKind::Sign | SigningKind::Decline => {
+            let operation = match command.kind {
+                SigningKind::Decline => "legal.signing.decline",
+                SigningKind::Sign => "legal.signing.sign",
+                _ => "legal.signing.view",
+            };
             if !actor.can("legal.read") {
                 return Err(forbidden("Your selected role cannot read Legal records.").into());
             }
@@ -250,6 +285,7 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
             let Some(item) = ports.item(actor, &item_id).await? else {
                 return Err(not_found().into());
             };
+            ports.require_purchased_read(actor, &item.kind).await?;
             let envelope_id = command.envelope_id.as_deref().unwrap_or_default();
             let Some(envelope) = ports
                 .envelope(envelope_id, &item_id, actor.user_id.as_str())
@@ -263,7 +299,7 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
                 .into());
             };
             if let Some(prior) = ports
-                .replay(key, request_hash, "legal.signing.view", &item_id, raw)
+                .replay(actor, key, request_hash, operation, &item_id, raw)
                 .await?
             {
                 return Ok(prior);
@@ -283,23 +319,38 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
                 .guard_changes(actor, &item_id, command.expected_version)
                 .await?;
             ports.envelope_guard(&envelope.id, now).await?;
-            ports
-                .signer_view(&envelope.id, actor.user_id.as_str(), now)
-                .await?;
+            if command.kind == SigningKind::Decline {
+                ports
+                    .signer_decline(&envelope.id, actor.user_id.as_str(), now)
+                    .await?;
+            } else if command.kind == SigningKind::Sign {
+                ports
+                    .signer_sign(&envelope.id, actor.user_id.as_str(), now)
+                    .await?;
+            } else {
+                ports
+                    .signer_view(&envelope.id, actor.user_id.as_str(), now)
+                    .await?;
+            }
             let version = item.version + 1;
             let result = json!({"id": item_id, "version": version, "state": item.state});
             let event_id = identifiers.next().as_str().to_owned();
+            let note = if command.kind == SigningKind::Decline {
+                command.reason.as_deref().unwrap_or_default()
+            } else {
+                envelope.document_hash.as_str()
+            };
             ports
                 .commit(
                     actor,
                     key,
                     request_hash,
-                    "legal.signing.view",
+                    operation,
                     &item_id,
                     version,
                     command.expected_version,
                     &event_id,
-                    &envelope.document_hash,
+                    note,
                     result,
                     now,
                 )
@@ -348,10 +399,16 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         replay: Option<Value>,
+        replay_owner: Option<(String, String, String)>,
+        seen_replay: Option<(String, String, String, String, String)>,
+        committed_op: Option<(String, String)>,
         item: Option<SigningItemRow>,
+        purchase_denied: bool,
         enabled: bool,
         envelope: Option<SigningEnvelopeRow>,
         viewed: bool,
+        declined: bool,
+        signed: bool,
         committed: Option<Value>,
     }
 
@@ -359,13 +416,38 @@ mod tests {
     impl LegalSigningPorts for Fake {
         fn replay<'a>(
             &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _a: &'a str,
+            operation: &'a str,
+            aggregate: &'a str,
             _r: &'a Value,
         ) -> SigningFuture<'a, Option<Value>> {
-            ok!(self.replay.clone())
+            let scope = (
+                actor.company_id.as_str().to_owned(),
+                actor.user_id.as_str().to_owned(),
+                actor.assignment_id.as_str().to_owned(),
+            );
+            self.seen_replay = Some((
+                scope.0.clone(),
+                scope.1.clone(),
+                scope.2.clone(),
+                operation.to_owned(),
+                aggregate.to_owned(),
+            ));
+            if self.replay_owner.as_ref() == Some(&scope) {
+                ok!(self.replay.clone())
+            } else if self.replay_owner.is_some() {
+                Box::pin(async move {
+                    Err(conflict(
+                        "IDEMPOTENCY_CONFLICT",
+                        "This command key belongs to a different request.",
+                    )
+                    .into())
+                })
+            } else {
+                ok!(self.replay.clone())
+            }
         }
         fn item<'a>(
             &'a mut self,
@@ -373,6 +455,24 @@ mod tests {
             _i: &'a str,
         ) -> SigningFuture<'a, Option<SigningItemRow>> {
             ok!(self.item.clone())
+        }
+        fn require_purchased_read<'a>(
+            &'a mut self,
+            _a: &'a LegalAuxiliaryActor,
+            _k: &'a str,
+        ) -> SigningFuture<'a, ()> {
+            if self.purchase_denied {
+                Box::pin(async move {
+                    Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PACKAGE_REQUIRED",
+                        "This Legal source requires its purchased capability or retained history.",
+                    )
+                    .into())
+                })
+            } else {
+                ok!(())
+            }
         }
         fn company_enabled<'a>(
             &'a mut self,
@@ -408,14 +508,32 @@ mod tests {
             self.viewed = true;
             ok!(())
         }
+        fn signer_decline<'a>(
+            &'a mut self,
+            _e: &'a str,
+            _u: &'a str,
+            _d: i64,
+        ) -> SigningFuture<'a, ()> {
+            self.declined = true;
+            ok!(())
+        }
+        fn signer_sign<'a>(
+            &'a mut self,
+            _e: &'a str,
+            _u: &'a str,
+            _s: i64,
+        ) -> SigningFuture<'a, ()> {
+            self.signed = true;
+            ok!(())
+        }
         #[allow(clippy::too_many_arguments)]
         fn commit<'a>(
             &'a mut self,
             _a: &'a LegalAuxiliaryActor,
             _k: &'a CommandKey,
             _h: &'a str,
-            _o: &'a str,
-            _ag: &'a str,
+            o: &'a str,
+            ag: &'a str,
             _v: i64,
             _e: i64,
             _ev: &'a str,
@@ -423,6 +541,7 @@ mod tests {
             result: Value,
             _now: i64,
         ) -> SigningFuture<'a, Value> {
+            self.committed_op = Some((o.to_owned(), ag.to_owned()));
             self.committed = Some(result.clone());
             ok!(result)
         }
@@ -473,6 +592,7 @@ mod tests {
 
     fn sent_item() -> SigningItemRow {
         SigningItemRow {
+            kind: "contract".into(),
             state: "pending_signature".into(),
             version: 2,
         }
@@ -506,16 +626,48 @@ mod tests {
     }
 
     #[test]
-    fn sign_and_decline_refuse_before_access() {
-        let mut fake = Fake::default();
-        for action in ["signing.sign", "signing.decline"] {
-            let raw = json!({
-                "action":action,"id":"item-one","expectedVersion":2,
-                "envelopeId":"envelope-one"
-            });
-            let error = run(&mut fake, &actor(&[]), raw).unwrap_err();
-            assert_eq!(error.code, "LEGAL_SIGNING_DISABLED", "{action}");
-        }
+    fn sign_records_and_decline_records_reason() {
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            envelope: Some(sent_envelope()),
+            ..Fake::default()
+        };
+        let sign = json!({
+            "action":"signing.sign","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one"
+        });
+        let error = run(&mut fake, &actor(&[]), sign.clone()).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert!(!fake.signed);
+        let out = run(&mut fake, &actor(&["legal.read"]), sign).unwrap();
+        assert!(fake.signed);
+        assert!(!fake.declined);
+        assert!(!fake.viewed);
+        assert_eq!(out["version"], 3);
+        assert_eq!(out["state"], "pending_signature");
+        assert_eq!(
+            fake.committed_op,
+            Some(("legal.signing.sign".to_owned(), "item-one".to_owned()))
+        );
+        let decline = json!({
+            "action":"signing.decline","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one","reason":"Terms not agreed"
+        });
+        let error = run(&mut fake, &actor(&[]), decline.clone()).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        let out = run(&mut fake, &actor(&["legal.read"]), decline).unwrap();
+        assert!(fake.declined);
+        assert_eq!(out["version"], 3);
+        assert_eq!(
+            fake.committed_op,
+            Some(("legal.signing.decline".to_owned(), "item-one".to_owned()))
+        );
+        let short = json!({
+            "action":"signing.decline","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one","reason":"no"
+        });
+        let error = run(&mut fake, &actor(&["legal.read"]), short).unwrap_err();
+        assert_eq!(error.code, "LEGAL_REASON_REQUIRED");
     }
 
     #[test]
@@ -536,6 +688,45 @@ mod tests {
     }
 
     #[test]
+    fn send_consent_length_counts_utf16_units() {
+        let send = |consent: String| {
+            json!({
+                "action":"signing.send","id":"item-one","expectedVersion":2,
+                "expiresAt":1768000000000_i64,"consent":consent
+            })
+        };
+        let astral = "\u{1F600}";
+        assert!(parse_signing_command(&send(astral.repeat(10))).is_ok());
+        assert_eq!(
+            parse_signing_command(&send(astral.repeat(9))).unwrap_err().code,
+            "LEGAL_REQUEST_INVALID"
+        );
+        assert!(parse_signing_command(&send(astral.repeat(5000))).is_ok());
+        assert_eq!(
+            parse_signing_command(&send(astral.repeat(5001))).unwrap_err().code,
+            "LEGAL_REQUEST_INVALID"
+        );
+        let over = format!("{}{}", "a".repeat(9999), astral);
+        assert_eq!(
+            parse_signing_command(&send(over)).unwrap_err().code,
+            "LEGAL_REQUEST_INVALID"
+        );
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            enabled: true,
+            purchase_denied: true,
+            ..Fake::default()
+        };
+        let error = run(
+            &mut fake,
+            &actor(&["legal.sign"]),
+            send(astral.repeat(10)),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+    }
+
+    #[test]
     fn view_rejects_unassigned_and_expired_envelopes() {
         let mut fake = Fake {
             item: Some(sent_item()),
@@ -553,5 +744,70 @@ mod tests {
         });
         let error = run(&mut fake, &actor(&["legal.read"]), raw).unwrap_err();
         assert_eq!(error.code, "LEGAL_ENVELOPE_STATE");
+    }
+
+    #[test]
+    fn view_replay_is_actor_scoped_and_retry_preserved() {
+        let owner = actor(&["legal.read"]);
+        let prior = json!({"id":"item-one","version":7,"state":"pending_signature"});
+        let mut fake = Fake {
+            replay: Some(prior.clone()),
+            replay_owner: Some((
+                owner.company_id.as_str().to_owned(),
+                owner.user_id.as_str().to_owned(),
+                owner.assignment_id.as_str().to_owned(),
+            )),
+            item: Some(sent_item()),
+            envelope: Some(sent_envelope()),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"signing.view","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one"
+        });
+        let out = run(&mut fake, &owner, raw.clone()).unwrap();
+        assert_eq!(out, prior);
+        assert!(!fake.viewed);
+        assert!(fake.committed.is_none());
+        let seen = fake.seen_replay.clone().unwrap();
+        assert_eq!(seen.0, "company-one");
+        assert_eq!(seen.1, "user-one");
+        assert_eq!(seen.3, "legal.signing.view");
+        assert_eq!(seen.4, "item-one");
+        let mut foreign = actor(&["legal.read"]);
+        foreign.company_id = CompanyId::new("company-two").unwrap();
+        let error = run(&mut fake, &foreign, raw).unwrap_err();
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        assert!(!fake.viewed);
+        assert!(fake.committed.is_none());
+        let seen = fake.seen_replay.clone().unwrap();
+        assert_eq!(seen.0, "company-two");
+        assert_eq!(seen.3, "legal.signing.view");
+        assert_eq!(seen.4, "item-one");
+    }
+
+    #[test]
+    fn unpurchased_item_denies_view_and_send_before_writes() {
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            envelope: Some(sent_envelope()),
+            purchase_denied: true,
+            enabled: true,
+            ..Fake::default()
+        };
+        let view = json!({
+            "action":"signing.view","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one"
+        });
+        let error = run(&mut fake, &actor(&["legal.read"]), view).unwrap_err();
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+        assert!(!fake.viewed);
+        assert!(fake.committed.is_none());
+        let send = json!({
+            "action":"signing.send","id":"item-one","expectedVersion":2,
+            "expiresAt":1768000000000_i64,"consent":"I agree to sign this Legal document."
+        });
+        let error = run(&mut fake, &actor(&["legal.sign"]), send).unwrap_err();
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
     }
 }

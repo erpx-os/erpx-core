@@ -8,6 +8,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection};
 type Error = PgTransactionError<BusinessError>;
 type Unit = (String, i32, String, String, String, String, i64);
+type ReceiptRow = (String, Option<String>, String, String, Option<String>);
 /// Wrap an owner-provided, static SQL predicate in the legacy Workflow
 /// assertion protocol. The predicate placeholders start at $3. Callers must
 /// bind the command key and step first and retain the original SQL error until
@@ -63,7 +64,7 @@ async fn unit(c: &mut PgConnection) -> Result<Unit, Error> {
     Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text,current_user::text,session_user::text,'public.command_receipts'::regclass::oid::bigint").fetch_one(c).await?)
 }
 async fn read(c: &mut PgConnection, key: &str) -> Result<Option<Row>, Error> {
-    let row:Option<(String,Option<String>,String,String,Option<String>)>=sqlx::query_as("SELECT request_hash,result_json,operation,actor_id,authority_json FROM public.command_receipts WHERE command_id=$1 FOR SHARE").bind(key).fetch_optional(c).await?;
+    let row:Option<ReceiptRow>=sqlx::query_as("SELECT request_hash,result_json,operation,actor_id,authority_json FROM public.command_receipts WHERE command_id=$1 FOR SHARE").bind(key).fetch_optional(c).await?;
     Ok(row.map(
         |(request_hash, result_json, operation, actor_id, authority_json)| Row {
             request_hash,

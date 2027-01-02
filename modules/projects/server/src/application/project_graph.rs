@@ -54,9 +54,8 @@ pub async fn project_graph<R: ProjectGraphReadRepository>(
                     "PROJECT_GRAPH_SOURCE_INVALID",
                     "The current project graph is invalid.",
                 )
-                .into()
             } else {
-                error.into()
+                error
             }
         })?;
     if !project.is_owner && !project.is_member {

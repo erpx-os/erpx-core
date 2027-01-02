@@ -44,7 +44,9 @@
 //! - pool: the Holding write pool; [`PgCommerceReturnsTx`] runs the
 //!   retained `request_return` / `decide_return` / `complete_return`
 //!   services on one serializable unit per operation.
-use crate::adapters::commerce_returns::{complete_return, decide_return, request_return};
+use crate::adapters::commerce_returns::{
+    CompleteReturn, DecideReturn, complete_return, decide_return, request_return,
+};
 use crate::adapters::commerce_returns_http::{
     CommerceReturnsHttpBackend, CommerceReturnsHttpFuture, CommerceReturnsHttpRequest,
 };
@@ -119,7 +121,7 @@ impl CommerceReturnsActor {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 
 fn valid_actor(actor: &CommerceReturnsActor) -> bool {
@@ -286,7 +288,7 @@ async fn require_return_kind(
     fulfillment_id: &str,
 ) -> Result<(), PgTransactionError<BusinessError>> {
     let kind: Option<String> = sqlx::query_scalar(
-        "SELECT f.kind FROM commerce_fulfillments f \
+        "SELECT o.kind FROM commerce_fulfillments f \
          JOIN commerce_orders o ON o.id=f.order_id \
          WHERE f.id=$1 AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) \
            AND ($4::text IS NULL OR o.department_id=$4)",
@@ -310,24 +312,59 @@ async fn require_return_kind(
             )
             .into());
         }
+        return Ok(());
+    }
+    Err(BusinessError::new(
+        FailureKind::NotFound,
+        "INVOICED_FULFILLMENT_NOT_FOUND",
+        "An invoiced receipt or delivery was not found.",
+    )
+    .into())
+}
+
+fn require_return_kind_permission(
+    actor: &CommerceReturnsActor,
+    return_kind: &str,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    let allowed = if return_kind == "supplier_return" {
+        actor.purchase
+    } else {
+        actor.sales
+    };
+    if !allowed {
+        return Err(forbidden(
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        )
+        .into());
     }
     Ok(())
 }
 
-async fn requested_by(
+async fn require_requested_by(
     c: &mut PgConnection,
     actor: &CommerceReturnsActor,
     return_id: &str,
-) -> Result<Option<String>, PgTransactionError<BusinessError>> {
-    Ok(sqlx::query_scalar(
-        "SELECT r.requested_by FROM commerce_returns r WHERE r.id=$1 AND r.company_id=$2 \
+) -> Result<(String, String), PgTransactionError<BusinessError>> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT r.requested_by,r.kind FROM commerce_returns r WHERE r.id=$1 AND r.company_id=$2 \
          AND ($3::text IS NULL OR r.branch_id=$3)",
     )
     .bind(return_id)
     .bind(&actor.company_id)
     .bind(actor.branch_id.as_deref())
     .fetch_optional(&mut *c)
-    .await?)
+    .await?;
+    if let Some(row) = row {
+        return Ok((row.try_get("requested_by")?, row.try_get("kind")?));
+    }
+    Err(BusinessError::new(
+        FailureKind::NotFound,
+        "RETURN_NOT_FOUND",
+        "Return request not found.",
+    )
+    .into())
 }
 
 /// Receipt existence probe with the service's own predicates. A hit
@@ -466,17 +503,17 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     let prepared_journals = if replayed {
                         CommerceReturnsApprovedJournals::default()
                     } else {
-                        let requested = requested_by(&mut *connection, &actor, &return_id).await?;
-                        if let Some(requested_by) = &requested {
-                            if !actor.approve || actor.same_person(requested_by) {
-                                return Err(forbidden(
-                                    "INDEPENDENT_APPROVER_REQUIRED",
-                                    "A different commerce manager must review the return.",
-                                )
-                                .into());
-                            }
+                        let (requested, return_kind) =
+                            require_requested_by(&mut *connection, &actor, &return_id).await?;
+                        require_return_kind_permission(&actor, &return_kind)?;
+                        if !actor.approve || actor.same_person(&requested) {
+                            return Err(forbidden(
+                                "INDEPENDENT_APPROVER_REQUIRED",
+                                "A different commerce manager must review the return.",
+                            )
+                            .into());
                         }
-                        if approve && requested.is_some() {
+                        if approve {
                             let prepared = journals
                                 .approve_journals(&mut *connection, &actor, &return_id, &key, now)
                                 .await
@@ -493,17 +530,19 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     };
                     decide_return(
                         &mut *connection,
-                        &actor.company_id,
-                        &actor.user_id,
-                        &return_id,
-                        approve,
-                        &body,
-                        &key,
-                        now,
-                        prepared_journals.stock_journal_id.as_deref(),
-                        prepared_journals.credit_journal_id.as_deref(),
-                        prepared_journals.base_credit_minor,
-                        prepared_journals.goods_fx_journal_id.as_deref(),
+                        DecideReturn {
+                            company_id: &actor.company_id,
+                            actor_id: &actor.user_id,
+                            return_id: &return_id,
+                            approve,
+                            raw: &body,
+                            key: &key,
+                            now,
+                            stock_journal_id: prepared_journals.stock_journal_id.as_deref(),
+                            credit_journal_id: prepared_journals.credit_journal_id.as_deref(),
+                            base_credit_minor: prepared_journals.base_credit_minor,
+                            goods_fx_journal_id: prepared_journals.goods_fx_journal_id.as_deref(),
+                        },
                     )
                     .await
                 })
@@ -548,54 +587,52 @@ impl CommerceReturnsTx for PgCommerceReturnsTx {
                     let (carried, outstanding, base_outstanding) = if replayed {
                         (0, 0, 0)
                     } else {
-                        let requested =
-                            requested_by(&mut *connection, &actor, &return_id).await?;
-                        if let Some(requested_by) = &requested {
-                            if !actor.finance_approve || actor.same_person(requested_by) {
-                                return Err(forbidden(
-                                    "INDEPENDENT_FINANCE_REVIEW_REQUIRED",
-                                    "A different finance approver must complete the credit or debit note.",
-                                )
-                                .into());
-                            }
-                        }
-                        if requested.is_some() {
-                            let facts = invoice
-                                .carrying(&mut *connection, &actor, &return_id)
-                                .await
-                                .map_err(PgTransactionError::Business)?;
-                            let base: Option<i64> = sqlx::query_scalar(
-                                "SELECT base_credit_minor FROM commerce_returns \
-                                 WHERE id=$1 AND company_id=$2",
+                        let (requested, return_kind) =
+                            require_requested_by(&mut *connection, &actor, &return_id).await?;
+                        require_return_kind_permission(&actor, &return_kind)?;
+                        if !actor.finance_approve || actor.same_person(&requested) {
+                            return Err(forbidden(
+                                "INDEPENDENT_FINANCE_REVIEW_REQUIRED",
+                                "A different finance approver must complete the credit or debit note.",
                             )
-                            .bind(&return_id)
-                            .bind(&actor.company_id)
-                            .fetch_optional(&mut *connection)
-                            .await?;
-                            if facts.0 < 0 || base.is_some_and(|value| value != facts.0) {
-                                return Err(BusinessError::new(
-                                    FailureKind::Conflict,
-                                    "RETURN_CARRYING_RECONCILIATION_REQUIRED",
-                                    "Reconcile the posted original credit-note control value before completion.",
-                                )
-                                .into());
-                            }
-                            facts
-                        } else {
-                            (0, 0, 0)
+                            .into());
                         }
+                        let facts = invoice
+                            .carrying(&mut *connection, &actor, &return_id)
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                        let base: Option<i64> = sqlx::query_scalar::<_, Option<i64>>(
+                            "SELECT base_credit_minor FROM commerce_returns \
+                             WHERE id=$1 AND company_id=$2",
+                        )
+                        .bind(&return_id)
+                        .bind(&actor.company_id)
+                        .fetch_optional(&mut *connection)
+                        .await?
+                        .flatten();
+                        if facts.0 < 0 || base.is_some_and(|value| value != facts.0) {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "RETURN_CARRYING_RECONCILIATION_REQUIRED",
+                                "Reconcile the posted original credit-note control value before completion.",
+                            )
+                            .into());
+                        }
+                        facts
                     };
                     complete_return(
                         &mut *connection,
-                        &actor.company_id,
-                        &actor.user_id,
-                        &return_id,
-                        &body,
-                        &key,
-                        now,
-                        carried,
-                        outstanding,
-                        base_outstanding,
+                        CompleteReturn {
+                            company_id: &actor.company_id,
+                            actor_id: &actor.user_id,
+                            return_id: &return_id,
+                            raw: &body,
+                            key: &key,
+                            now,
+                            carried_base_credit_minor: carried,
+                            invoice_outstanding_minor: outstanding,
+                            invoice_base_outstanding_minor: base_outstanding,
+                        },
                     )
                     .await
                 })
@@ -932,6 +969,11 @@ mod tests {
              ('branch','branch','branch','Branch',NULL,'company',NULL,'active',1);\
              INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart-1','company','Chart','THB','creator',0,0);\
              INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,created_at,updated_at) VALUES('debit','chart-1','company','100','Debit','asset',0,0),('credit','chart-1','company','400','Credit','revenue',0,0);\
+             INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES('period-1','company','2026-01','2026-01-01','2026-12-31',0);\
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) VALUES\
+             ('ret-2-stock','company','chart-1','period-1','RET-2-STOCK','2026-11-02','THB','draft','creator',0,0),\
+             ('ret-2-credit','company','chart-1','period-1','RET-2-CREDIT','2026-11-02','THB','draft','creator',0,0),\
+             ('ret-2-goods-fx','company','chart-1','period-1','RET-2-GOODS-FX','2026-11-02','THB','draft','creator',0,0);\
              INSERT INTO finance_parties(id,company_id,kind,code,name,currency,payment_terms_days,credit_limit_minor,status,version,created_at,updated_at) VALUES\
              ('party-1','company','customer','C1','Customer','THB',30,0,'active',1,1,1);\
              INSERT INTO commerce_products(id,company_id,sku,name,price_minor,tracking_mode) VALUES('product','company','P1','Product',1000,'none');\
@@ -1036,6 +1078,90 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(replayed_complete, completed);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn request_return_kind_guard_over_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        super::fixture::with_database(3, |pool| async move {
+            setup_returns(&pool).await;
+            sqlx::raw_sql(
+                "UPDATE finance_invoices SET status='posted' WHERE id='inv-1';\
+                 INSERT INTO finance_parties(id,company_id,kind,code,name,currency,payment_terms_days,credit_limit_minor,status,version,created_at,updated_at) VALUES\
+                 ('party-2','company','supplier','S1','Supplier','THB',30,0,'active',1,1,1);\
+                 INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,created_by,created_at,updated_at) VALUES\
+                 ('po-1','company','branch','purchase','PO-1','party-2','warehouse','THB','2026-11-01','2026-11-02',10000,0,'creator',0,0);\
+                 INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal) VALUES\
+                 ('po-line-1','po-1','product','Line',10000,1000,0,10000,0,0);\
+                 INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,status,created_by,created_at,updated_at) VALUES\
+                 ('inv-po','company','party-2','payable','P-1','2026-11-01','2026-11-02','THB',10000,0,10000,10000,'debit','credit','posted','creator',0,0);\
+                 INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at,version,invoice_id) VALUES\
+                 ('po-ful-1','po-1','PF-1','2026-11-01','creator',0,1,'inv-po');\
+                 INSERT INTO commerce_fulfillment_lines(id,fulfillment_id,order_line_id,quantity_milli,value_minor,subtotal_minor,tax_minor) VALUES\
+                 ('po-fline-1','po-ful-1','po-line-1',10000,10000,10000,0)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let tx = PgCommerceReturnsTx::new(
+                pool.clone(),
+                Arc::new(DenyCommerceReturnsJournals),
+                Arc::new(DenyCommerceReturnsInvoice),
+            );
+            let now = 1_700_000_000_000_i64;
+            let mut sales_only = pg_actor("sales-user");
+            sales_only.purchase = false;
+            let mut purchase_only = pg_actor("purchase-user");
+            purchase_only.sales = false;
+            let sales_body = serde_json::json!({
+                "expectedVersion":1,"date":"2026-11-02","reason":"Customer changed mind",
+                "lines":[{"lineId":"so-fline-1","quantity":"1","conditionNote":"Scratched corner","qualityDueDate":"2026-11-05"}]
+            });
+            let denied_purchase = tx
+                .request_return(&sales_only, "po-ful-1", &sales_body, "kind-deny-po-0001", now)
+                .await
+                .unwrap_err();
+            assert_eq!(denied_purchase.code, "PERMISSION_REQUIRED");
+            assert_eq!(denied_purchase.kind, FailureKind::Forbidden);
+            let denied_sales = tx
+                .request_return(&purchase_only, "so-ful-1", &sales_body, "kind-deny-so-0001", now)
+                .await
+                .unwrap_err();
+            assert_eq!(denied_sales.code, "PERMISSION_REQUIRED");
+            assert_eq!(denied_sales.kind, FailureKind::Forbidden);
+            let sales_result = tx
+                .request_return(&sales_only, "so-ful-1", &sales_body, "kind-sales-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(sales_result["status"], "requested");
+            assert_eq!(sales_result["orderId"], "so-1");
+            let purchase_body = serde_json::json!({
+                "expectedVersion":1,"date":"2026-11-02","reason":"Supplier short delivery",
+                "lines":[{"lineId":"po-fline-1","quantity":"1"}]
+            });
+            let purchase_result = tx
+                .request_return(&purchase_only, "po-ful-1", &purchase_body, "kind-purchase-0001", now)
+                .await
+                .unwrap();
+            assert_eq!(purchase_result["status"], "requested");
+            assert_eq!(purchase_result["orderId"], "po-1");
+            let kinds: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT kind,branch_id FROM commerce_returns WHERE id IN ('return-kind-sales-0001','return-kind-purchase-0001') ORDER BY id",
+            )
+            .fetch_all(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                kinds,
+                vec![
+                    ("supplier_return".to_owned(), Some("branch".to_owned())),
+                    ("customer_return".to_owned(), Some("branch".to_owned())),
+                ]
+            );
         })
         .await;
     }

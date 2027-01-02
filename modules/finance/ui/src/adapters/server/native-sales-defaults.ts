@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import {
   directHttp,
   NativeFinanceReadError,
@@ -216,5 +216,5 @@ export async function nativeSalesDefaultsWorkspace(
     ?? process.env.ERPX_NATIVE_FINANCE_JOURNAL_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeSalesDefaultsReader(raw)(await headers(), actor, holdingSlug);
+  return createNativeSalesDefaultsReader(raw)((await currentSession()).requestHeaders, actor, holdingSlug);
 }

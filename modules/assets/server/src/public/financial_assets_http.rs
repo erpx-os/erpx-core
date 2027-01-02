@@ -20,7 +20,7 @@
 //! `Arc<dyn FinancialAssetsBackend>` (normally [`PgFinancialAssetsBackend`],
 //! the real company-scoped SQL backend). POST financial commands are
 //! registered by `asset_accounting_http`; see that module.
-pub use crate::adapters::financial_assets_http::{
+pub use crate::financial::http::{
     ACCOUNT_OPTIONS_SQL, ASSET_DETAIL_SQL, ASSET_LIST_SQL, DEPRECIATIONS_SQL, DIMENSIONS_SQL,
     DIMENSION_VALUES_SQL, DISPOSALS_SQL, EVENTS_SQL, FinancialAssetsBackend,
     FinancialAssetsFuture, FinancialAssetsReadRequest, FinancialAssetsTarget,

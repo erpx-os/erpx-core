@@ -415,8 +415,8 @@ pub trait PmsFrontAttachmentBackend: Send + Sync {
     ) -> AttachmentReadHttpFuture<'a, Value>;
 }
 
-fn js_len(value: &str) -> usize {
-    value.encode_utf16().count()
+fn scalars(value: &str) -> usize {
+    value.chars().count()
 }
 
 /// TS `encodeURIComponent` (unreserved `A-Za-z0-9-_.!~*'()` kept).
@@ -484,7 +484,7 @@ fn req_str<'a>(
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| schema_error(post))?;
-    if !(min..=max).contains(&js_len(value)) {
+    if !(min..=max).contains(&scalars(value)) {
         return Err(schema_error(post));
     }
     Ok(value)
@@ -499,7 +499,7 @@ fn opt_str<'a>(
     // Zod `.optional()` admits absent, never explicit null.
     match map.get(key) {
         None => Ok(None),
-        Some(Value::String(value)) if js_len(value) <= max => Ok(Some(value)),
+        Some(Value::String(value)) if scalars(value) <= max => Ok(Some(value)),
         _ => Err(schema_error(post)),
     }
 }
@@ -519,10 +519,10 @@ fn req_positive_int(
     Ok(value)
 }
 
-fn req_pms_target<'a>(
-    map: &'a serde_json::Map<String, Value>,
+fn req_pms_target(
+    map: &serde_json::Map<String, Value>,
     post: bool,
-) -> Result<&'a str, BusinessError> {
+) -> Result<&str, BusinessError> {
     let value = req_str(map, "targetType", 1, 180, post)?;
     if is_pms_target_type(value) {
         Ok(value)
@@ -582,7 +582,7 @@ fn json_reply(ctx: &PmsFrontContext<'_>, mut data: Value, status: u16) -> PmsFro
 /// applied to withdraw link ids after the page-context build.
 fn native_identifier(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
 }
 
@@ -615,11 +615,11 @@ fn list_filter(request: &PmsFrontRequest<'_>) -> Result<AttachmentListFilter, Bu
             .map(|(_, value)| value.as_str())
     };
     let target_type = get("targetType").ok_or_else(get_validation_failed)?;
-    if !is_pms_target_type(target_type) || !(1..=180).contains(&js_len(target_type)) {
+    if !is_pms_target_type(target_type) || !(1..=180).contains(&scalars(target_type)) {
         return Err(get_validation_failed());
     }
     let target_id = get("targetId").ok_or_else(get_validation_failed)?;
-    if !(1..=180).contains(&js_len(target_id)) {
+    if !(1..=180).contains(&scalars(target_id)) {
         return Err(get_validation_failed());
     }
     let purpose_key = get("purposeKey");
@@ -672,7 +672,7 @@ fn reserve_input(body: &Value) -> Result<PmsFrontReserveFile<'_>, BusinessError>
     }
     let caption = opt_str(map, "caption", 1000, true)?;
     let supersedes_link_id = match opt_str(map, "supersedesLinkId", 180, true)? {
-        Some(value) if js_len(value) >= 1 => Some(value),
+        Some(value) if scalars(value) >= 1 => Some(value),
         Some(_) => return Err(validation_failed()),
         None => None,
     };
@@ -843,7 +843,7 @@ where
             return Err(command_request_invalid());
         }
         let reason = reason.trim();
-        if !(3..=1000).contains(&js_len(reason)) {
+        if !(3..=1000).contains(&scalars(reason)) {
             return Err(command_request_invalid());
         }
         let data = backend.withdraw(actor, &page, id, reason, &key).await?;

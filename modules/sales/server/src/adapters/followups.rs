@@ -11,12 +11,13 @@ use crate::application::followups::{
 };
 use crate::domain::followups::{
     FollowupAction, FollowupActor, FollowupOrder, FollowupReceiptSnapshot, FollowupSource,
-    access_changed, not_found, owner_changed, readback_invalid, source_changed, source_not_found,
+    access_changed, owner_changed, readback_invalid, source_changed, source_not_found,
     version_conflict,
 };
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -69,6 +70,18 @@ const OWNER_ELIGIBLE: &str = "SELECT EXISTS(SELECT 1 FROM assignments a \
 pub struct PgFollowups<'c> {
     connection: &'c mut PgConnection,
     mode: PackageEnforcementMode,
+}
+
+struct Ledger<'a> {
+    actor: &'a FollowupActor,
+    key: &'a str,
+    operation: &'a str,
+    request_hash: &'a str,
+    record_id: &'a str,
+    result: &'a str,
+    version: i64,
+    purpose: &'a str,
+    now: i64,
 }
 
 impl<'c> PgFollowups<'c> {
@@ -194,18 +207,18 @@ impl<'c> PgFollowups<'c> {
             .await?)
     }
 
-    async fn ledger(
-        &mut self,
-        actor: &FollowupActor,
-        key: &str,
-        operation: &str,
-        request_hash: &str,
-        record_id: &str,
-        result: &str,
-        version: i64,
-        purpose: &str,
-        now: i64,
-    ) -> Result<(), Error> {
+    async fn ledger(&mut self, x: Ledger<'_>) -> Result<(), Error> {
+        let Ledger {
+            actor,
+            key,
+            operation,
+            request_hash,
+            record_id,
+            result,
+            version,
+            purpose,
+            now,
+        } = x;
         let authority = actor.authority_json();
         sqlx::query(
             "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,\
@@ -285,6 +298,9 @@ impl FollowupCommandRepository for PgFollowups<'_> {
     fn lock_command<'a>(&'a mut self, key: &'a str) -> FollowupFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready()?;
+            if self.mode != PackageEnforcementMode::Disabled {
+                lock_purchase_read_sources(&mut *self.connection).await?;
+            }
             sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
                 .bind(format!("customer-followup:{key}"))
                 .execute(&mut *self.connection)
@@ -431,17 +447,17 @@ impl FollowupCommandRepository for PgFollowups<'_> {
             .await?;
             self.notify(plan.id, plan.key).await?;
             let result = plan.receipt.wire().to_string();
-            self.ledger(
-                plan.actor,
-                plan.key,
-                plan.input.operation(),
-                plan.request_hash,
-                plan.id,
-                &result,
-                1,
-                &plan.input.next_action,
+            self.ledger(Ledger {
+                actor: plan.actor,
+                key: plan.key,
+                operation: plan.input.operation(),
+                request_hash: plan.request_hash,
+                record_id: plan.id,
+                result: &result,
+                version: 1,
+                purpose: &plan.input.next_action,
                 now,
-            )
+            })
             .await?;
             self.flush().await?;
             if !self.authority(plan.actor, false, now).await? {
@@ -538,17 +554,17 @@ impl FollowupCommandRepository for PgFollowups<'_> {
             .await?;
             self.notify(plan.id, plan.key).await?;
             let result = plan.receipt.wire().to_string();
-            self.ledger(
-                plan.actor,
-                plan.key,
-                &plan.input.action.operation(),
-                plan.request_hash,
-                plan.id,
-                &result,
-                plan.input.expected_version + 1,
-                &plan.input.reason,
+            self.ledger(Ledger {
+                actor: plan.actor,
+                key: plan.key,
+                operation: &plan.input.action.operation(),
+                request_hash: plan.request_hash,
+                record_id: plan.id,
+                result: &result,
+                version: plan.input.expected_version + 1,
+                purpose: &plan.input.reason,
                 now,
-            )
+            })
             .await?;
             self.flush().await?;
             if !self.authority(plan.actor, plan.manager, now).await? {

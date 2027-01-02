@@ -11,7 +11,7 @@
 //! purchase-failure mapping stay composition-side; see the adapter
 //! docs for the exact retained contract.
 pub use crate::adapters::count_attachment_purchase::{
-    CONTRACT_VERSION, COUNT_ATTACHMENT_CAPABILITY, CountAttachmentOperation,
+    CONTRACT_VERSION, COUNT_ATTACHMENT_CAPABILITY, CountAttachmentCtx, CountAttachmentOperation,
     CountAttachmentPurchaseScope, CountAttachmentPurpose, UnavailableInventoryPurchaseAccessPort,
     authorize_count_attachment_purchase_pg, count_attachment_purchase_scope_pg,
     is_count_attachment_target,

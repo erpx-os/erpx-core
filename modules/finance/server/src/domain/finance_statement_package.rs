@@ -342,7 +342,7 @@ pub struct SourceLineRow {
     pub version: i64,
     pub entry_date: String,
     pub source_type: String,
-    pub source_id: String,
+    pub source_id: Option<String>,
     pub currency: String,
     pub fx_rate_micros: i64,
     pub line_id: String,
@@ -492,7 +492,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && time::Date::parse(
             value,
             &time::macros::format_description!("[year]-[month]-[day]"),
@@ -526,11 +526,10 @@ pub fn validate_statement_input(
     {
         return Err(bad());
     }
-    if let Some(previous) = &input.previous_package_id {
-        if utf16_len(previous) < 1 {
+    if let Some(previous) = &input.previous_package_id
+        && utf16_len(previous) < 1 {
             return Err(bad());
         }
-    }
     if !(1..=1000).contains(&input.presentation.len()) {
         return Err(bad());
     }

@@ -17,9 +17,9 @@ use crate::domain::fulfillment::{
     ServiceCompletionLinePlan, ServiceCompletionPlan, ServiceLineFact,
 };
 use crate::domain::order::{
-    CommerceOrderActor, ConvertedReadback, OrderCommandReceipt, OrderKind, SalesOrderLineRow,
-    SalesOrderRow, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceItem, SaveOrderPriceList,
-    SaveOrderProduct, SaveOrderWarehouse, TransitionPlan,
+    CommerceOrderActor, ConvertedReadback, OrderCommandReceipt, OrderKind,
+    SalesFulfillmentRow, SalesOrderLineRow, SalesOrderRow, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceItem, SaveOrderPriceList,
+    SaveOrderProduct, SaveOrderWarehouse, TransitionPlan, source_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
@@ -67,6 +67,7 @@ fn map_order(row: &sqlx::postgres::PgRow) -> Result<SalesOrderRow, sqlx::Error> 
         kind: row.try_get("kind")?,
         number: row.try_get("number")?,
         party_id: row.try_get("party_id")?,
+        party_name: row.try_get("party_name")?,
         warehouse_id: row.try_get("warehouse_id")?,
         currency: row.try_get("currency")?,
         order_date: row.try_get("order_date")?,
@@ -113,6 +114,19 @@ fn map_line(row: &sqlx::postgres::PgRow) -> Result<SalesOrderLineRow, sqlx::Erro
         tracking_mode: row
             .try_get::<Option<String>, _>("tracking_mode")?
             .unwrap_or_default(),
+    })
+}
+
+fn map_fulfillment(row: &sqlx::postgres::PgRow) -> Result<SalesFulfillmentRow, sqlx::Error> {
+    Ok(SalesFulfillmentRow {
+        id: row.try_get("id")?,
+        order_id: row.try_get("order_id")?,
+        fulfillment_date: row.try_get("fulfillment_date")?,
+        completion_kind: row
+            .try_get::<Option<String>, _>("completion_kind")?
+            .unwrap_or_default(),
+        version: row.try_get("version")?,
+        invoice_id: row.try_get("invoice_id")?,
     })
 }
 
@@ -180,23 +194,25 @@ impl<'c> PgCommerceOrders<'c> {
         self.ready().await?;
         let (branch, department) = scope(actor);
         let sql = if lock {
-            "SELECT id,company_id,branch_id,department_id,kind,number,party_id,\
-             warehouse_id,currency,order_date,due_date,note,state,subtotal_minor,tax_minor,\
-             source_id,version,created_by,approved_by,created_at,updated_at,price_list_id,\
-             price_list_version,discount_reason,discount_approval_required,\
-             discount_approved_by,discount_approved_at FROM commerce_orders \
-             WHERE id=$1 AND company_id=$2 AND kind IN ('quote','sales','purchase') \
-             AND ($3::text IS NULL OR branch_id=$3) \
-             AND ($4::text IS NULL OR department_id=$4) FOR UPDATE"
+            "SELECT o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.number,o.party_id,p.name AS party_name,\
+             o.warehouse_id,o.currency,o.order_date,o.due_date,o.note,o.state,o.subtotal_minor,o.tax_minor,\
+             o.source_id,o.version,o.created_by,o.approved_by,o.created_at,o.updated_at,o.price_list_id,\
+             o.price_list_version,o.discount_reason,o.discount_approval_required,\
+             o.discount_approved_by,o.discount_approved_at FROM commerce_orders o \
+             JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id \
+             WHERE o.id=$1 AND o.company_id=$2 AND o.kind IN ('quote','sales','purchase') \
+             AND ($3::text IS NULL OR o.branch_id=$3) \
+             AND ($4::text IS NULL OR o.department_id=$4) FOR UPDATE OF o"
         } else {
-            "SELECT id,company_id,branch_id,department_id,kind,number,party_id,\
-             warehouse_id,currency,order_date,due_date,note,state,subtotal_minor,tax_minor,\
-             source_id,version,created_by,approved_by,created_at,updated_at,price_list_id,\
-             price_list_version,discount_reason,discount_approval_required,\
-             discount_approved_by,discount_approved_at FROM commerce_orders \
-             WHERE id=$1 AND company_id=$2 AND kind IN ('quote','sales','purchase') \
-             AND ($3::text IS NULL OR branch_id=$3) \
-             AND ($4::text IS NULL OR department_id=$4)"
+            "SELECT o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.number,o.party_id,p.name AS party_name,\
+             o.warehouse_id,o.currency,o.order_date,o.due_date,o.note,o.state,o.subtotal_minor,o.tax_minor,\
+             o.source_id,o.version,o.created_by,o.approved_by,o.created_at,o.updated_at,o.price_list_id,\
+             o.price_list_version,o.discount_reason,o.discount_approval_required,\
+             o.discount_approved_by,o.discount_approved_at FROM commerce_orders o \
+             JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id \
+             WHERE o.id=$1 AND o.company_id=$2 AND o.kind IN ('quote','sales','purchase') \
+             AND ($3::text IS NULL OR o.branch_id=$3) \
+             AND ($4::text IS NULL OR o.department_id=$4)"
         };
         let row = sqlx::query(sql)
             .bind(id)
@@ -229,6 +245,33 @@ impl<'c> PgCommerceOrders<'c> {
         .await?;
         rows.iter()
             .map(map_line)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    async fn select_fulfillments(
+        &mut self,
+        actor: &CommerceOrderActor,
+        order_id: &str,
+    ) -> Result<Vec<SalesFulfillmentRow>, Error> {
+        self.ready().await?;
+        let (branch, department) = scope(actor);
+        let rows = sqlx::query(
+            "SELECT f.id,f.order_id,f.fulfillment_date,f.completion_kind,f.version,f.invoice_id \
+             FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
+             WHERE f.order_id=$1 AND o.company_id=$2 AND o.kind='sales' \
+             AND ($3::text IS NULL OR o.branch_id=$3) \
+             AND ($4::text IS NULL OR o.department_id=$4) \
+             ORDER BY f.fulfillment_date,f.created_at,f.id LIMIT 501",
+        )
+        .bind(order_id)
+        .bind(actor.company_id.as_str())
+        .bind(branch)
+        .bind(department)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter()
+            .map(map_fulfillment)
             .collect::<Result<_, _>>()
             .map_err(Into::into)
     }
@@ -308,6 +351,16 @@ impl CommerceOrderReadRepository for PgCommerceOrders<'_> {
     ) -> CommerceOrderFuture<'a, Vec<SalesOrderLineRow>, Self::Error> {
         Box::pin(async move { PgCommerceOrders::select_lines(self, company, order_id).await })
     }
+
+    fn fulfillments<'a>(
+        &'a mut self,
+        actor: &'a CommerceOrderActor,
+        order_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Vec<SalesFulfillmentRow>, Self::Error> {
+        Box::pin(async move {
+            PgCommerceOrders::select_fulfillments(self, actor, order_id).await
+        })
+    }
 }
 
 impl CommerceOrderCommandRepository for PgCommerceOrders<'_> {
@@ -379,9 +432,10 @@ impl CommerceOrderCommandRepository for PgCommerceOrders<'_> {
             .fetch_optional(&mut *self.connection)
             .await?;
             row.map(|row| {
+                let result_json: Option<String> = row.try_get("result_json")?;
                 Ok::<_, Error>(OrderCommandReceipt {
                     request_hash: row.try_get("request_hash")?,
-                    result_json: row.try_get("result_json")?,
+                    result_json: result_json.ok_or_else(source_invalid)?,
                     operation: row.try_get("operation")?,
                     actor_id: row.try_get("actor_id")?,
                     record_id: row.try_get("record_id")?,
@@ -526,17 +580,19 @@ impl CommerceOrderCommandRepository for PgCommerceOrders<'_> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,\
-                 currency,order_date,due_date,note,state,subtotal_minor,tax_minor,source_id,\
-                 version,created_by,approved_by,created_at,updated_at,price_list_id,\
-                 price_list_version,discount_reason,discount_approval_required,\
-                 discount_approved_by,discount_approved_at,\
+                "SELECT o.id,o.company_id,o.branch_id,o.department_id,o.kind,o.number,o.party_id,p.name AS party_name,\
+                 o.warehouse_id,o.currency,o.order_date,o.due_date,o.note,o.state,o.subtotal_minor,o.tax_minor,\
+                 o.source_id,o.version,o.created_by,o.approved_by,o.created_at,o.updated_at,o.price_list_id,\
+                 o.price_list_version,o.discount_reason,o.discount_approval_required,\
+                 o.discount_approved_by,o.discount_approved_at,\
                  (SELECT count(*) FROM commerce_order_lines l WHERE l.order_id=o.id) line_count,\
                  (SELECT COALESCE(sum(l.subtotal_minor),0)::bigint \
                    FROM commerce_order_lines l WHERE l.order_id=o.id) line_subtotal_minor,\
                  (SELECT COALESCE(sum(l.tax_minor),0)::bigint \
                    FROM commerce_order_lines l WHERE l.order_id=o.id) line_tax_minor \
-                 FROM commerce_orders o WHERE o.id=$1 AND o.company_id=$2",
+                 FROM commerce_orders o \
+                 JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id \
+                 WHERE o.id=$1 AND o.company_id=$2",
             )
             .bind(sales_id)
             .bind(company.as_str())

@@ -4,7 +4,7 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { nativeHoldingConfiguration } from "@erpx/platform-native-sdk/holding-target";
 import { nativeFieldInboxStateRequest } from "@erpx/platform-native-sdk/field-service-parts";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
-import type { InboxEventInput } from "@erpx/collaboration-server/domain/inbox";
+import type { InboxEventInput } from "@erpx/collaboration-server/public/inbox";
 import { nativeOwnerWrite, nativeOwnerWriteRow } from "./native-owner-write";
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -67,9 +67,9 @@ async function fieldState(request: Request, actor: WorkContext, id: string, key:
   const target = config.holdings.find(h => new URL(h.origin).host === incoming.get("host") && h.holdingId === actor.holdingId && h.holdingSlug === actor.holdingSlug);
   if (!target || !actor.authority || !actor.iam) fail("WORK_CONTEXT_CHANGED", 409);
   if (incoming.get("origin") !== target.origin) fail("ORIGIN_FORBIDDEN", 403);
-  if (!key || new TextEncoder().encode(key).length > 200) fail("COMMAND_KEY_REQUIRED", 422);
+  if (!key || [...key].length > 200) fail("COMMAND_KEY_REQUIRED", 422);
   const cookie = incoming.get("cookie"), h = new Headers({ host: new URL(target.origin).host, origin: target.origin, accept: "application/json", "content-type": "application/json", "idempotency-key": key });
-  if (cookie) { if (new TextEncoder().encode(cookie).length > 8192) fail("NATIVE_FIELD_INBOX_COOKIE_LIMIT"); h.set("cookie", cookie); }
+  if (cookie) { if ([...cookie].length > 8192) fail("NATIVE_FIELD_INBOX_COOKIE_LIMIT"); h.set("cookie", cookie); }
   h.set("x-erpx-context-company", actor.companyId); h.set("x-erpx-context-assignment", actor.assignmentId); h.set("x-erpx-context-revision", String(actor.authority.revision)); h.set("x-erpx-context-assignment-version", String(actor.authority.assignmentVersion));
   if (actor.scope.kind !== "holding" && actor.scope.branchSlug) h.set("x-erpx-workspace-branch", actor.scope.branchSlug); if (actor.scope.kind === "department") h.set("x-erpx-workspace-department", actor.scope.departmentSlug);
   let reply: Awaited<ReturnType<typeof nativeFieldInboxStateRequest>>;

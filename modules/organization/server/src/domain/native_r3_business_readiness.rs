@@ -7,9 +7,7 @@
 //! release status — plus the release-scope catalogue facts the status
 //! assembly spreads into its gates.
 
-use crate::adapters::native_acceptance_read::{
-    AcceptanceFacts, AcceptanceQuery, AcceptanceResult,
-};
+use crate::domain::acceptance::{AcceptanceFacts, AcceptanceQuery, AcceptanceResult};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Serialize;
 use serde_json::Value;
@@ -53,7 +51,7 @@ fn forbidden_company_scope() -> BusinessError {
 /// application in retained-handler order (readiness gate first, then the
 /// company-acceptance scope fence), so it is not folded in here.
 pub fn validate_query(query: &AcceptanceQuery) -> Result<(), BusinessError> {
-    use crate::adapters::native_acceptance_read::valid_id;
+    use crate::domain::acceptance::valid_id;
     if !valid_id(&query.company)
         || !valid_id(&query.user)
         || !valid_id(&query.assignment)

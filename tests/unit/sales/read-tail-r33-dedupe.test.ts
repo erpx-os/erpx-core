@@ -31,7 +31,8 @@ const followupCustomerOrderTailRead = (
 ) => followupCustomerOrderRead(orders, columns, scope, purchaseWhere, whereTail, order, joinTail);
 const orderReadExists = existsSync(resolve(srcRoot, 'adapters/followup-customer-order-read.ts'));
 const tailReadExists = existsSync(resolve(srcRoot, 'adapters/followup-customer-order-tail-read.ts'));
-const followups = read('followups.ts');
+const followups = read('followups.rs');
+const followupWork = read('followup-work.ts');
 const calendar = read('calendar-customer-followups-facts.ts');
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -92,7 +93,7 @@ describe('Sales read-tail r33 folded followup order-join generator', () => {
     // calendar site is native-owned now; generator call retired there.
     expect(calendar).not.toContain('followupCustomerOrderTailRead(');
     expect(calendar).toContain("'sales_rd_calendar_followups_true'");
-    for (const source of [followups, calendar]) {
+    for (const source of [followupWork, calendar]) {
       expect(source).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE/i);
     }
   });
@@ -100,9 +101,10 @@ describe('Sales read-tail r33 folded followup order-join generator', () => {
   test('both call sites keep their argument order and bind order', () => {
     // followups list retired to the native registry kinds; its bind order is
     // pinned in read-tail-r31. The calendar head is native-owned now.
-    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
-    expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
-    expect(followups).not.toContain('scope,purchase.where,`(?::text IS NULL OR c.id=?)');
+    expect(followupWork).toContain('nativeSalesReadRows<Row>(kind, [...binds, due, due, cursor, 500])');
+    expect(followupWork).toContain('const binds = [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, ...purchase.args, null, null, null, null];');
+    expect(followupWork).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(followupWork).not.toContain('scope,purchase.where,`(?::text IS NULL OR c.id=?)');
     expect(calendar).not.toContain("purchase.where,'ORDER BY c.due_date,c.id LIMIT ?')");
     expect(calendar).toContain('...purchase.args],rows:Row[]=[];let due=\'\',cursor=\'\';while(rows.length<facts.value11)');
   });

@@ -12,17 +12,31 @@ fn unavailable() -> BusinessError {
     )
 }
 
+pub struct BillMatchNotification<'a> {
+    pub company_id: &'a str,
+    pub match_id: &'a str,
+    pub version: i64,
+    pub status: &'a str,
+    pub branch_id: &'a str,
+    pub department_id: Option<&'a str>,
+    pub command_id: &'a str,
+    pub now: i64,
+}
+
 pub async fn stage_supplier_bill_match_notification(
     c: &mut PgConnection,
-    company_id: &str,
-    match_id: &str,
-    version: i64,
-    status: &str,
-    branch_id: &str,
-    department_id: Option<&str>,
-    command_id: &str,
-    now: i64,
+    note: BillMatchNotification<'_>,
 ) -> Result<(), BusinessError> {
+    let BillMatchNotification {
+        company_id,
+        match_id,
+        version,
+        status,
+        branch_id,
+        department_id,
+        command_id,
+        now,
+    } = note;
     if company_id.is_empty()
         || match_id.is_empty()
         || command_id.is_empty()

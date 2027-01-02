@@ -294,7 +294,7 @@ impl<
     pub async fn fail(&mut self, lease: &LegalProcessingLease, code: &str) -> Result<(), Error> {
         self.retain_lease(lease).await?;
         if code.is_empty()
-            || code.len() > 100
+            || code.chars().count() > 100
             || !code
                 .bytes()
                 .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
@@ -502,7 +502,7 @@ fn document_from_row(row: &PgRow) -> Result<LegalProcessingDocument, Error> {
     })
 }
 fn validate_actor_snapshot(json: &str) -> Result<(), BusinessError> {
-    if json.len() > PROCESSING_ACTOR_LIMIT
+    if json.chars().count() > PROCESSING_ACTOR_LIMIT
         || !serde_json::from_str::<serde_json::Value>(json).is_ok_and(|value| value.is_object())
     {
         return Err(BusinessError::invalid(

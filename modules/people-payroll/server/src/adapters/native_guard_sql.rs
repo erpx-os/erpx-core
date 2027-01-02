@@ -757,13 +757,13 @@ const GUARDS: &[NativeGuardStatement] = &[
     },
     NativeGuardStatement {
         kind: PP_GUARD_THAI_PROFILE_VERSION,
-        condition: "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?)",
-        bind_count: 4,
+        condition: "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?) OR EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status IN ('approved','superseded') AND version=?+1 AND approved_by=?)",
+        bind_count: 8,
     },
     NativeGuardStatement {
         kind: PP_GUARD_THAI_PROFILE_OVERLAP,
-        condition: "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=?)",
-        bind_count: 5,
+        condition: "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=? AND id<>?)",
+        bind_count: 6,
     },
     NativeGuardStatement {
         kind: PP_GUARD_THAI_PACK_EFFECTIVE,
@@ -1631,13 +1631,13 @@ mod tests {
             ),
             (
                 PP_GUARD_THAI_PROFILE_VERSION,
-                "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?)",
-                4usize,
+                "EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status=? AND version=?) OR EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE id=? AND company_id=? AND status IN ('approved','superseded') AND version=?+1 AND approved_by=?)",
+                8usize,
             ),
             (
                 PP_GUARD_THAI_PROFILE_OVERLAP,
-                "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=?)",
-                5usize,
+                "NOT EXISTS(SELECT 1 FROM hr_thai_payroll_profiles WHERE engagement_id=? AND company_id=? AND tax_year=? AND status='approved' AND effective_from<=? AND effective_to>=? AND id<>?)",
+                6usize,
             ),
             (
                 PP_GUARD_THAI_PACK_EFFECTIVE,

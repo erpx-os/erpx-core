@@ -46,13 +46,29 @@ impl ExecutiveEvidenceRequest {
     /// Reject oversized or malformed transport before any Pg work is done.
     pub fn validate(&self) -> Result<(), BusinessError> {
         if self.company_id.is_empty()
-            || self.company_id.len() > 200
+            || self.company_id.chars().count() > 200
             || self.values.len() > 8
-            || self.values.iter().flatten().any(|value| value.len() > 200)
-            || self.query.as_deref().is_some_and(|query| query.len() > 200)
-            || self.node_id.as_deref().is_some_and(|id| id.len() > 200)
-            || self.cursor_name.as_deref().is_some_and(|name| name.len() > 200)
-            || self.cursor_id.as_deref().is_some_and(|id| id.len() > 200)
+            || self
+                .values
+                .iter()
+                .flatten()
+                .any(|value| value.chars().count() > 200)
+            || self
+                .query
+                .as_deref()
+                .is_some_and(|query| query.chars().count() > 200)
+            || self
+                .node_id
+                .as_deref()
+                .is_some_and(|id| id.chars().count() > 200)
+            || self
+                .cursor_name
+                .as_deref()
+                .is_some_and(|name| name.chars().count() > 200)
+            || self
+                .cursor_id
+                .as_deref()
+                .is_some_and(|id| id.chars().count() > 200)
             || self.limit.is_some_and(|limit| !(1..=500).contains(&limit))
             || (self.kind == ExecutiveEvidenceKind::NodeEvidence
                 || self.kind == ExecutiveEvidenceKind::PendingEvidence)
@@ -249,6 +265,37 @@ mod tests {
             cursor_at: None,
             cursor_id: None,
         }
+    }
+
+    #[test]
+    fn query_and_cursor_name_bounds_count_unicode_scalars() {
+        let mut request = evidence_request();
+        request.query = Some("😀".repeat(200));
+        request.cursor_name = Some("😀".repeat(200));
+        assert!(request.validate().is_ok());
+        request.query = Some("😀".repeat(201));
+        assert!(request.validate().is_err());
+        request.query = None;
+        request.cursor_name = Some("😀".repeat(201));
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn company_value_and_cursor_id_bounds_count_unicode_scalars() {
+        let mut request = evidence_request();
+        request.company_id = "😀".repeat(200);
+        request.values = vec![Some("😀".repeat(200))];
+        request.node_id = Some("😀".repeat(200));
+        request.cursor_id = Some("😀".repeat(200));
+        assert!(request.validate().is_ok());
+        request.values = vec![Some("😀".repeat(201))];
+        assert!(request.validate().is_err());
+        request.values = vec![Some("😀".repeat(200))];
+        request.company_id = "😀".repeat(201);
+        assert!(request.validate().is_err());
+        request.company_id = "😀".repeat(200);
+        request.cursor_id = Some("😀".repeat(201));
+        assert!(request.validate().is_err());
     }
 
     #[tokio::test]

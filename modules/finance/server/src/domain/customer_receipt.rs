@@ -41,7 +41,7 @@ fn escape(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 fn units(value: &str) -> Result<BigInt, BusinessError> {
-    if value.len() > 64 {
+    if value.chars().count() > 64 {
         return Err(invalid());
     }
     value.parse().map_err(|_| invalid())
@@ -89,7 +89,7 @@ pub fn render_customer_receipt(
         total = money(&total_units)
     );
     let html = header + &rows + &footer;
-    if html.len() > 2 * 1024 * 1024 {
+    if html.chars().count() > 2 * 1024 * 1024 {
         return Err(invalid());
     }
     Ok(html)

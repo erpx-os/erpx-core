@@ -22,11 +22,11 @@ use erpx_files_server::public::attachment_http::{
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_content::{
     AttachmentContentAuthority, ContentFacts, ContentVariant, PgContentPorts,
-    read_private_attachment_source,
+    PrivateAttachmentReadSource, read_private_attachment_source,
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::{
-    attachment_http::{AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest, AttachmentContentHttpReply, PmsRecordBindHttpError, PmsRecordBindHttpRequest, content_http_reply},
+    attachment_http::{AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest, AttachmentContentHttpReply, AttachmentSetUploadHttpRequest, AttachmentUploadHttpRequest, PmsRecordBindHttpError, PmsRecordBindHttpRequest, content_http_reply},
     canonical_original::LocalOriginalStore,
     project_attachment::{ProjectAttachmentContentVariant, project_attachment_link_target_id},
 };
@@ -38,7 +38,8 @@ use erpx_files_server::public::attachment_read::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::portal_attachment_http::{
-    PortalAttachmentHttpBackend, PortalAttachmentHttpFuture, PortalAttachmentHttpReply,
+    PortalAttachmentEvidenceDownloadRequest, PortalAttachmentHttpBackend,
+    PortalAttachmentHttpFuture, PortalAttachmentHttpReply,
     PortalAttachmentHttpWithdrawRequest, PortalAttachmentPreviewRequest,
 };
 #[cfg(feature = "existing-business")]
@@ -71,8 +72,9 @@ use sqlx::PgConnection;
 use std::sync::Arc;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_create_set::{
-    CreateAttachmentSetInput, PgAttachmentCreateSetAuthority, PostgresAttachmentCreateSet,
-    UnavailableIntakeReadiness, create_attachment_set, create_set_environment,
+    CreateAttachmentSetInput, CreateSetCall, PgAttachmentCreateSetAuthority,
+    PostgresAttachmentCreateSet, UnavailableIntakeReadiness, create_attachment_set,
+    create_set_environment,
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_http::AttachmentCreateSetHttpRequest;
@@ -81,6 +83,8 @@ use erpx_files_server::public::native_r3_attachment_sets::{SetsRoute, classify};
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_http::AttachmentLinkHttpRequest;
 #[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_http::AttachmentGenericBindHttpRequest;
+#[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_link::{
     LinkExistingInput, PostgresAttachmentLink, link_environment, link_existing_attachment,
 };
@@ -88,14 +92,21 @@ use erpx_files_server::public::attachment_link::{
 use erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_features::{
-    attachment_uploads_frozen, attachments_v2_enabled,
+    attachment_uploads_frozen, attachments_v2_enabled, attachments_v2_read_only,
+};
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+use crate::field_attachment_intake_command::FieldIntakeProviderReadiness as _;
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+use erpx_files_server::public::attachment_upload::{
+    GenericUploadActor, GenericUploadEnvironment, GenericUploadFuture, GenericUploadHttpBackend,
+    GenericUploadHttpContext, GenericUploadHttpContextFacts, GenericUploadScanner,
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_http::AttachmentReserveFileHttpRequest;
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_reserve::{
     AttachmentReserveEnvironment, AttachmentReservePorts, PostgresAttachmentReserve,
-    ReserveFileInput, reserve_attachment_file,
+    ReserveFileInput, StoragePolicySnapshot, reserve_attachment_file,
 };
 use erpx_files_server::public::native_r3_link_set::{
     LinkRow, LinkSetExecutor, LinkSetFuture, LinkSetRequest, LinkSetWork,
@@ -142,6 +153,31 @@ impl HoldingWorkSourcePreparation for FilesSources {
     fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async { Ok(()) })
     }
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
+struct ReserveFileSources;
+
+#[cfg(feature = "existing-business")]
+impl HoldingWorkSourcePreparation for ReserveFileSources {
+    fn prepare<'c>(
+        &'c self,
+        connection: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            erpx_manage_erpx_server::public::lock_beta_policy_sources(connection).await?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn reserve_snapshot(
+    company: &CompanyId,
+    limit: Option<i64>,
+) -> Result<StoragePolicySnapshot, BusinessError> {
+    StoragePolicySnapshot::new(vec![(company.as_str().to_owned(), limit)])
 }
 
 #[cfg(feature = "existing-business")]
@@ -211,6 +247,24 @@ impl HoldingWorkSourcePreparation for MessagingContentSources {
 
 #[cfg(feature = "existing-business")]
 #[derive(Clone, Copy)]
+struct TalentContentSources {
+    scheduled_release: bool,
+}
+
+#[cfg(feature = "existing-business")]
+impl HoldingWorkSourcePreparation for TalentContentSources {
+    fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            crate::talent_attachment_leases::lock_talent_attachment_sources(
+                connection, self.scheduled_release,
+            ).await?;
+            crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection).await
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
 struct IncidentContentSources {
     scheduled_release: bool,
 }
@@ -260,6 +314,8 @@ struct ContentByAttachmentSources {
     brand_scheduled_release: Option<bool>,
     messaging_scheduled_release: Option<bool>,
     supplier_bill_scheduled_release: Option<bool>,
+    talent_scheduled_release: Option<bool>,
+    inventory_scheduled_release: Option<bool>,
 }
 
 #[cfg(feature = "existing-business")]
@@ -291,6 +347,16 @@ impl HoldingWorkSourcePreparation for ContentByAttachmentSources {
                     connection, scheduled_release,
                 ).await?;
             }
+            if let Some(scheduled_release) = self.talent_scheduled_release {
+                crate::talent_attachment_leases::lock_talent_attachment_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
+            if let Some(scheduled_release) = self.inventory_scheduled_release {
+                crate::inventory_attachment_content::lock_inventory_content_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
             crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection).await
         })
     }
@@ -307,6 +373,25 @@ impl HoldingWorkSourcePreparation for BrandContentSources {
     fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             crate::brand_attachment_content::lock_brand_content_sources(
+                connection,
+                self.scheduled_release,
+            ).await?;
+            crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection).await
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
+struct InventoryContentSources {
+    scheduled_release: bool,
+}
+
+#[cfg(feature = "existing-business")]
+impl HoldingWorkSourcePreparation for InventoryContentSources {
+    fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            crate::inventory_attachment_content::lock_inventory_content_sources(
                 connection,
                 self.scheduled_release,
             ).await?;
@@ -764,9 +849,13 @@ pub struct FilesService<C> {
     #[cfg(feature = "existing-business")]
     messaging_content: Option<crate::messaging_attachment_content::MessagingAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
+    talent_content: Option<crate::talent_attachment_content::TalentAttachmentContentConfiguration>,
+    #[cfg(feature = "existing-business")]
     incident_content: Option<crate::incident_attachment_content::IncidentAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
     brand_content: Option<crate::brand_attachment_content::BrandAttachmentContentConfiguration>,
+    #[cfg(feature = "existing-business")]
+    inventory_content: Option<crate::inventory_attachment_content::InventoryAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
     support_ticket_content: Option<crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
@@ -775,6 +864,27 @@ pub struct FilesService<C> {
     customer_ticket_preview: Option<CustomerTicketPreviewConfiguration>,
     #[cfg(feature = "existing-business")]
     reserve_intake: Option<Arc<dyn AttachmentIntakeReadinessPort>>,
+}
+
+#[cfg(feature = "existing-business")]
+pub(crate) struct ReserveFileArgs<'a> {
+    pub(crate) host: &'a str,
+    pub(crate) proof: DeviceProof,
+    pub(crate) holding_slug: String,
+    pub(crate) set_id: String,
+    pub(crate) reserve_input: ReserveFileInput,
+    pub(crate) key: String,
+}
+
+#[cfg(feature = "existing-business")]
+struct WithdrawPublicArgs<'a> {
+    host: &'a str,
+    proof: DeviceProof,
+    selection: HoldingWorkspaceRequest,
+    request: AttachmentCommandHttpWithdrawRequest<'a>,
+    owners: Arc<dyn WithdrawalOwners>,
+    rendered: bool,
+    legacy_field: bool,
 }
 
 impl<C: Clock + Send + Sync + 'static> FilesService<C> {
@@ -797,11 +907,15 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             #[cfg(feature = "existing-business")]
             messaging_content: None,
             #[cfg(feature = "existing-business")]
+            talent_content: None,
+            #[cfg(feature = "existing-business")]
             incident_content: None,
             #[cfg(feature = "existing-business")]
             support_ticket_content: None,
             #[cfg(feature = "existing-business")]
             brand_content: None,
+            #[cfg(feature = "existing-business")]
+            inventory_content: None,
             #[cfg(feature = "existing-business")]
             generic_content_store: None,
             #[cfg(feature = "existing-business")]
@@ -811,7 +925,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         }
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_project_bind(
         mut self,
         company: CompanyId,
@@ -821,22 +935,17 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+    #[cfg(all(
+        feature = "existing-business",
+        feature = "files-scan-worker",
+        feature = "private-field-api"
+    ))]
     pub(crate) fn with_project_content_store(mut self, store: Option<Arc<LocalOriginalStore>>) -> Self {
         self.project_content_store = store;
         self
     }
 
-    #[cfg(feature = "existing-business")]
-    pub(crate) fn with_reserve_intake(
-        mut self,
-        intake: Arc<dyn AttachmentIntakeReadinessPort>,
-    ) -> Self {
-        self.reserve_intake = Some(intake);
-        self
-    }
-
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_supplier_bill_content(
         mut self,
         configuration: crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration,
@@ -845,7 +954,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_messaging_content(
         mut self,
         configuration: crate::messaging_attachment_content::MessagingAttachmentContentConfiguration,
@@ -854,7 +963,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+    pub fn with_talent_content(
+        mut self,
+        configuration: crate::talent_attachment_content::TalentAttachmentContentConfiguration,
+    ) -> Self {
+        self.talent_content = Some(configuration);
+        self
+    }
+
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_incident_content(
         mut self,
         configuration: crate::incident_attachment_content::IncidentAttachmentContentConfiguration,
@@ -863,7 +981,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_support_ticket_content(
         mut self,
         configuration: crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration,
@@ -872,7 +990,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_brand_content(
         mut self,
         configuration: crate::brand_attachment_content::BrandAttachmentContentConfiguration,
@@ -881,7 +999,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+    pub(crate) fn with_inventory_content(
+        mut self,
+        configuration: crate::inventory_attachment_content::InventoryAttachmentContentConfiguration,
+    ) -> Self {
+        self.inventory_content = Some(configuration);
+        self
+    }
+
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_generic_content_store(
         mut self,
         store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
@@ -890,12 +1017,21 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         self
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_customer_ticket_preview(
         mut self,
         configuration: CustomerTicketPreviewConfiguration,
     ) -> Self {
         self.customer_ticket_preview = Some(configuration);
+        self
+    }
+
+    #[cfg(feature = "existing-business")]
+    pub(crate) fn with_reserve_intake(
+        mut self,
+        intake: Option<Arc<dyn AttachmentIntakeReadinessPort>>,
+    ) -> Self {
+        self.reserve_intake = intake;
         self
     }
 
@@ -926,7 +1062,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     fn access() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "records.read".into(),
-            module: Some("files".into()),
+            module: None,
             destination: "files".into(),
             api: true,
         }
@@ -935,7 +1071,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     fn write_access() -> WorkAuthorizationRequest {
         WorkAuthorizationRequest {
             permission: "records.write".into(),
-            module: Some("files".into()),
+            module: None,
             destination: "files".into(),
             api: true,
         }
@@ -975,6 +1111,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         let company = self.configuration.company.clone();
         let action_company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let intake = self.reserve_intake.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -997,6 +1134,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     let clock = clock.clone();
                     let set_input = set_input.clone();
                     let key = key.clone();
+                    let intake = intake.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != action_company
@@ -1004,6 +1142,9 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
+                        let intake = intake.ok_or_else(|| {
+                            PgTransactionError::Business(unavailable())
+                        })?;
                         let selected = current.selection();
                         let workspace = selected.workspace();
                         let reader = AttachmentReader::new(
@@ -1027,7 +1168,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             crate::generic_attachment_bind::dispatch_actor(current),
                             crate::media_publication_manage::permission_ids().clone(),
                             current.modules().to_vec(),
-                            Arc::new(UnavailableIntakeReadiness),
+                            intake,
                         )
                         .with_clock(Arc::new(move || authority_clock));
                         let ports = PostgresAttachmentCreateSet::new(authority);
@@ -1036,10 +1177,12 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             &ports,
                             &reader,
                             &set_input,
-                            &key,
-                            &create_set_environment(),
-                            false,
-                            now,
+                            CreateSetCall {
+                                idempotency_key: &key,
+                                environment: &create_set_environment(),
+                                compatibility_adapter: false,
+                                now,
+                            },
                         )
                         .await?;
                         let data = serde_json::to_value(view)
@@ -1054,24 +1197,29 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             .await
     }
     #[cfg(feature = "existing-business")]
-    pub async fn reserve_file<Input>(
+    pub(crate) async fn reserve_file<Input>(
         &self,
-        host: &str,
-        proof: DeviceProof,
+        args: ReserveFileArgs<'_>,
         input: Input,
-        holding_slug: String,
-        set_id: String,
-        reserve_input: ReserveFileInput,
-        key: String,
     ) -> Result<AttachmentReadHttpReply, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        let ReserveFileArgs {
+            host,
+            proof,
+            holding_slug,
+            set_id,
+            reserve_input,
+            key,
+        } = args;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let action_company = self.configuration.company.clone();
+        let slug = self.configuration.holding_slug.clone();
         let clock = self.clock.clone();
         let intake = self.reserve_intake.clone();
+        let want_slug = holding_slug.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1081,13 +1229,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     if request.company_id != company {
                         return Err(scope());
                     }
+                    if want_slug != slug {
+                        return Err(scope());
+                    }
                     if !request.mutation {
                         return Err(scope());
                     }
                     Ok(request)
                 },
                 Self::write_access(),
-                FilesSources,
+                ReserveFileSources,
                 move |connection, current| {
                     let holding = holding.clone();
                     let action_company = action_company.clone();
@@ -1133,7 +1284,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             intake,
                         )
                         .with_clock(Arc::new(move || authority_clock));
-                        let ports = PostgresAttachmentReserve::new(authority);
+                        let limit = erpx_manage_erpx_server::public::company_storage_limit(
+                            connection,
+                            reader.company_id(),
+                        )
+                        .await?;
+                        let snapshot = reserve_snapshot(reader.company_id(), limit)?;
+                        let ports = PostgresAttachmentReserve::with_storage_policy_snapshot(
+                            authority,
+                            snapshot,
+                        );
                         if let Some(set) = ports
                             .read_set_by_id(
                                 connection,
@@ -1431,7 +1591,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                                 .map(|value| value.as_str().to_owned()),
                             version: assignment.version,
                         };
-                        let mut ports = PostgresAttachmentRead::new(authority);
+                        let ports = PostgresAttachmentRead::new(authority);
                         let now = clock.now();
                         let data = list_attachment_sets(
                             connection,
@@ -1516,7 +1676,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                                 .map(|value| value.as_str().to_owned()),
                             version: assignment.version,
                         };
-                        let mut ports = PostgresAttachmentRead::new(authority);
+                        let ports = PostgresAttachmentRead::new(authority);
                         let now = clock.now();
                         let data = attachment_link_status(
                             connection,
@@ -1548,8 +1708,8 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     ) -> Result<AttachmentReadHttpReply, PmsRecordBindHttpError> {
         use crate::field_attachment_link_routing::{BindSetRoute, NativeGenericBindOwner, inspect_bind_set_routing};
         use crate::generic_attachment_bind::{
-            GenericBindResult, PmsAttachmentPurchases, SharedGenericBindOutcome, bind_pms_record_in_unit,
-            bind_ready_shared_generic_in_unit,
+            BindPmsRecord, BindReadyShared, GenericBindResult, PmsAttachmentPurchases,
+            SharedGenericBindOutcome, bind_pms_record_in_unit, bind_ready_shared_generic_in_unit,
         };
         use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
         use erpx_commercial_server::public::purchases::current_package_catalogue;
@@ -1640,8 +1800,15 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                                         ).into());
                                     }
                                     let response = crate::projects::ProjectsService::<C>::bind_project_attachment_in_unit(
-                                        c, current, &holding, configured_company, catalogue,
-                                        clock.as_ref(), &id, expected, &key,
+                                        c, current, clock.as_ref(),
+                                        crate::projects::BindProjectAttachmentInput {
+                                            holding: &holding,
+                                            company: configured_company,
+                                            catalogue,
+                                            set_id: &id,
+                                            expected_version: expected,
+                                            key: &key,
+                                        },
                                     ).await.map_err(|error| -> Error { match error {
                                         PgTransactionError::Business(error) if error.kind == FailureKind::NotFound => BusinessError::new(
                                             FailureKind::NotFound, "NOT_FOUND", "Project not found in this scope.",
@@ -1694,10 +1861,16 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     let catalogue = current_package_catalogue().map_err(|_| unavailable())?;
                     let purchases = PmsAttachmentPurchases { catalogue: &catalogue, mode };
                     let bind = if shared {
-                        match bind_ready_shared_generic_in_unit(
-                            c, current, clock.as_ref(), &mut PmsBindIdentifiers,
-                            purchases, &id, &key, expected,
-                        ).await {
+                        match bind_ready_shared_generic_in_unit(BindReadyShared {
+                            connection: c,
+                            current,
+                            clock: clock.as_ref(),
+                            identifiers: &mut PmsBindIdentifiers,
+                            purchases,
+                            set_id: &id,
+                            key: &key,
+                            expected,
+                        }).await {
                             Ok(SharedGenericBindOutcome::Applied(result)) => Ok(result),
                             Ok(SharedGenericBindOutcome::Retained { .. }) => Err(BusinessError::new(
                                 FailureKind::Conflict, "FILES_BIND_SET_ROUTE_CHANGED", "The attachment set routing source changed.",
@@ -1705,19 +1878,24 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                             Err(error) => Err(error),
                         }
                     } else {
-                        bind_pms_record_in_unit(
-                            c, current, clock.as_ref(), &mut PmsBindIdentifiers,
-                            purchases, &id, &key, expected,
-                        ).await
+                        bind_pms_record_in_unit(BindPmsRecord {
+                            connection: c,
+                            current,
+                            clock: clock.as_ref(),
+                            identifiers: &mut PmsBindIdentifiers,
+                            purchases,
+                            set_id: &id,
+                            key: &key,
+                            expected,
+                        }).await
                     };
-                    let result = bind.map_err(|error| {
-                        if matches!(&error, PgTransactionError::Business(failure) if failure.code == "ATTACHMENT_REQUIRED") {
+                    let result = bind.inspect_err(|error| {
+                        if matches!(error, PgTransactionError::Business(failure) if failure.code == "ATTACHMENT_REQUIRED") {
                             let set = set.data();
                             *action_message.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!(
                                 "At least {} {} file(s) are required.", set.required_count, set.purpose_key,
                             ));
                         }
-                        error
                     })?;
                     Ok(AttachmentReadHttpReply {
                         data: if shared {
@@ -1740,10 +1918,150 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Owner unit, exact authority, target, command key and reason are all required"
-    )]
+    #[cfg(feature = "existing-business")]
+    async fn bind_bank_statement(
+        &self,
+        proof: DeviceProof,
+        selection: erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation,
+        host: String,
+        set_id: String,
+        expected: i64,
+        key: String,
+    ) -> Result<AttachmentReadHttpReply, Error> {
+        use erpx_files_server::public::attachment_create_set::attachment_policy;
+        use erpx_files_server::public::field_visit_bind::read_generic_bind_set;
+        use erpx_files_server::public::finance_attachment_command::{
+            FinanceAttachmentActor, FinanceAttachmentCommand, bind_finance_attachment,
+        };
+        use erpx_platform_shared_server::public::CommandKey;
+
+        let holding = self.configuration.holding.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                &host,
+                proof,
+                move || selection.resolve(),
+                WorkAuthorizationRequest {
+                    permission: "finance.write".into(),
+                    module: None,
+                    destination: "finance".into(),
+                    api: true,
+                },
+                FilesSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let clock = clock.clone();
+                    let set_id = set_id.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let now = clock.now().get();
+                        require_selected_actor_current(connection, current, now).await?;
+                        current.require_permission("finance.write")?;
+                        erpx_files_server::public::attachment_features::require_attachments_v2()?;
+                        erpx_files_server::public::attachment_features::require_attachment_uploads_not_frozen_binding()?;
+                        let company = current.selection().workspace().company_id.clone();
+                        let source = read_generic_bind_set(connection, &company, &set_id).await?;
+                        let set = source.data().clone();
+                        if !bank_statement_content_fence(
+                            &set.target_type,
+                            &set.purpose_key,
+                            &set.component_kind,
+                        ) {
+                            return Err(not_found().into());
+                        }
+                        if set.expected_version != expected {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "ATTACHMENT_SET_STALE",
+                                "Create a record-document set for the current record version.",
+                            )
+                            .into());
+                        }
+                        let (link_ids, manifest) = if bank_statement_bind_replay(&set, &key) {
+                            let manifest =
+                                bank_statement_bound_manifest(&set).ok_or_else(bank_statement_bind_changed)?;
+                            let link_ids: Vec<String> =
+                                manifest.iter().map(|item| item.link_id.clone()).collect();
+                            (link_ids, manifest)
+                        } else if set.state == "draft" {
+                            let policy = attachment_policy(
+                                &set.target_type,
+                                &set.purpose_key,
+                                &set.component_kind,
+                            )?;
+                            let manifest = source.prepare(connection, policy.version).await?;
+                            let link_ids: Vec<String> =
+                                manifest.iter().map(|item| item.link_id.clone()).collect();
+                            (link_ids, manifest)
+                        } else {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "ATTACHMENT_SET_LOCKED",
+                                "A file set was already bound or closed.",
+                            )
+                            .into());
+                        };
+                        let dispatch = crate::generic_attachment_bind::dispatch_actor(current);
+                        let catalogue: Vec<&str> = crate::generic_attachment_bind::permission_ids()
+                            .iter()
+                            .map(String::as_str)
+                            .collect();
+                        let actor = FinanceAttachmentActor {
+                            user_id: dispatch.user_id.clone(),
+                            assignment_id: dispatch.assignment_id.clone(),
+                            company_id: dispatch.company_id.clone(),
+                            role: dispatch.role.clone(),
+                            scope_kind: dispatch.scope_kind.clone(),
+                            permissions: catalogue
+                                .iter()
+                                .filter(|id| dispatch.permissions.iter().any(|value| value == *id))
+                                .map(|id| (*id).to_owned())
+                                .collect(),
+                        };
+                        let command_key = CommandKey::new(&key)?;
+                        let finance = crate::finance_attachment_binding::FinanceVersionPort;
+                        let bound = bind_finance_attachment(
+                            connection,
+                            &finance,
+                            &FinanceAttachmentCommand {
+                                actor: &actor,
+                                command: &command_key,
+                                company_id: company.as_str(),
+                                target_type: &set.target_type,
+                                target_id: &set.target_id,
+                                expected_version: expected,
+                                link_ids: &link_ids,
+                                now,
+                            },
+                        )
+                        .await?;
+                        if bound.set_id != set.id
+                            || bound.target_type != set.target_type
+                            || bound.target_id != set.target_id
+                            || expected.checked_add(1) != Some(bound.version)
+                        {
+                            return Err(bank_statement_bind_changed().into());
+                        }
+                        let result = crate::generic_attachment_bind::GenericBindResult {
+                            set_id: set.id.clone(),
+                            version: bound.version,
+                            manifest,
+                        };
+                        let data = serde_json::to_value(&result).map_err(|_| unavailable())?;
+                        Ok(AttachmentReadHttpReply {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     pub async fn withdraw<Input>(
         &self,
         host: &str,
@@ -1802,17 +2120,20 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
     #[cfg(feature = "existing-business")]
     async fn withdraw_public(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        selection: HoldingWorkspaceRequest,
-        request: AttachmentCommandHttpWithdrawRequest<'_>,
-        owners: Arc<dyn WithdrawalOwners>,
-        rendered: bool,
-        legacy_field: bool,
+        args: WithdrawPublicArgs<'_>,
     ) -> Result<AttachmentReadHttpReply, Error> {
         use crate::field_attachment_link_routing::{WithdrawLinkRoute, inspect_withdraw_link_routing};
         use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
 
+        let WithdrawPublicArgs {
+            host,
+            proof,
+            selection,
+            request,
+            owners,
+            rendered,
+            legacy_field,
+        } = args;
         let holding = self.configuration.holding.clone();
         let company = selection.company_id.clone();
         let clock = self.clock.clone();
@@ -2047,7 +2368,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     let reader =
                         AttachmentReader::new(user_id.clone(), company.clone(), None, None, expires_at)
                             .map_err(PgTransactionError::Business)?;
-                    let mut ports = PostgresAttachmentRead::new(PortalAttachmentReadAuthority {
+                    let ports = PostgresAttachmentRead::new(PortalAttachmentReadAuthority {
                         company_id: company,
                         binding_id: binding,
                     });
@@ -2219,7 +2540,7 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     };
                     let company = CompanyId::new(binding.company_id.clone())?;
                     let link_record = RecordId::new(link_id.clone())?;
-                    let before_image = binding_image(connection, &[binding_id.clone()]).await?;
+                    let before_image = binding_image(connection, std::slice::from_ref(&binding_id)).await?;
                     let witness = read_private_attachment_source(connection, &company, &link_record)
                         .await?
                         .filter(|witness| {
@@ -2305,6 +2626,238 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                     .await?;
                     if event_image.is_none() || event_after != event_image {
                         return Err(customer_preview_changed().into());
+                    }
+                    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                        .execute(&mut *connection)
+                        .await?;
+                    let checked_at = clock.now().get();
+                    let mut control = control
+                        .raw()
+                        .acquire()
+                        .await
+                        .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
+                    let proof = verify_portal_token(
+                        &mut control,
+                        &token,
+                        audience.as_deref(),
+                        &environment,
+                        checked_at,
+                    )
+                    .await?;
+                    let current = proof.ok_or_else(portal_session_revoked)?;
+                    if current.expires_at <= checked_at
+                        || !current.email_verified
+                        || current.user_id != customer.user_id
+                    {
+                        return Err(portal_session_revoked().into());
+                    }
+                    Ok(reply)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => PgTransactionError::Business(error),
+                PgTransactionError::Persistence(_) => {
+                    PgTransactionError::Business(portal_unavailable())
+                }
+            })
+    }
+
+    pub async fn portal_evidence_download(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        link_id: String,
+    ) -> Result<AttachmentContentHttpReply, Error> {
+        let portal = self
+            .portal
+            .as_ref()
+            .ok_or_else(|| PgTransactionError::Business(portal_unavailable()))?;
+        let config = self
+            .customer_ticket_preview
+            .clone()
+            .ok_or_else(|| PgTransactionError::Business(portal_unavailable()))?;
+        let token = Self::portal_cookie_token_exact(headers)?;
+        let now = self.clock.now().get();
+        let environment = portal.environment.clone();
+        let holding_id = self.configuration.holding().as_str().to_owned();
+        let holding_slug = self.configuration.holding_slug().to_owned();
+        let audience = Some(host.to_owned());
+        let request = PortalCustomerRequest {
+            token: &token,
+            audience: audience.as_deref(),
+            environment: &environment,
+            holding_id: &holding_id,
+            holding_slug: &holding_slug,
+        };
+        let mut control = portal
+            .control
+            .raw()
+            .acquire()
+            .await
+            .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
+        let mut holding = portal
+            .holding
+            .raw()
+            .acquire()
+            .await
+            .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
+        let (proof, expires_at) = {
+            let mut verifier = PortalSessionVerifierImpl {
+                connection: &mut control,
+                expires_at: 0,
+            };
+            let mut enrollment = PgPortalEnrollment::new(&mut holding);
+            let proof = resolve_portal_customer(&mut verifier, &mut enrollment, &request, now)
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => portal_unavailable(),
+                })?;
+            (proof, verifier.expires_at)
+        };
+        drop(holding);
+        drop(control);
+        if expires_at <= now || proof.holding_id.as_deref() != Some(holding_id.as_str()) {
+            return Err(PgTransactionError::Business(portal_session_required()));
+        }
+        let customer = PortalCustomer {
+            user_id: proof.user_id,
+            email: proof.email,
+            holding_id: proof.holding_id,
+        };
+        let control_pool = portal.control.clone();
+        let clock = self.clock.clone();
+        let token = token.clone();
+        let environment = environment.clone();
+        PgUnitOfWork::new(portal.holding.clone())
+            .run(TransactionOptions::default(), move |connection| {
+                let customer = customer.clone();
+                let link_id = link_id.clone();
+                let config = config.clone();
+                let control = control_pool.clone();
+                let clock = clock.clone();
+                let token = token.clone();
+                let environment = environment.clone();
+                let audience = audience.clone();
+                Box::pin(async move {
+                    if !portal_installed(&mut *connection).await? {
+                        return Err(portal_unavailable().into());
+                    }
+                    {
+                        let mut portal =
+                            PgTicketPortal::new(&mut *connection, "{}", clock.now().get());
+                        portal.lock_sources().await?;
+                    }
+                    let scope: Option<(String, String)> = sqlx::query_as(
+                        "SELECT s.target_id,s.company_id FROM attachment_links l \
+                             JOIN attachment_sets s ON s.id=l.set_id \
+                             WHERE l.id=$1 AND s.target_type='customer_access_binding' \
+                             AND s.purpose_key='customer_support_evidence' \
+                             AND s.component_kind='action'",
+                    )
+                    .bind(&link_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+                    let (binding_id, _) =
+                        scope.ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let binding = {
+                        let mut portal =
+                            PgTicketPortal::new(&mut *connection, "{}", clock.now().get());
+                        portal.customer_binding(&customer, &binding_id).await?
+                    };
+                    let company = CompanyId::new(binding.company_id.clone())?;
+                    let link_record = RecordId::new(link_id.clone())?;
+                    let before_image = binding_image(connection, std::slice::from_ref(&binding_id)).await?;
+                    let witness = read_private_attachment_source(connection, &company, &link_record)
+                        .await?
+                        .filter(|witness| {
+                            witness.target_type == "customer_access_binding"
+                                && witness.target_id == binding_id
+                                && witness.purpose_key == "customer_support_evidence"
+                                && witness.component_kind == "action"
+                        })
+                        .ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let source = crate::supplier_bill_attachment_content::read_link(
+                        connection,
+                        &company,
+                        &link_id,
+                        "customer_access_binding",
+                    )
+                    .await?
+                    .filter(|source| {
+                        crate::supplier_bill_attachment_content::customer_evidence_original_eligible(
+                            source,
+                            &customer.user_id,
+                        )
+                    })
+                    .ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let reply = crate::supplier_bill_attachment_content::read_bytes(
+                        config.store.as_deref(),
+                        &source,
+                        ContentVariant::Original,
+                    )
+                    .await?;
+                    let attachment_id = source
+                        .attachment_id
+                        .clone()
+                        .ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let event_id = format!("support-portal-file-{}", uuid::Uuid::new_v4());
+                    sqlx::query(
+                        "INSERT INTO attachment_access_events(id,company_id,attachment_id,link_id,actor_id,variant,outcome,created_at) VALUES($1,$2,$3,$4,$5,'original','allowed',$6)",
+                    )
+                    .bind(&event_id)
+                    .bind(company.as_str())
+                    .bind(&attachment_id)
+                    .bind(&link_id)
+                    .bind(&customer.user_id)
+                    .bind(clock.now().get())
+                    .execute(&mut *connection)
+                    .await?;
+                    let event_image: Option<String> = sqlx::query_scalar(
+                        "SELECT to_jsonb(event)::text FROM attachment_access_events event WHERE id=$1",
+                    )
+                    .bind(&event_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+                    {
+                        let mut portal =
+                            PgTicketPortal::new(&mut *connection, "{}", clock.now().get());
+                        portal.customer_binding(&customer, &binding_id).await?;
+                    }
+                    if binding_image(connection, &[binding_id.clone()]).await? != before_image {
+                        return Err(portal_changed().into());
+                    }
+                    let witness_after =
+                        read_private_attachment_source(connection, &company, &link_record).await?;
+                    let source_after = crate::supplier_bill_attachment_content::read_link(
+                        connection,
+                        &company,
+                        &link_id,
+                        "customer_access_binding",
+                    )
+                    .await?;
+                    let source_still = matches!(
+                        &source_after,
+                        Some(after)
+                            if crate::supplier_bill_attachment_content::customer_evidence_original_eligible(
+                                after,
+                                &customer.user_id,
+                            )
+                                && after.attachment_id.as_deref()
+                                    == Some(attachment_id.as_str())
+                    );
+                    if witness_after.as_ref() != Some(&witness) || !source_still {
+                        return Err(portal_changed().into());
+                    }
+                    let event_after: Option<String> = sqlx::query_scalar(
+                        "SELECT to_jsonb(event)::text FROM attachment_access_events event WHERE id=$1",
+                    )
+                    .bind(&event_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+                    if event_image.is_none() || event_after != event_image {
+                        return Err(portal_changed().into());
                     }
                     sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
                         .execute(&mut *connection)
@@ -2624,6 +3177,15 @@ fn generic_content_target(target_type: &str) -> bool {
                 | "expense_claim"
                 | "leave_request"
                 | "expense_payment"
+                | "talent_candidate"
+                | "talent_offer"
+                | "stock_count"
+                | "inventory_stock_count"
+                | "stock_transfer"
+                | "inventory_transfer"
+                | "inventory_transit"
+                | "landed_cost"
+                | "inventory_lot"
         )
 }
 
@@ -2663,25 +3225,346 @@ impl AttachmentContentAuthority for GenericContentAuthority<'_> {
     }
 }
 
+#[cfg(feature = "existing-business")]
+const BANK_STATEMENT_TARGET: &str = "finance_bank_statement";
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_content_fence(
+    target_type: &str,
+    purpose_key: &str,
+    component_kind: &str,
+) -> bool {
+    target_type == BANK_STATEMENT_TARGET
+        && purpose_key == "bank_statement"
+        && component_kind == "record"
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_permission_and_record_denial(
+    finance_read: bool,
+    module_finance_read: bool,
+    exists_in_company: Option<bool>,
+) -> Option<BusinessError> {
+    if !finance_read || !module_finance_read {
+        Some(owner_denied())
+    } else if exists_in_company == Some(false) {
+        Some(owner_missing())
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_expected_attachment_denial(
+    actual_attachment_id: Option<&str>,
+    expected_attachment_id: &str,
+) -> Option<BusinessError> {
+    (actual_attachment_id != Some(expected_attachment_id)).then(attachment_read_changed)
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_revoked_actor_denial() -> BusinessError {
+    attachment_read_changed()
+}
+
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::field_visit_bind::{FieldBindManifestItem, FieldBindSet};
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_bind_replay(set: &FieldBindSet, key: &str) -> bool {
+    set.state == "bound" && set.bound_command_id.as_deref() == Some(key)
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_bound_manifest(set: &FieldBindSet) -> Option<Vec<FieldBindManifestItem>> {
+    if !bank_statement_content_fence(&set.target_type, &set.purpose_key, &set.component_kind) {
+        return None;
+    }
+    let manifest: Option<Vec<FieldBindManifestItem>> = set
+        .links
+        .iter()
+        .filter(|link| link.state == "bound")
+        .map(|link| {
+            Some(FieldBindManifestItem {
+                link_id: link.id.clone(),
+                source_id: link.source_id.clone()?,
+                purpose_key: set.purpose_key.clone(),
+                checksum_sha256: link.checksum.clone()?,
+                media_type: link.media_type.clone()?,
+                bytes: link.bytes?,
+            })
+        })
+        .collect();
+    match manifest {
+        Some(items) if !items.is_empty() => Some(items),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_bind_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ATTACHMENT_BINDING_CHANGED",
+        "The Finance attachment set changed. Reload the files and try again.",
+    )
+}
+
+#[cfg(feature = "existing-business")]
+struct BankStatementContentAuthority<'a> {
+    current: &'a AuthorizedWorkContext,
+    company: CompanyId,
+}
+
+#[cfg(feature = "existing-business")]
+impl AttachmentContentAuthority for BankStatementContentAuthority<'_> {
+    fn authorize<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        facts: &'a ContentFacts,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            if !bank_statement_content_fence(
+                &facts.target_type,
+                facts.purpose_key.as_deref().unwrap_or_default(),
+                facts.component_kind.as_deref().unwrap_or_default(),
+            ) || facts.target_id.is_empty()
+                || facts.target_id.chars().count() > 400
+            {
+                return Err(PgTransactionError::Business(generic_link_not_found()));
+            }
+            let routing = crate::field_attachment_link_routing::inspect_withdraw_link_routing(
+                connection,
+                &self.company,
+                &facts.link_id,
+            )
+            .await?;
+            if routing.route() != crate::field_attachment_link_routing::WithdrawLinkRoute::Generic {
+                return Err(PgTransactionError::Business(generic_link_not_found()));
+            }
+            let finance_read = self.current.require_permission("finance.read").is_ok();
+            let module_finance_read = self
+                .current
+                .require_permission("module.finance.read")
+                .is_ok();
+            if let Some(denial) =
+                bank_statement_permission_and_record_denial(finance_read, module_finance_read, None)
+            {
+                return Err(PgTransactionError::Business(denial));
+            }
+            let target =
+                erpx_finance_server::public::attachment_version::attachment_version_target(
+                    BANK_STATEMENT_TARGET,
+                )
+                .ok_or_else(|| PgTransactionError::Business(generic_link_not_found()))?;
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE id=$1 AND company_id=$2)",
+                target.table
+            );
+            let exists: bool = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                .bind(&facts.target_id)
+                .bind(self.company.as_str())
+                .fetch_one(connection)
+                .await?;
+            if let Some(denial) = bank_statement_permission_and_record_denial(
+                finance_read,
+                module_finance_read,
+                Some(exists),
+            ) {
+                return Err(PgTransactionError::Business(denial));
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct BankStatementLinkRead<'a, C: Clock> {
+    connection: &'a mut PgConnection,
+    current: &'a AuthorizedWorkContext,
+    company: &'a CompanyId,
+    store: &'a crate::files_object_store::HoldingOriginalStore,
+    clock: &'a C,
+    link_id: &'a str,
+    variant: ContentVariant,
+    deny_outside: bool,
+    expected_attachment: Option<&'a RecordId>,
+}
+
+#[cfg(feature = "existing-business")]
+async fn read_bank_statement_link_content<C: Clock>(
+    args: BankStatementLinkRead<'_, C>,
+) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    let BankStatementLinkRead {
+        connection,
+        current,
+        company,
+        store,
+        clock,
+        link_id,
+        variant,
+        deny_outside,
+        expected_attachment,
+    } = args;
+    use crate::field_attachment_link_routing::{WithdrawLinkRoute, inspect_withdraw_link_routing};
+    use erpx_files_server::public::attachment_content::{
+        ReadContent, read_attachment_content, read_private_attachment_source,
+    };
+
+    let id = RecordId::new(link_id)?;
+    let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {
+        return Ok(Ok(None));
+    };
+    if !bank_statement_content_fence(
+        &witness.target_type,
+        &witness.purpose_key,
+        &witness.component_kind,
+    ) {
+        return if deny_outside {
+            Ok(Err(generic_link_not_found()))
+        } else {
+            Ok(Ok(None))
+        };
+    }
+    if let Some(expected) = expected_attachment {
+        require_talent_expected_attachment(connection, company, link_id, Some(expected)).await?;
+    }
+    let routing = inspect_withdraw_link_routing(connection, company, link_id).await?;
+    if routing.route() != WithdrawLinkRoute::Generic {
+        return if deny_outside {
+            Ok(Err(generic_link_not_found()))
+        } else {
+            Ok(Ok(None))
+        };
+    }
+    routing.require_current(connection).await?;
+    let ports = PgContentPorts::new(BankStatementContentAuthority {
+        current,
+        company: company.clone(),
+    });
+    let result = read_attachment_content(
+        connection,
+        &ports,
+        store,
+        ReadContent {
+            company_id: company.as_str(),
+            user_id: current.user_id().as_str(),
+            link_id,
+            variant,
+            now: clock.now().get(),
+        },
+    )
+    .await;
+    require_selected_actor_current(connection, current, clock.now().get())
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(_) => bank_statement_revoked_actor_denial().into(),
+            error => error,
+        })?;
+    routing.require_current(connection).await.map_err(|error| {
+        if matches!(&error, PgTransactionError::Business(reason) if reason.code == "FIELD_LINK_ROUTE_CHANGED") {
+            attachment_read_changed().into()
+        } else {
+            error
+        }
+    })?;
+    if read_private_attachment_source(connection, company, &id)
+        .await?
+        .as_ref()
+        != Some(&witness)
+    {
+        return Err(attachment_read_changed().into());
+    }
+    match result {
+        Ok(read) => Ok(Ok(Some(content_http_reply(read)))),
+        Err(PgTransactionError::Business(error)) => Ok(Err(error)),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+async fn read_files_link_content<C: Clock>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    company: &CompanyId,
+    store: &crate::files_object_store::HoldingOriginalStore,
+    clock: &C,
+    link_id: &str,
+    variant: ContentVariant,
+    deny_outside: bool,
+) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    use erpx_files_server::public::attachment_content::read_private_attachment_source;
+    let id = RecordId::new(link_id)?;
+    let bank_statement = read_private_attachment_source(connection, company, &id)
+        .await?
+        .is_some_and(|witness| {
+            bank_statement_content_fence(
+                &witness.target_type,
+                &witness.purpose_key,
+                &witness.component_kind,
+            )
+        });
+    if bank_statement {
+        return read_bank_statement_link_content(BankStatementLinkRead {
+            connection,
+            current,
+            company,
+            store,
+            clock,
+            link_id,
+            variant,
+            deny_outside,
+            expected_attachment: None,
+        })
+        .await;
+    }
+    read_generic_link_content(GenericLinkRead {
+        connection,
+        current,
+        company,
+        store,
+        clock,
+        link_id,
+        variant,
+        deny_outside,
+    })
+    .await
+}
+
+#[cfg(feature = "existing-business")]
+struct GenericLinkRead<'a, C: Clock> {
+    connection: &'a mut PgConnection,
+    current: &'a AuthorizedWorkContext,
+    company: &'a CompanyId,
+    store: &'a crate::files_object_store::HoldingOriginalStore,
+    clock: &'a C,
+    link_id: &'a str,
+    variant: ContentVariant,
+    deny_outside: bool,
+}
+
 /// Generic link read in the caller's Holding unit. `None` is the shared
 /// dispatcher's outside-owner signal; specialized targets and non-Generic
 /// lineage never reach the byte store here. Business denials return as
 /// values so their access audit commits; persistence and changed-source
 /// failures roll the unit back.
 #[cfg(feature = "existing-business")]
-async fn read_generic_link_content(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: &CompanyId,
-    store: &crate::files_object_store::HoldingOriginalStore,
-    clock: &impl Clock,
-    link_id: &str,
-    variant: ContentVariant,
-    deny_outside: bool,
+async fn read_generic_link_content<C: Clock>(
+    args: GenericLinkRead<'_, C>,
 ) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    let GenericLinkRead {
+        connection,
+        current,
+        company,
+        store,
+        clock,
+        link_id,
+        variant,
+        deny_outside,
+    } = args;
     use crate::field_attachment_link_routing::{WithdrawLinkRoute, inspect_withdraw_link_routing};
     use erpx_files_server::public::attachment_content::{
-        read_attachment_content, read_private_attachment_source,
+        ReadContent, read_attachment_content, read_private_attachment_source,
     };
 
     let id = RecordId::new(link_id)?;
@@ -2708,11 +3591,13 @@ async fn read_generic_link_content(
         connection,
         &ports,
         store,
-        company.as_str(),
-        current.user_id().as_str(),
-        link_id,
-        variant,
-        clock.now().get(),
+        ReadContent {
+            company_id: company.as_str(),
+            user_id: current.user_id().as_str(),
+            link_id,
+            variant,
+            now: clock.now().get(),
+        },
     )
     .await;
     require_selected_actor_current(connection, current, clock.now().get())
@@ -2739,6 +3624,52 @@ async fn read_generic_link_content(
 }
 
 #[cfg(feature = "existing-business")]
+fn talent_route(
+    witness: &PrivateAttachmentReadSource,
+) -> Result<erpx_talent_server::public::attachment_lease::Route, Error> {
+    use erpx_talent_server::public::attachment_lease::TalentTarget;
+    let target = TalentTarget::from_type(&witness.target_type)
+        .ok_or_else(|| PgTransactionError::Business(attachment_read_changed()))?;
+    erpx_talent_server::public::attachment_lease::Route::new(
+        witness.set_id.clone(),
+        target,
+        witness.target_id.clone(),
+        witness.purpose_key.clone(),
+        witness.component_kind.clone(),
+        witness.component_ref.clone(),
+    )
+    .map_err(|_| PgTransactionError::Business(attachment_read_changed()))
+}
+
+#[cfg(feature = "existing-business")]
+async fn require_talent_expected_attachment(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    link_id: &str,
+    expected: Option<&RecordId>,
+) -> Result<(), Error> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let attachment_id: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT l.attachment_id FROM attachment_links l \
+         JOIN attachment_sets s ON s.id=l.set_id \
+         WHERE l.id=$1 AND s.company_id=$2",
+    )
+    .bind(link_id)
+    .bind(company.as_str())
+    .fetch_optional(&mut *connection)
+    .await?
+    .flatten();
+    if let Some(denial) =
+        bank_statement_expected_attachment_denial(attachment_id.as_deref(), expected.as_str())
+    {
+        return Err(denial.into());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
 fn support_attachment_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -2758,6 +3689,40 @@ WHERE l.attachment_id=$1 AND s.company_id=$2 AND l.state IN ('draft','bound')
 ORDER BY CASE l.state WHEN 'bound' THEN 0 ELSE 1 END,l.created_at
 "#;
 
+#[cfg(feature = "existing-business")]
+struct ByAttachmentArgs<'a, C: Clock> {
+    connection: &'a mut PgConnection,
+    current: &'a AuthorizedWorkContext,
+    company: &'a CompanyId,
+    configured_company: &'a CompanyId,
+    ticket_config: Option<
+        &'a crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration,
+    >,
+    incident_config: Option<
+        &'a crate::incident_attachment_content::IncidentAttachmentContentConfiguration,
+    >,
+    brand_config: Option<&'a crate::brand_attachment_content::BrandAttachmentContentConfiguration>,
+    messaging_config: Option<
+        &'a crate::messaging_attachment_content::MessagingAttachmentContentConfiguration,
+    >,
+    talent_config: Option<
+        &'a crate::talent_attachment_content::TalentAttachmentContentConfiguration,
+    >,
+    supplier_bill_config: Option<
+        &'a crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration,
+    >,
+    inventory_config: Option<
+        &'a crate::inventory_attachment_content::InventoryAttachmentContentConfiguration,
+    >,
+    project_company: Option<&'a CompanyId>,
+    project_store: Option<&'a LocalOriginalStore>,
+    project_context_missing: bool,
+    generic_store: Option<&'a crate::files_object_store::HoldingOriginalStore>,
+    clock: &'a C,
+    attachment_id: &'a str,
+    variant: ContentVariant,
+}
+
 /// Canonical attachment read for every owner this dispatch claims. Company
 /// scope comes from the authorized selection (the generic and project arms
 /// additionally require their configured Company, like their bare paths);
@@ -2776,32 +3741,29 @@ ORDER BY CASE l.state WHEN 'bound' THEN 0 ELSE 1 END,l.created_at
 /// reader re-resolves the link by its project target inside the same unit
 /// and its verified bytes are re-hashed for the reply checksum.
 #[cfg(feature = "existing-business")]
-async fn read_attachment_content_by_attachment(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: &CompanyId,
-    configured_company: &CompanyId,
-    ticket_config: Option<
-        &crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration,
-    >,
-    incident_config: Option<
-        &crate::incident_attachment_content::IncidentAttachmentContentConfiguration,
-    >,
-    brand_config: Option<&crate::brand_attachment_content::BrandAttachmentContentConfiguration>,
-    messaging_config: Option<
-        &crate::messaging_attachment_content::MessagingAttachmentContentConfiguration,
-    >,
-    supplier_bill_config: Option<
-        &crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration,
-    >,
-    project_company: Option<&CompanyId>,
-    project_store: Option<&LocalOriginalStore>,
-    project_context_missing: bool,
-    generic_store: Option<&crate::files_object_store::HoldingOriginalStore>,
-    clock: &impl Clock,
-    attachment_id: &str,
-    variant: ContentVariant,
+async fn read_attachment_content_by_attachment<C: Clock + Send + Sync>(
+    args: ByAttachmentArgs<'_, C>,
 ) -> Result<Result<AttachmentContentHttpReply, BusinessError>, Error> {
+    let ByAttachmentArgs {
+        connection,
+        current,
+        company,
+        configured_company,
+        ticket_config,
+        incident_config,
+        brand_config,
+        messaging_config,
+        talent_config,
+        supplier_bill_config,
+        inventory_config,
+        project_company,
+        project_store,
+        project_context_missing,
+        generic_store,
+        clock,
+        attachment_id,
+        variant,
+    } = args;
     let expected = RecordId::new(attachment_id)?;
     let links: Vec<String> = sqlx::query_scalar(CONTENT_BY_ATTACHMENT_LINKS_SQL)
         .bind(attachment_id)
@@ -2819,14 +3781,16 @@ async fn read_attachment_content_by_attachment(
             "support_ticket" => match ticket_config {
                 Some(config) => {
                     match crate::support_ticket_attachment_content::read_support_ticket_link_content(
-                        &mut *connection,
-                        current,
-                        company,
-                        config,
-                        clock,
-                        &link_id,
-                        variant,
-                        Some(&expected),
+                        crate::support_ticket_attachment_content::SupportTicketLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            expected_attachment: Some(&expected),
+                        },
                     )
                     .await?
                     {
@@ -2843,14 +3807,16 @@ async fn read_attachment_content_by_attachment(
             "support_incident" => match incident_config {
                 Some(config) => {
                     match crate::incident_attachment_content::read_incident_link_content(
-                        &mut *connection,
-                        current,
-                        company,
-                        config,
-                        clock,
-                        &link_id,
-                        variant,
-                        Some(&expected),
+                        crate::incident_attachment_content::IncidentLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            expected_attachment: Some(&expected),
+                        },
                     )
                     .await?
                     {
@@ -2868,14 +3834,16 @@ async fn read_attachment_content_by_attachment(
                 match brand_config {
                     Some(config) => {
                         match crate::brand_attachment_content::read_brand_link_content(
-                            &mut *connection,
-                            current,
-                            company,
-                            config,
-                            clock,
-                            &link_id,
-                            variant,
-                            Some(&expected),
+                            crate::brand_attachment_content::BrandLinkRead {
+                                connection: &mut *connection,
+                                current,
+                                company,
+                                config,
+                                clock,
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: Some(&expected),
+                            },
                         )
                         .await?
                         {
@@ -2893,14 +3861,50 @@ async fn read_attachment_content_by_attachment(
             "messaging_room" => match messaging_config {
                 Some(config) => {
                     match crate::messaging_attachment_content::read_messaging_link_content(
+                        crate::messaging_attachment_content::MessagingLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            expected_attachment: Some(&expected),
+                        },
+                    )
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
+            "talent_candidate" | "talent_offer" => match talent_config {
+                Some(config) => {
+                    let selected = talent_route(&witness)?;
+                    require_talent_expected_attachment(
                         &mut *connection,
-                        current,
                         company,
-                        config,
-                        clock,
                         &link_id,
-                        variant,
                         Some(&expected),
+                    )
+                    .await?;
+                    match crate::talent_attachment_content::read_talent_link_content(
+                        crate::talent_attachment_content::TalentLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            selected: &selected,
+                        },
                     )
                     .await?
                     {
@@ -2917,14 +3921,43 @@ async fn read_attachment_content_by_attachment(
             "supplier_bill" => match supplier_bill_config {
                 Some(config) => {
                     match crate::supplier_bill_attachment_content::read_supplier_bill_link_content(
-                        &mut *connection,
-                        current,
-                        company,
-                        config,
-                        clock,
-                        &link_id,
-                        variant,
-                        Some(&expected),
+                        crate::supplier_bill_attachment_content::SupplierBillLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            expected_attachment: Some(&expected),
+                        },
+                    )
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
+            "stock_count" | "inventory_stock_count" | "stock_transfer" | "inventory_transfer"
+            | "inventory_transit" | "landed_cost" | "inventory_lot" => match inventory_config {
+                Some(config) => {
+                    match crate::inventory_attachment_content::read_inventory_link_content(
+                        crate::inventory_attachment_content::InventoryLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            expected_attachment: Some(&expected),
+                        },
                     )
                     .await?
                     {
@@ -2949,12 +3982,14 @@ async fn read_attachment_content_by_attachment(
                     match crate::projects::read_shared_project_link_content(
                         &mut *connection,
                         current,
-                        company,
-                        &link_id,
-                        project_variant,
-                        project_store,
-                        clock.now(),
-                        project_context_missing,
+                        crate::projects::ReadSharedProjectLinkContentInput {
+                            company,
+                            link_id: &link_id,
+                            variant: project_variant,
+                            store: project_store,
+                            now: clock.now(),
+                            rendered_context_missing: project_context_missing,
+                        },
                     )
                     .await
                     {
@@ -2993,12 +4028,45 @@ async fn read_attachment_content_by_attachment(
                 Some(_) => denial = Some(scope()),
                 None => denial = Some(unavailable()),
             },
+            "finance_bank_statement" => match generic_store {
+                Some(_) if company != configured_company => denial = Some(scope()),
+                Some(store) => {
+                    match read_bank_statement_link_content(BankStatementLinkRead {
+                        connection: &mut *connection,
+                        current,
+                        company,
+                        store,
+                        clock,
+                        link_id: &link_id,
+                        variant,
+                        deny_outside: true,
+                        expected_attachment: Some(&expected),
+                    })
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
             other if generic_content_target(other) => match generic_store {
                 Some(_) if company != configured_company => denial = Some(scope()),
                 Some(store) => {
-                    match read_generic_link_content(
-                        &mut *connection, current, company, store, clock, &link_id, variant, true,
-                    )
+                    match read_generic_link_content(GenericLinkRead {
+                        connection: &mut *connection,
+                        current,
+                        company,
+                        store,
+                        clock,
+                        link_id: &link_id,
+                        variant,
+                        deny_outside: true,
+                    })
                     .await?
                     {
                         Ok(Some(reply)) => return Ok(Ok(reply)),
@@ -3040,7 +4108,7 @@ impl<C: Clock + Send + Sync + 'static> FilesBackend<C> {
         }
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_withdrawal_owners(mut self, owners: Arc<dyn WithdrawalOwners>) -> Self {
         self.withdrawal_owners = Some(owners);
         self
@@ -3228,19 +4296,21 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let (proof, selection) = self.mutation_context(request.headers)?;
         self.service
             .reserve_file(
-                request.host,
-                proof,
-                move || Ok(selection),
-                request.holding_slug.to_owned(),
-                request.set_id.to_owned(),
-                ReserveFileInput {
-                    filename: request.filename.to_owned(),
-                    media_type: request.media_type.to_owned(),
-                    bytes: request.bytes,
-                    caption: request.caption.map(str::to_owned),
-                    supersedes_link_id: request.supersedes_link_id.map(str::to_owned),
+                ReserveFileArgs {
+                    host: request.host,
+                    proof,
+                    holding_slug: request.holding_slug.to_owned(),
+                    set_id: request.set_id.to_owned(),
+                    reserve_input: ReserveFileInput {
+                        filename: request.filename.to_owned(),
+                        media_type: request.media_type.to_owned(),
+                        bytes: request.bytes,
+                        caption: request.caption.map(str::to_owned),
+                        supersedes_link_id: request.supersedes_link_id.map(str::to_owned),
+                    },
+                    key: request.command_key.to_owned(),
                 },
-                request.command_key.to_owned(),
+                move || Ok(selection),
             )
             .await
             .map_err(business)
@@ -3285,6 +4355,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let holding = self.service.configuration.holding.clone();
             let link_id = request.link_id.to_owned();
             let brand_content_enabled = self.service.brand_content.is_some();
+            let inventory_content_enabled = self.service.inventory_content.is_some();
             self.service.authorizer.execute_with_sources_deferred(
                 request.host,
                 inbound.into_proof(),
@@ -3323,9 +4394,11 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                                 match target_type.as_deref() {
                                     Some("supplier_bill") => "supplier-bill",
                                     Some("messaging_room") => "messaging",
+                                    Some("talent_candidate" | "talent_offer") => "talent",
                                     Some("support_incident") => "support-incident",
                                     Some("support_ticket") => "support-ticket",
                                     Some("holding_brand" | "branch_brand" | "company_storefront_brand") if brand_content_enabled => "brand",
+                                    Some("stock_count" | "inventory_stock_count" | "stock_transfer" | "inventory_transfer" | "inventory_transit" | "landed_cost" | "inventory_lot") if inventory_content_enabled => "inventory",
                                     _ => "generic",
                                 }
                             }
@@ -3409,8 +4482,15 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                             return if project.is_some() { Err(scope().into()) } else { Ok(None) };
                         }
                         crate::projects::read_shared_project_link_content(
-                            connection, current, company, &link_id, variant, store.as_deref(),
-                            clock.now(), missing_hints,
+                            connection, current,
+                            crate::projects::ReadSharedProjectLinkContentInput {
+                                company,
+                                link_id: &link_id,
+                                variant,
+                                store: store.as_deref(),
+                                now: clock.now(),
+                                rendered_context_missing: missing_hints,
+                            },
                         ).await
                     })
                 },
@@ -3466,8 +4546,16 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         }
                         let company = &current.selection().workspace().company_id;
                         crate::supplier_bill_attachment_content::read_supplier_bill_link_content(
-                            connection, current, company, &config, clock.as_ref(), &link_id,
-                            variant, expected_attachment.as_ref(),
+                            crate::supplier_bill_attachment_content::SupplierBillLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
                         ).await
                     })
                 },
@@ -3523,8 +4611,95 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         }
                         let company = &current.selection().workspace().company_id;
                         crate::messaging_attachment_content::read_messaging_link_content(
-                            connection, current, company, &config, clock.as_ref(), &link_id,
-                            variant, expected_attachment.as_ref(),
+                            crate::messaging_attachment_content::MessagingLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
+                        ).await
+                    })
+                },
+            ).await.map_err(business)?
+        })
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn shared_talent_content<'a>(
+        &'a self,
+        request: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async move {
+            use erpx_files_server::public::attachment_content::ContentVariant;
+            use erpx_identity_access_server::public::{
+                account_inbound_http::CapturedHoldingMutation,
+                effective_authority::WorkPermissionRequirement,
+            };
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let config = self.service.talent_content.clone().ok_or_else(unavailable)?;
+            let holding = self.service.configuration.holding.clone();
+            let clock = self.service.clock.clone();
+            let link_id = request.link_id.to_owned();
+            let expected_attachment = unique_request_header(
+                request.headers, "x-erpx-talent-attachment-id",
+            )?.map(crate::supplier_bill_attachment_content::decode_attachment_id).transpose()?;
+            let variant = ContentVariant::parse(request.variant)?;
+            self.service.authorizer.execute_with_sources_deferred(
+                request.host,
+                inbound.into_proof(),
+                move || selection.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "files".into(),
+                    api: true,
+                },
+                TalentContentSources { scheduled_release: config.scheduled_release },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let config = config.clone();
+                    let clock = clock.clone();
+                    let link_id = link_id.clone();
+                    let expected_attachment = expected_attachment.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let company = &current.selection().workspace().company_id;
+                        let id = RecordId::new(&link_id)?;
+                        let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {
+                            return Ok(Ok(None));
+                        };
+                        if !matches!(witness.target_type.as_str(), "talent_candidate" | "talent_offer") {
+                            return Ok(Ok(None));
+                        }
+                        let selected = talent_route(&witness)?;
+                        require_talent_expected_attachment(
+                            connection,
+                            company,
+                            &link_id,
+                            expected_attachment.as_ref(),
+                        ).await?;
+                        crate::talent_attachment_content::read_talent_link_content(
+                            crate::talent_attachment_content::TalentLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                selected: &selected,
+                            },
                         ).await
                     })
                 },
@@ -3580,8 +4755,16 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         }
                         let company = &current.selection().workspace().company_id;
                         crate::incident_attachment_content::read_incident_link_content(
-                            connection, current, company, &config, clock.as_ref(), &link_id,
-                            variant, expected_attachment.as_ref(),
+                            crate::incident_attachment_content::IncidentLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
                         ).await
                     })
                 },
@@ -3637,8 +4820,16 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         }
                         let company = &current.selection().workspace().company_id;
                         crate::support_ticket_attachment_content::read_support_ticket_link_content(
-                            connection, current, company, &config, clock.as_ref(), &link_id,
-                            variant, expected_attachment.as_ref(),
+                            crate::support_ticket_attachment_content::SupportTicketLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
                         ).await
                     })
                 },
@@ -3694,8 +4885,81 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         }
                         let company = &current.selection().workspace().company_id;
                         crate::brand_attachment_content::read_brand_link_content(
-                            connection, current, company, &config, clock.as_ref(), &link_id,
-                            variant, expected_attachment.as_ref(),
+                            crate::brand_attachment_content::BrandLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
+                        ).await
+                    })
+                },
+            ).await.map_err(business)?
+        })
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn shared_inventory_content<'a>(
+        &'a self,
+        request: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async move {
+            use erpx_files_server::public::attachment_content::ContentVariant;
+            use erpx_identity_access_server::public::{
+                account_inbound_http::CapturedHoldingMutation,
+                effective_authority::WorkPermissionRequirement,
+            };
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let config = self.service.inventory_content.clone().ok_or_else(unavailable)?;
+            let holding = self.service.configuration.holding.clone();
+            let clock = self.service.clock.clone();
+            let link_id = request.link_id.to_owned();
+            let expected_attachment = unique_request_header(
+                request.headers, "x-erpx-inventory-attachment-id",
+            )?.map(crate::supplier_bill_attachment_content::decode_attachment_id).transpose()?;
+            let variant = ContentVariant::parse(request.variant)?;
+            self.service.authorizer.execute_with_sources_deferred(
+                request.host,
+                inbound.into_proof(),
+                move || selection.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "files".into(),
+                    api: true,
+                },
+                InventoryContentSources { scheduled_release: config.scheduled_release },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let config = config.clone();
+                    let clock = clock.clone();
+                    let link_id = link_id.clone();
+                    let expected_attachment = expected_attachment.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let company = &current.selection().workspace().company_id;
+                        crate::inventory_attachment_content::read_inventory_link_content(
+                            crate::inventory_attachment_content::InventoryLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
                         ).await
                     })
                 },
@@ -3754,9 +5018,15 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         if company != &configured_company {
                             return Ok(Ok(None));
                         }
-                        read_generic_link_content(
-                            connection, current, company, &store, clock.as_ref(), &link_id,
-                            variant, false,
+                        read_files_link_content(
+                            &mut *connection,
+                            current,
+                            company,
+                            &store,
+                            clock.as_ref(),
+                            &link_id,
+                            variant,
+                            false,
                         ).await
                     })
                 },
@@ -3811,9 +5081,15 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         if company != &configured_company {
                             return Err(scope().into());
                         }
-                        read_generic_link_content(
-                            connection, current, company, &store, clock.as_ref(), &link_id,
-                            variant, true,
+                        read_files_link_content(
+                            &mut *connection,
+                            current,
+                            company,
+                            &store,
+                            clock.as_ref(),
+                            &link_id,
+                            variant,
+                            true,
                         ).await
                     })
                 },
@@ -3853,7 +5129,9 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let incident_config = self.service.incident_content.clone();
             let brand_config = self.service.brand_content.clone();
             let messaging_config = self.service.messaging_content.clone();
+            let talent_config = self.service.talent_content.clone();
             let supplier_bill_config = self.service.supplier_bill_content.clone();
+            let inventory_config = self.service.inventory_content.clone();
             let project_company = self
                 .service
                 .project_bind
@@ -3870,7 +5148,9 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 && incident_config.is_none()
                 && brand_config.is_none()
                 && messaging_config.is_none()
+                && talent_config.is_none()
                 && supplier_bill_config.is_none()
+                && inventory_config.is_none()
                 && project_company.is_none()
                 && generic_store.is_none()
             {
@@ -3893,12 +5173,19 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 messaging_scheduled_release: messaging_config
                     .as_ref()
                     .map(|config| config.scheduled_release),
+                talent_scheduled_release: talent_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
                 supplier_bill_scheduled_release: supplier_bill_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
+                inventory_scheduled_release: inventory_config
                     .as_ref()
                     .map(|config| config.scheduled_release),
             };
             let variant = ContentVariant::parse(request.variant)?;
-            let inner = self.service.authorizer.execute_with_sources_deferred(
+
+            self.service.authorizer.execute_with_sources_deferred(
                 request.host,
                 inbound.into_proof(),
                 move || selection.resolve_rendered_read(),
@@ -3916,7 +5203,9 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     let incident_config = incident_config.clone();
                     let brand_config = brand_config.clone();
                     let messaging_config = messaging_config.clone();
+                    let talent_config = talent_config.clone();
                     let supplier_bill_config = supplier_bill_config.clone();
+                    let inventory_config = inventory_config.clone();
                     let project_company = project_company.clone();
                     let project_store = project_store.clone();
                     let generic_store = generic_store.clone();
@@ -3927,29 +5216,30 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                             return Err(scope().into());
                         }
                         let company = &current.selection().workspace().company_id;
-                        read_attachment_content_by_attachment(
-                            connection,
+                        read_attachment_content_by_attachment(ByAttachmentArgs {
+                            connection: &mut *connection,
                             current,
                             company,
-                            &configured_company,
-                            ticket_config.as_ref(),
-                            incident_config.as_ref(),
-                            brand_config.as_ref(),
-                            messaging_config.as_ref(),
-                            supplier_bill_config.as_ref(),
-                            project_company.as_ref(),
-                            project_store.as_deref(),
+                            configured_company: &configured_company,
+                            ticket_config: ticket_config.as_ref(),
+                            incident_config: incident_config.as_ref(),
+                            brand_config: brand_config.as_ref(),
+                            messaging_config: messaging_config.as_ref(),
+                            talent_config: talent_config.as_ref(),
+                            supplier_bill_config: supplier_bill_config.as_ref(),
+                            inventory_config: inventory_config.as_ref(),
+                            project_company: project_company.as_ref(),
+                            project_store: project_store.as_deref(),
                             project_context_missing,
-                            generic_store.as_deref(),
-                            clock.as_ref(),
-                            &attachment_id,
+                            generic_store: generic_store.as_deref(),
+                            clock: clock.as_ref(),
+                            attachment_id: &attachment_id,
                             variant,
-                        )
+                        })
                         .await
                     })
                 },
-            ).await.map_err(business)?;
-            inner
+            ).await.map_err(business)?
         })
     }
 
@@ -3969,6 +5259,34 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
             self.service.bind_pms_record(inbound.into_proof(), selection, request)
                 .await
+        })
+    }
+
+    #[cfg(feature = "existing-business")]
+    fn bind_generic_set<'a>(
+        &'a self,
+        request: AttachmentGenericBindHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            use erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation;
+
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            self.service
+                .bind_bank_statement(
+                    inbound.into_proof(),
+                    selection,
+                    request.host.to_owned(),
+                    request.set_id.to_owned(),
+                    request.expected_target_version,
+                    request.command_key.to_owned(),
+                )
+                .await
+                .map_err(business)
         })
     }
 
@@ -3992,9 +5310,15 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     request.headers, branch, department,
                 ).resolve()?;
                 let rendered = unique_request_header(request.headers, "x-erpx-withdraw-rendered")? == Some("1");
-                return self.service.withdraw_public(
-                    request.host, inbound.into_proof(), selection, request, owners, rendered, legacy_field,
-                ).await.map_err(business);
+                return self.service.withdraw_public(WithdrawPublicArgs {
+                    host: request.host,
+                    proof: inbound.into_proof(),
+                    selection,
+                    request,
+                    owners,
+                    rendered,
+                    legacy_field,
+                }).await.map_err(business);
             }
             let (proof, selection) = self.mutation_context(request.headers)?;
             #[cfg(feature = "existing-business")]
@@ -4056,6 +5380,22 @@ impl<C: Clock + Send + Sync + 'static> PortalAttachmentHttpBackend for FilesBack
                 .map_err(business)
         })
     }
+
+    fn evidence_download<'a>(
+        &'a self,
+        request: PortalAttachmentEvidenceDownloadRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, AttachmentContentHttpReply> {
+        Box::pin(async move {
+            self.service
+                .portal_evidence_download(
+                    request.host,
+                    request.headers,
+                    request.link_id.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
 }
 // --- Insertion F5: generic GET executor + FilesBackend factory ---
 // Append after the inherent `impl<C> FilesBackend<C>` block (HEAD :2673-2760,
@@ -4072,6 +5412,7 @@ pub struct GenericFilesLinkSetExecutor<C> {
 }
 
 impl<C: Clock + Send + Sync + 'static> GenericFilesLinkSetExecutor<C> {
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn new(
         policy: Arc<AccountPolicy>,
         scopes: Arc<dyn BusinessScopeSlugs>,
@@ -4088,7 +5429,7 @@ impl<C: Clock + Send + Sync + 'static> GenericFilesLinkSetExecutor<C> {
         }
     }
 
-    #[cfg(feature = "existing-business")]
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn with_project_backend(
         mut self,
         backend: Arc<dyn ProjectAttachmentReadHttpBackend>,
@@ -4199,11 +5540,747 @@ impl<C: Clock + Send + Sync + 'static> LinkSetExecutor for GenericFilesLinkSetEx
 }
 
 impl<C: Clock + Send + Sync + 'static> FilesBackend<C> {
+    #[cfg(feature = "existing-business")]
+    pub fn shared_talent_content<'a>(
+        &'a self,
+        request: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        <Self as AttachmentReadHttpBackend>::shared_talent_content(self, request)
+    }
+
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
     pub(crate) fn generic_link_set_executor(&self) -> GenericFilesLinkSetExecutor<C> {
         GenericFilesLinkSetExecutor::new(
             self.policy.clone(),
             self.scopes.clone(),
             self.service.clone(),
         )
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+static GENERIC_UPLOAD_CLOCK: std::sync::OnceLock<Arc<dyn Clock + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) fn install_generic_upload_clock(clock: Arc<dyn Clock + Send + Sync>) {
+    let _ = GENERIC_UPLOAD_CLOCK.set(clock);
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) fn generic_upload_now() -> i64 {
+    GENERIC_UPLOAD_CLOCK.get().map_or_else(
+        || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0)
+        },
+        |clock| clock.now().get(),
+    )
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) struct GenericUploadContext<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding: HoldingId,
+    company: CompanyId,
+    slug: String,
+    policy: Arc<AccountPolicy>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+    worker: crate::attachment_scan_worker::NativeFilesScanWorker<C>,
+    frozen: bool,
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl<C: Clock + Send + Sync + 'static> GenericUploadContext<C> {
+    pub(crate) fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding: HoldingId,
+        company: CompanyId,
+        slug: String,
+        policy: Arc<AccountPolicy>,
+        scopes: Arc<dyn BusinessScopeSlugs>,
+        worker: crate::attachment_scan_worker::NativeFilesScanWorker<C>,
+        frozen: bool,
+    ) -> Self {
+        Self {
+            authorizer,
+            holding,
+            company,
+            slug,
+            policy,
+            scopes,
+            worker,
+            frozen,
+        }
+    }
+
+    fn selection(&self, headers: &HeaderMap) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+        let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
+        let company =
+            unique_request_header(headers, "x-erpx-context-company")?.ok_or_else(scope)?;
+        if company != self.company.as_str() {
+            return Err(scope());
+        }
+        let assignment =
+            unique_request_header(headers, "x-erpx-context-assignment")?.ok_or_else(scope)?;
+        let revision: i64 = unique_request_header(headers, "x-erpx-context-revision")?
+            .ok_or_else(scope)?
+            .parse()
+            .map_err(|_| scope())?;
+        let assignment_version: i64 =
+            unique_request_header(headers, "x-erpx-context-assignment-version")?
+                .ok_or_else(scope)?
+                .parse()
+                .map_err(|_| scope())?;
+        if !(1..=9_007_199_254_740_991).contains(&revision)
+            || !(1..=9_007_199_254_740_991).contains(&assignment_version)
+        {
+            return Err(scope());
+        }
+        let (branch, department) = self.scopes.slugs(headers)?;
+        Ok((
+            inbound.into_proof(),
+            HoldingWorkspaceRequest {
+                company_id: self.company.clone(),
+                branch_slug: branch,
+                department_slug: department,
+                expected: Some(ExpectedWorkSelection {
+                    revision,
+                    assignment_id: AssignmentId::new(assignment)?,
+                    assignment_version,
+                }),
+                mutation: true,
+            },
+        ))
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl<C: Clock + Send + Sync + 'static> GenericUploadHttpContext for GenericUploadContext<C> {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> GenericUploadFuture<'a, GenericUploadHttpContextFacts> {
+        Box::pin(async move {
+            if holding_slug != self.slug {
+                return Err(not_found());
+            }
+            let (enabled, ready, preview) = match self.worker.probe().await {
+                Ok(status) => (status.scanner_enabled, status.scanner_ready, status.preview_ready),
+                Err(_) => (false, false, false),
+            };
+            let environment = GenericUploadEnvironment {
+                v2_enabled: attachments_v2_enabled(),
+                v2_read_only: attachments_v2_read_only(),
+                uploads_frozen: self.frozen || attachment_uploads_frozen(),
+                scanner_enabled: enabled,
+                scanner_ready: ready,
+                preview_ready: preview,
+            };
+            let (proof, selection) = self.selection(headers)?;
+            let holding = self.holding.clone();
+            let company = self.company.clone();
+            self.authorizer
+                .execute_with_sources(
+                    host,
+                    proof,
+                    selection,
+                    WorkAuthorizationRequest {
+                        permission: "records.write".into(),
+                        module: None,
+                        destination: "files".into(),
+                        api: true,
+                    },
+                    FilesSources,
+                    move |_connection, current| {
+                        let holding = holding.clone();
+                        let company = company.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding
+                                || current.selection().workspace().company_id != company
+                            {
+                                return Err(scope().into());
+                            }
+                            current.require_permission("records.write")?;
+                            let workspace = current.selection().workspace();
+                            Ok(GenericUploadHttpContextFacts {
+                                actor: GenericUploadActor {
+                                    user_id: current.user_id().as_str().to_owned(),
+                                    company_id: workspace.company_id.as_str().to_owned(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    department_id: workspace
+                                        .department_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                },
+                                environment,
+                            })
+                        })
+                    },
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+pub(crate) struct GenericUploadMountBackend {
+    inner: GenericUploadHttpBackend,
+    pool: DatabasePool,
+    scanner: Arc<dyn GenericUploadScanner>,
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl GenericUploadMountBackend {
+    pub(crate) fn new(
+        inner: GenericUploadHttpBackend,
+        pool: DatabasePool,
+        scanner: Arc<dyn GenericUploadScanner>,
+    ) -> Self {
+        Self {
+            inner,
+            pool,
+            scanner,
+        }
+    }
+}
+
+#[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
+impl AttachmentReadHttpBackend for GenericUploadMountBackend {
+    fn list<'a>(
+        &'a self,
+        request: AttachmentReadHttpListRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        self.inner.list(request)
+    }
+
+    fn status<'a>(
+        &'a self,
+        request: AttachmentReadHttpStatusRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        self.inner.status(request)
+    }
+
+    fn withdraw<'a>(
+        &'a self,
+        request: AttachmentCommandHttpWithdrawRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        self.inner.withdraw(request)
+    }
+
+    fn complete_generic_upload<'a>(
+        &'a self,
+        request: AttachmentUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            let reply = <GenericUploadHttpBackend as AttachmentReadHttpBackend>::complete_generic_upload(&self.inner, request).await?;
+            if let Some(source) = reply
+                .data
+                .get("sourceId")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+            {
+                let scanner = self.scanner.clone();
+                let unit = PgUnitOfWork::new(self.pool.clone());
+                let _ = unit
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let scanner = scanner.clone();
+                        let source = source.clone();
+                        Box::pin(async move {
+                            scanner
+                                .scan_now(connection, &source)
+                                .await
+                                .map_err(PgTransactionError::from)
+                        })
+                    })
+                    .await;
+            }
+            Ok(reply)
+        })
+    }
+
+    fn complete_set_upload<'a>(
+        &'a self,
+        request: AttachmentSetUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            let reply = <GenericUploadHttpBackend as AttachmentReadHttpBackend>::complete_set_upload(&self.inner, request).await?;
+            if let Some(source) = reply
+                .data
+                .get("sourceId")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+            {
+                let scanner = self.scanner.clone();
+                let unit = PgUnitOfWork::new(self.pool.clone());
+                let _ = unit
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let scanner = scanner.clone();
+                        let source = source.clone();
+                        Box::pin(async move {
+                            scanner
+                                .scan_now(connection, &source)
+                                .await
+                                .map_err(PgTransactionError::from)
+                        })
+                    })
+                    .await;
+            }
+            Ok(reply)
+        })
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+#[path = "../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(all(test, feature = "existing-business"))]
+mod tests {
+    use super::{
+        BANK_STATEMENT_TARGET, BusinessError, CompanyId, FailureKind, FieldBindSet, fixture,
+        bank_statement_bind_changed, bank_statement_bind_replay, bank_statement_bound_manifest,
+        bank_statement_content_fence, bank_statement_expected_attachment_denial,
+        bank_statement_permission_and_record_denial, bank_statement_revoked_actor_denial,
+        generic_content_target, reserve_snapshot,
+    };
+
+    use erpx_files_server::public::field_visit_bind::FieldBindLink;
+
+    #[test]
+    fn bank_statement_fence_is_exact_and_generic_stays_excluded() {
+        assert_eq!(BANK_STATEMENT_TARGET, "finance_bank_statement");
+        assert!(bank_statement_content_fence(
+            "finance_bank_statement",
+            "bank_statement",
+            "record"
+        ));
+        for (target_type, purpose_key, component_kind) in [
+            ("finance_bank_statement", "bank_statement", "action"),
+            ("finance_bank_statement", "invoice_document", "record"),
+            ("finance_bank_statement", "", "record"),
+            ("finance_bank_transaction", "bank_statement", "record"),
+            ("finance_journal", "bank_statement", "record"),
+            ("FINANCE_BANK_STATEMENT", "bank_statement", "record"),
+            ("finance_bank_statement ", "bank_statement", "record"),
+            ("", "bank_statement", "record"),
+        ] {
+            assert!(
+                !bank_statement_content_fence(target_type, purpose_key, component_kind),
+                "{target_type}/{purpose_key}/{component_kind} must fail closed"
+            );
+        }
+        assert!(
+            !generic_content_target("finance_bank_statement"),
+            "finance_bank_statement must never fall through to the generic reader"
+        );
+    }
+
+    #[test]
+    fn bank_statement_missing_record_and_company_mismatch_deny_target_not_found() {
+        let denial = bank_statement_permission_and_record_denial(true, true, Some(false))
+            .expect("missing or foreign-company record must deny");
+        assert_eq!(denial.kind, FailureKind::NotFound);
+        assert_eq!(denial.code, "ATTACHMENT_TARGET_NOT_FOUND");
+    }
+
+    #[test]
+    fn bank_statement_revoked_permission_denies_forbidden_before_record() {
+        for (finance_read, module_finance_read, exists_in_company) in [
+            (false, true, Some(true)),
+            (true, false, Some(true)),
+            (false, false, Some(false)),
+        ] {
+            let denial = bank_statement_permission_and_record_denial(
+                finance_read,
+                module_finance_read,
+                exists_in_company,
+            )
+            .expect("revoked permission must deny");
+            assert_eq!(denial.kind, FailureKind::Forbidden);
+            assert_eq!(denial.code, "ATTACHMENT_FORBIDDEN");
+        }
+    }
+
+    #[test]
+    fn bank_statement_authorizes_only_with_permissions_and_company_record() {
+        assert!(bank_statement_permission_and_record_denial(true, true, Some(true)).is_none());
+        assert!(bank_statement_permission_and_record_denial(true, true, None).is_none());
+    }
+
+    #[test]
+    fn bank_statement_mismatched_attachment_denies_read_changed() {
+        for actual_attachment_id in [Some("att-other"), None] {
+            let denial = bank_statement_expected_attachment_denial(actual_attachment_id, "att-1")
+                .expect("mismatched attachment must deny");
+            assert_eq!(denial.kind, FailureKind::Conflict);
+            assert_eq!(denial.code, "ATTACHMENT_FILE_READ_CHANGED");
+        }
+        assert!(bank_statement_expected_attachment_denial(Some("att-1"), "att-1").is_none());
+    }
+
+    #[test]
+    fn bank_statement_revoked_actor_denies_read_changed() {
+        let denial = bank_statement_revoked_actor_denial();
+        assert_eq!(denial.kind, FailureKind::Conflict);
+        assert_eq!(denial.code, "ATTACHMENT_FILE_READ_CHANGED");
+    }
+
+    fn bank_link(id: &str, state: &str) -> FieldBindLink {
+        FieldBindLink {
+            id: id.to_owned(),
+            state: state.to_owned(),
+            source_id: Some("src-1".to_owned()),
+            source_state: Some("available".to_owned()),
+            checksum: Some("a".repeat(64)),
+            media_type: Some("application/pdf".to_owned()),
+            bytes: Some(10),
+            binding_type: None,
+            binding_id: None,
+        }
+    }
+
+    fn bank_set(state: &str, bound: Option<&str>, links: Vec<FieldBindLink>) -> FieldBindSet {
+        FieldBindSet {
+            id: "set-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            target_id: "statement-1".to_owned(),
+            target_type: BANK_STATEMENT_TARGET.to_owned(),
+            component_kind: "record".to_owned(),
+            component_ref: None,
+            purpose_key: "bank_statement".to_owned(),
+            expected_version: 3,
+            policy_version: 1,
+            required_count: 0,
+            state: state.to_owned(),
+            bound_command_id: bound.map(str::to_owned),
+            links,
+        }
+    }
+
+    #[test]
+    fn bank_statement_bind_replay_requires_bound_state_and_exact_key() {
+        let links = vec![bank_link("link-1", "bound")];
+        assert!(bank_statement_bind_replay(
+            &bank_set("bound", Some("key-1"), links.clone()),
+            "key-1"
+        ));
+        for (state, bound) in [
+            ("bound", Some("key-other")),
+            ("bound", None),
+            ("draft", Some("key-1")),
+            ("closed", Some("key-1")),
+        ] {
+            assert!(
+                !bank_statement_bind_replay(&bank_set(state, bound, links.clone()), "key-1"),
+                "{state}/{bound:?} must not replay"
+            );
+        }
+    }
+
+    #[test]
+    fn bank_statement_bound_manifest_keeps_only_complete_bound_links() {
+        let set = bank_set(
+            "bound",
+            Some("key-1"),
+            vec![
+                bank_link("link-1", "bound"),
+                bank_link("link-2", "withdrawn"),
+                bank_link("link-3", "bound"),
+            ],
+        );
+        let manifest = bank_statement_bound_manifest(&set).expect("complete bound manifest");
+        assert_eq!(manifest.len(), 2);
+        assert_eq!(manifest[0].link_id, "link-1");
+        assert_eq!(manifest[0].source_id, "src-1");
+        assert_eq!(manifest[0].purpose_key, "bank_statement");
+        assert_eq!(manifest[0].checksum_sha256, "a".repeat(64));
+        assert_eq!(manifest[0].media_type, "application/pdf");
+        assert_eq!(manifest[0].bytes, 10);
+        assert_eq!(manifest[1].link_id, "link-3");
+    }
+
+    #[test]
+    fn bank_statement_bound_manifest_fails_closed() {
+        let mut incomplete = bank_link("link-1", "bound");
+        incomplete.source_id = None;
+        assert!(bank_statement_bound_manifest(&bank_set(
+            "bound",
+            Some("key-1"),
+            vec![incomplete],
+        ))
+        .is_none());
+        assert!(bank_statement_bound_manifest(&bank_set(
+            "bound",
+            Some("key-1"),
+            vec![bank_link("link-1", "draft")],
+        ))
+        .is_none());
+        let mut wrong = bank_set("bound", Some("key-1"), vec![bank_link("link-1", "bound")]);
+        wrong.purpose_key = "invoice_document".to_owned();
+        assert!(bank_statement_bound_manifest(&wrong).is_none());
+        let mut wrong = bank_set("bound", Some("key-1"), vec![bank_link("link-1", "bound")]);
+        wrong.component_kind = "action".to_owned();
+        assert!(bank_statement_bound_manifest(&wrong).is_none());
+    }
+
+    #[test]
+    fn reserve_storage_policy_snapshot_keeps_explicit_limits() {
+        let company = CompanyId::new("co-1").unwrap();
+        let unlimited = reserve_snapshot(&company, None).unwrap();
+        assert_eq!(unlimited.len(), 1);
+        assert!(unlimited.contains_company("co-1"));
+        assert!(!unlimited.contains_company("co-2"));
+        assert_eq!(unlimited.limit("co-1"), None);
+        let zero = reserve_snapshot(&company, Some(0)).unwrap();
+        assert!(zero.contains_company("co-1"));
+        assert_eq!(zero.limit("co-1"), Some(0));
+        let capped = reserve_snapshot(&company, Some(42)).unwrap();
+        assert!(capped.contains_company("co-1"));
+        assert_eq!(capped.limit("co-1"), Some(42));
+    }
+
+    async fn bank_pg_setup(pool: &super::DatabasePool) {
+        use erpx_platform_runtime_server::public::postgres::{
+            MigrationTrack, load_migrations, migrate_database,
+        };
+        let migrations = load_migrations(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../migrations/postgres"),
+            MigrationTrack::HoldingWrite,
+        )
+        .await
+        .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,closing_fx_rate_micros,base_closing_minor,source_hash,version,imported_by,created_at) \
+             VALUES('statement-1','company','bank-1','ST-1','2026-11-23',0,10,1000000,10,repeat('a',64),3,'user-1',1000),\
+             ('statement-2','company','bank-1','ST-2','2026-11-24',10,20,1000000,20,repeat('b',64),3,'user-1',1000);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) \
+             VALUES('upload-1','finance_bank_statement','statement-1','bank_statement','proof.pdf','application/pdf',10,'stage-1','ready','user-1',4102444800000,1000,1000),\
+             ('upload-2','finance_bank_statement','statement-2','bank_statement','proof2.pdf','application/pdf',10,'stage-2','ready','user-1',4102444800000,1000,1000);\
+             INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) \
+             VALUES('source-1','upload-1','finance_bank_statement','statement-1','bank_statement','object-1',1,'proof.pdf','application/pdf',10,repeat('a',64),'user-1',1000,'company','application/pdf','available',1000,1000),\
+             ('source-2','upload-2','finance_bank_statement','statement-2','bank_statement','object-2',1,'proof2.pdf','application/pdf',10,repeat('b',64),'user-1',1000,'company','application/pdf','available',1000,1000);\
+             INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-1','company','finance_bank_statement','statement-1','record','bank_statement',3,1,'internal','{}',1,10,'draft','user-1',1000,1000),\
+             ('set-2','company','finance_bank_statement','statement-2','record','bank_statement',3,1,'internal','{}',1,10,'draft','user-1',1000,1000);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) \
+             VALUES('link-1','set-1','source-1','draft','user-1',1000,4102444800000),\
+             ('link-2','set-2','source-2','draft','user-1',1000,4102444800000);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    struct BankPgBind {
+        actor: erpx_files_server::public::finance_attachment_command::FinanceAttachmentActor,
+        key: erpx_platform_shared_server::public::CommandKey,
+        company: String,
+        target_id: String,
+        link_id: String,
+    }
+
+    impl BankPgBind {
+        fn new(target_id: &str, link_id: &str, key: &str, permissions: Vec<String>) -> Self {
+            Self {
+                actor: erpx_files_server::public::finance_attachment_command::FinanceAttachmentActor {
+                    user_id: "user-1".into(),
+                    assignment_id: "grant-1".into(),
+                    company_id: "company".into(),
+                    role: "finance_writer".into(),
+                    scope_kind: "company".into(),
+                    permissions,
+                },
+                key: erpx_platform_shared_server::public::CommandKey::new(key).unwrap(),
+                company: "company".into(),
+                target_id: target_id.into(),
+                link_id: link_id.into(),
+            }
+        }
+
+        fn view(&self, now: i64) -> erpx_files_server::public::finance_attachment_command::FinanceAttachmentCommand<'_> {
+            erpx_files_server::public::finance_attachment_command::FinanceAttachmentCommand {
+                actor: &self.actor,
+                command: &self.key,
+                company_id: &self.company,
+                target_type: BANK_STATEMENT_TARGET,
+                target_id: &self.target_id,
+                expected_version: 3,
+                link_ids: std::slice::from_ref(&self.link_id),
+                now,
+            }
+        }
+    }
+
+    async fn bank_pg_run<T, F>(
+        pool: &super::DatabasePool,
+        work: F,
+    ) -> Result<T, super::PgTransactionError<BusinessError>>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(&'a mut sqlx::PgConnection) -> super::PgWorkFuture<'a, T, BusinessError> + Send,
+    {
+        super::PgUnitOfWork::new(pool.clone())
+            .run_once::<T, BusinessError, _>(super::TransactionOptions::default(), work)
+            .await
+    }
+
+    fn bank_pg_denied<T: std::fmt::Debug>(result: &Result<T, super::PgTransactionError<BusinessError>>) -> &'static str {
+        match result {
+            Err(super::PgTransactionError::Business(error)) => error.code,
+            _ => panic!("expected an owner denial, got {result:?}"),
+        }
+    }
+
+    async fn bank_pg_count(pool: &super::DatabasePool, query: &'static str) -> i64 {
+        sqlx::query_scalar(query)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bank_statement_bind_commits_replays_and_rolls_back_denials_over_postgres() {
+        fixture::with_database(2, |pool| async move {
+            use erpx_files_server::public::finance_attachment_command::execute_on_unit;
+            use sqlx::Row;
+            bank_pg_setup(&pool).await;
+            let company = CompanyId::new("company").unwrap();
+            let key1 = "bank-statement-bind-0001";
+            let key2 = "bank-statement-bind-0002";
+            let key3 = "bank-statement-bind-0003";
+            let key4 = "bank-statement-bind-0004";
+
+            let happy = bank_pg_run(&pool, {
+                let company = company.clone();
+                let bind = BankPgBind::new("statement-1", "link-1", key1, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        let source = erpx_files_server::public::field_visit_bind::read_generic_bind_set(c, &company, "set-1").await?;
+                        let set = source.data();
+                        if !bank_statement_content_fence(&set.target_type, &set.purpose_key, &set.component_kind)
+                            || set.expected_version != 3
+                        {
+                            return Err(bank_statement_bind_changed().into());
+                        }
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(500))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(happy.set_id, "set-1");
+            assert_eq!(happy.link_ids, ["link-1"]);
+            assert_eq!(happy.version, 4);
+            assert!(happy.changed);
+            assert!(!happy.replay);
+            assert_eq!(happy.command_id, key1);
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await, 4);
+            let set = sqlx::query("SELECT state,bound_at,bound_command_id FROM attachment_sets WHERE id='set-1'")
+                .fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(set.get::<String, _>("state"), "bound");
+            assert_eq!(set.get::<i64, _>("bound_at"), 500);
+            assert_eq!(set.get::<String, _>("bound_command_id"), key1);
+            let link = sqlx::query("SELECT state,binding_type,binding_id FROM attachment_links WHERE id='link-1'")
+                .fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(link.get::<String, _>("state"), "bound");
+            assert_eq!(link.get::<String, _>("binding_type"), "record_document");
+            assert_eq!(link.get::<String, _>("binding_id"), "statement-1");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1, "command_receipts receipt");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1, "audit_events receipt");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox_events WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1, "outbox_events receipt");
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-1' AND action='set.bound'").await, 1);
+
+            let replay = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-1", "link-1", key1, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(501))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await
+            .unwrap();
+            assert!(replay.replay);
+            assert_eq!(replay.version, 4);
+            assert_eq!(replay.command_id, key1);
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await, 4);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1);
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-1' AND action='set.bound'").await, 1);
+
+            let wrong_key = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-1", "link-1", key2, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(502))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await;
+            assert_eq!(bank_pg_denied(&wrong_key), "ATTACHMENT_BINDING_CHANGED");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key2).fetch_one(pool.raw()).await.unwrap(), 0);
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await, 4);
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT bound_command_id FROM attachment_sets WHERE id='set-1'").fetch_one(pool.raw()).await.unwrap(), key1);
+
+            let denied = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-2", "link-2", key3, vec![]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(500))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await;
+            assert_eq!(bank_pg_denied(&denied), "PERMISSION_REQUIRED");
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-2'").await, 3);
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_sets WHERE id='set-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_links WHERE id='link-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key3).fetch_one(pool.raw()).await.unwrap(), 0);
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-2'").await, 0);
+
+            let rollback: Result<(), super::PgTransactionError<BusinessError>> = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-2", "link-2", key4, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(500))
+                            .await
+                            .map_err(super::PgTransactionError::Business)?;
+                        Err(BusinessError::new(FailureKind::Conflict, "FORCED_ROLLBACK", "Caller aborts this unit.").into())
+                    })
+                }
+            })
+            .await;
+            assert_eq!(bank_pg_denied(&rollback), "FORCED_ROLLBACK");
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-2'").await, 3);
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_sets WHERE id='set-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_links WHERE id='link-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key4).fetch_one(pool.raw()).await.unwrap(), 0);
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-2'").await, 0);
+        })
+        .await;
     }
 }

@@ -9,16 +9,13 @@
 //! three facts stay composition responsibilities behind
 //! [`ExecutiveEventsBackend`]; this router mints no session and executes
 //! no SQL. The lead mounts it beside the collaboration report router.
-use crate::application::executive_events::{
-    EventsActor, ExecutiveEventsPort, ReportAccessView, tick,
-};
+use crate::application::executive_events::{EventsActor, ExecutiveEventsPort, tick};
 use crate::domain::executive_events::{MAX_STREAM_MS, TICK_MS, terminal_frame};
 use crate::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::Body, get, header, json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -191,8 +188,9 @@ async fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::executive_events::ExecutiveEventsFuture;
+    use crate::application::executive_events::{ExecutiveEventsFuture, ReportAccessView};
     use crate::domain::executive_events::revision_hash;
+    use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]

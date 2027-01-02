@@ -1,10 +1,13 @@
 //! Unbounded JavaScript-compatible quantity preparation for the Records
 //! requestQuotationSource item map. This is not a full source or authority.
+#[cfg(test)]
 use erpx_procurement_server::public::rfq_request_allocations::RfqRequestAllocation;
+#[cfg(test)]
 use erpx_workflow_server::public::source_ordered_json::{
     SourceOrderedJson, SourceOrderedObject, SourceOrderedObjectValue,
 };
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RfqQuantityError {
     JsonSyntax,
@@ -20,9 +23,11 @@ pub(crate) enum RfqQuantityError {
     QuantityNonpositive,
 }
 
+#[cfg(test)]
 fn whitespace(c: u16) -> bool {
     matches!(c,0x09..=0x0d|0x20|0xa0|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
 }
+#[cfg(test)]
 fn decimal_quantity(raw: &[u16]) -> Result<i64, RfqQuantityError> {
     use RfqQuantityError::*;
     let start = raw
@@ -88,6 +93,7 @@ fn decimal_quantity(raw: &[u16]) -> Result<i64, RfqQuantityError> {
 /// Call at the original `detail.items.map` point, after all earlier owner
 /// reads, access checks and allocation SQL have completed. Errors preserve
 /// the distinction needed by the eventual JavaScript-compatible HTTP bridge.
+#[cfg(test)]
 pub(crate) fn rfq_quotation_quantities(items_json: &str) -> Result<Vec<i64>, RfqQuantityError> {
     use RfqQuantityError::*;
     let data = SourceOrderedJson::parse(items_json).map_err(|_| JsonSyntax)?;
@@ -113,6 +119,7 @@ pub(crate) fn rfq_quotation_quantities(items_json: &str) -> Result<Vec<i64>, Rfq
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
 pub(crate) struct RfqQuantityAllocation {
     pub requested_milli: i64,
     pub allocated_milli: f64,
@@ -121,6 +128,7 @@ pub(crate) struct RfqQuantityAllocation {
 /// Apply the source's Number(ordinal)/Number(sum) and Map overwrite semantics.
 /// Allocation rows must be the exact result of Procurement's original query;
 /// PostgreSQL NUMERIC text has no NaN because it is a sum of bigint values.
+#[cfg(test)]
 pub(crate) fn rfq_quotation_allocation_amounts(
     quantities: &[i64],
     rows: &[RfqRequestAllocation],
@@ -150,12 +158,14 @@ pub(crate) fn rfq_quotation_allocation_amounts(
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(crate) enum RfqItemMapError {
     Quantity(RfqQuantityError),
     AllocationNumber,
     DatabaseNumberOutOfRange,
     CodecInvariant,
 }
+#[cfg(test)]
 pub(crate) struct RfqMappedItems {
     /// Complete JSON payload in JavaScript object property order, not a
     /// selected-fields projection. JSON.stringify number semantics apply.
@@ -166,6 +176,7 @@ pub(crate) struct RfqMappedItems {
 /// Keeps the JavaScript type/value needed for a strict string comparison
 /// before JSON.stringify turns non-finite numbers into null. Object/array
 /// contents remain in the original source and cannot equal a string.
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(crate) enum RfqEffectiveUnit {
     String(Vec<u16>),
@@ -174,6 +185,7 @@ pub(crate) enum RfqEffectiveUnit {
     Array,
     Object,
 }
+#[cfg(test)]
 impl RfqMappedItems {
     pub(crate) fn equivalent(&self, other: &Self) -> bool {
         self.json == other.json
@@ -193,6 +205,7 @@ impl RfqMappedItems {
 /// Preserve the complete own-field spread, including UTF-16 property keys,
 /// then apply unit and allocation overrides in the original insertion slots.
 /// This does not perform access, scope, source fencing or a route cutover.
+#[cfg(test)]
 pub(crate) fn rfq_quotation_items_json(
     items_json: &str,
     rows: &[RfqRequestAllocation],

@@ -226,9 +226,9 @@ impl PlannedCountCommandEvidence {
         let receipt = serde_json::json!({"command_id":self.key,"operation":self.operation,"actor_id":self.actor,"request_hash":self.hash,"record_id":self.record,"result_json":self.result,"created_at":self.now,"authority_json":self.authority});
         let audit_expected = serde_json::json!({"id":audit,"command_id":self.key,"actor_id":self.actor,"assignment_id":self.assignment,"action":self.operation,"record_type":self.aggregate,"record_id":self.record,"record_version":self.version,"purpose":self.operation,"created_at":self.now,"authority_json":self.authority});
         let outbox_expected = serde_json::json!({"id":outbox,"command_id":self.key,"event_type":self.operation,"aggregate_type":self.aggregate,"aggregate_id":self.record,"aggregate_version":self.version,"payload_json":self.payload,"created_at":self.now,"published_at":null,"claim_until":null,"attempts":0,"processed_at":null,"next_attempt_at":0,"lease_token":null,"last_error":null,"dead_letter_at":null});
-        let r:Option<String>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN to_jsonb(r)::text END FROM command_receipts r WHERE command_id=$1").bind(&self.key).bind(receipt).fetch_optional(&mut *c).await?.flatten();
-        let a:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(a)::text)<=2097152 AND to_jsonb(a)=$2::jsonb THEN to_jsonb(a)::text END FROM audit_events a WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(audit_expected).fetch_all(&mut *c).await?;
-        let o:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN octet_length(to_jsonb(o)::text)<=2097152 AND to_jsonb(o)=$2::jsonb THEN to_jsonb(o)::text END FROM outbox_events o WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(outbox_expected).fetch_all(c).await?;
+        let r:Option<String>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(r)::text)<=2097152 AND to_jsonb(r)=$2::jsonb THEN to_jsonb(r)::text END FROM command_receipts r WHERE command_id=$1").bind(&self.key).bind(receipt).fetch_optional(&mut *c).await?.flatten();
+        let a:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(a)::text)<=2097152 AND to_jsonb(a)=$2::jsonb THEN to_jsonb(a)::text END FROM audit_events a WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(audit_expected).fetch_all(&mut *c).await?;
+        let o:Vec<Option<String>>=sqlx::query_scalar("SELECT CASE WHEN char_length(to_jsonb(o)::text)<=2097152 AND to_jsonb(o)=$2::jsonb THEN to_jsonb(o)::text END FROM outbox_events o WHERE command_id=$1 ORDER BY id LIMIT 2").bind(&self.key).bind(outbox_expected).fetch_all(c).await?;
         if a.len() != 1 || o.len() != 1 {
             return Err(changed());
         }
@@ -348,19 +348,19 @@ pub async fn verify_historical_count_command(
     };
     let ok: bool = sqlx::query_scalar(r#"
       SELECT EXISTS(SELECT 1 FROM command_receipts r WHERE r.command_id=$1
-        AND octet_length(to_jsonb(r)::text)<=2097152 AND r.operation=$2 AND r.record_id=$3
+        AND char_length(to_jsonb(r)::text)<=2097152 AND r.operation=$2 AND r.record_id=$3
         AND r.actor_id=$4 AND r.request_hash=$5 AND (r.authority_json::jsonb - 'iam')=($6::text::jsonb - 'iam')
         AND r.result_json::jsonb=$7::jsonb AND r.created_at BETWEEN 0 AND 9007199254740991
         AND (SELECT count(*) FROM audit_events a WHERE a.command_id=$1)=1
-        AND EXISTS(SELECT 1 FROM audit_events a WHERE a.command_id=$1 AND octet_length(to_jsonb(a)::text)<=2097152
+        AND EXISTS(SELECT 1 FROM audit_events a WHERE a.command_id=$1 AND char_length(to_jsonb(a)::text)<=2097152
           AND a.actor_id=$4 AND a.assignment_id=$8 AND a.action=$2 AND a.record_type=$9
           AND a.record_id=$3 AND a.record_version=$10 AND a.purpose=$2 AND a.authority_json=r.authority_json AND a.created_at=r.created_at)
         AND (SELECT count(*) FROM outbox_events o WHERE o.command_id=$1)=1
-        AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.command_id=$1 AND octet_length(to_jsonb(o)::text)<=2097152
+        AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.command_id=$1 AND char_length(to_jsonb(o)::text)<=2097152
           AND o.event_type=$2 AND o.aggregate_type=$9 AND o.aggregate_id=$3 AND o.aggregate_version=$10
           AND o.payload_json::jsonb=jsonb_set($11::text::jsonb,'{authority}',r.authority_json::jsonb - ARRAY['companyId','branchId','departmentId','scopeKind','scopeNodeId']) AND o.created_at=r.created_at)
         AND (SELECT count(*) FROM flow_events f WHERE f.command_id=$1)=1
-        AND EXISTS(SELECT 1 FROM flow_events f WHERE f.command_id=$1 AND octet_length(to_jsonb(f)::text)<=2097152
+        AND EXISTS(SELECT 1 FROM flow_events f WHERE f.command_id=$1 AND char_length(to_jsonb(f)::text)<=2097152
           AND f.company_id=$12 AND f.kind='stock_count' AND f.record_id=$3 AND f.action=$13
           AND f.created_at BETWEEN 0 AND 9007199254740991 AND f.actor_user_id=$4 AND (CASE WHEN $13='assign' THEN left(f.reason,length($14)+3)=$14||' → ' AND length(f.reason)>length($14)+3 ELSE f.reason=$14 END) AND f.record_version=$10
           AND CASE $13
@@ -374,7 +374,7 @@ pub async fn verify_historical_count_command(
           AND f.next_step_key IS NOT DISTINCT FROM $16::text
           AND ($13 NOT IN ('assign','post','reject','cancel') OR f.next_user_id IS NULL))
         AND (SELECT count(*) FROM decision_evidence d WHERE d.command_id=$1)=CASE WHEN $17 THEN 1 ELSE 0 END
-        AND (NOT $17 OR EXISTS(SELECT 1 FROM decision_evidence d WHERE d.command_id=$1 AND octet_length(to_jsonb(d)::text)<=2097152
+        AND (NOT $17 OR EXISTS(SELECT 1 FROM decision_evidence d WHERE d.command_id=$1 AND char_length(to_jsonb(d)::text)<=2097152
           AND d.record_id=$3 AND d.action=$2 AND d.actor_id=$4 AND d.assignment_id=$8
           AND d.created_at BETWEEN 0 AND 9007199254740991 AND d.reviewed_version=$10-1 AND d.authority_json=r.authority_json AND d.input_digest ~ '^[0-9a-f]{64}$')))
     "#).bind(&request.key).bind(&request.operation).bind(&request.record_id).bind(actor.user_id.as_str()).bind(hash)
@@ -416,15 +416,15 @@ async fn verify_historical_count_revision(
     )?;
     let ok: bool = sqlx::query_scalar(r#"
       SELECT EXISTS(SELECT 1 FROM command_receipts r WHERE r.command_id=$1
-        AND octet_length(to_jsonb(r)::text)<=2097152 AND r.operation='inventory.count.update' AND r.record_id=$2
+        AND char_length(to_jsonb(r)::text)<=2097152 AND r.operation='inventory.count.update' AND r.record_id=$2
         AND r.actor_id=$3 AND r.request_hash=$4 AND (r.authority_json::jsonb - 'iam')=($5::text::jsonb - 'iam')
         AND r.result_json::jsonb=$6::jsonb AND r.created_at BETWEEN 0 AND 9007199254740991
         AND (SELECT count(*) FROM audit_events a WHERE a.command_id=$1)=1
-        AND EXISTS(SELECT 1 FROM audit_events a WHERE a.command_id=$1 AND octet_length(to_jsonb(a)::text)<=2097152
+        AND EXISTS(SELECT 1 FROM audit_events a WHERE a.command_id=$1 AND char_length(to_jsonb(a)::text)<=2097152
           AND a.actor_id=$3 AND a.assignment_id=$7 AND a.action='inventory.count.update' AND a.record_type='inventory_count'
           AND a.record_id=$2 AND a.record_version=$8 AND a.purpose='inventory.count.update' AND a.authority_json=r.authority_json AND a.created_at=r.created_at)
         AND (SELECT count(*) FROM outbox_events o WHERE o.command_id=$1)=1
-        AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.command_id=$1 AND octet_length(to_jsonb(o)::text)<=2097152
+        AND EXISTS(SELECT 1 FROM outbox_events o WHERE o.command_id=$1 AND char_length(to_jsonb(o)::text)<=2097152
           AND o.event_type='inventory.count.update' AND o.aggregate_type='inventory_count' AND o.aggregate_id=$2 AND o.aggregate_version=$8
           AND o.payload_json::jsonb=jsonb_set($9::text::jsonb,'{authority}',r.authority_json::jsonb - ARRAY['companyId','branchId','departmentId','scopeKind','scopeNodeId']) AND o.created_at=r.created_at)
         AND NOT EXISTS(SELECT 1 FROM flow_events f WHERE f.command_id=$1)

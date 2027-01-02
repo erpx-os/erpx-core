@@ -240,7 +240,7 @@ pub async fn read_supply_inventory_package_obligations(
             })?;
     let mut facts = Vec::with_capacity(rows.len());
     for (kind, id, fact, pending) in rows {
-        if kind.is_empty() || kind.len() > 64 || id.is_empty() || id.len() > 400 {
+        if kind.is_empty() || kind.chars().count() > 64 || id.is_empty() || id.chars().count() > 400 {
             return Err(invalid(
                 "SUPPLY_INVENTORY_PACKAGE_OBLIGATION_INVALID",
                 "The Supply inventory obligation source is unavailable.",

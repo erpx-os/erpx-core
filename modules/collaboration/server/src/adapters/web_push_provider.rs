@@ -118,8 +118,8 @@ pub fn push_data_key(value: &str) -> Result<[u8; 32], Error> {
 /// `JSON.stringify` plaintext of a subscription in Zod output key order
 /// (`endpoint`, then `keys.p256dh`, `keys.auth`), lone units escaped.
 fn subscription_plaintext(endpoint: &JsString, p256dh: &str, auth: &str) -> String {
-    let p256dh = JsString::from_str(p256dh);
-    let auth = JsString::from_str(auth);
+    let p256dh = JsString::from_text(p256dh);
+    let auth = JsString::from_text(auth);
     format!(
         "{{\"endpoint\":{},\"keys\":{{\"p256dh\":{},\"auth\":{}}}}}",
         stringify_js_string(endpoint.units()),
@@ -159,7 +159,7 @@ pub fn seal_subscription(
     data_key: &[u8; 32],
     subscription: &PushSubscription,
 ) -> Result<String, Error> {
-    let endpoint = JsString::from_str(&subscription.endpoint);
+    let endpoint = JsString::from_text(&subscription.endpoint);
     let clear = subscription_plaintext(
         &endpoint,
         &subscription.keys.p256dh,

@@ -16,7 +16,8 @@
 use crate::finance_journal_actor::command_actor;
 use crate::http_scope::BusinessScopeSlugs;
 use crate::inventory_count_commands::{
-    execute_initial_count_transition_on_connection, initial_count_transition_replayed,
+    InitialTransitionArgs, execute_initial_count_transition_on_connection,
+    initial_count_transition_replayed,
 };
 use crate::inventory_initial_physical_reads::{
     FlowParticipants, InitialPurchasedAccess, flow_company_admin, flow_participants,
@@ -42,12 +43,15 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::counts::{
     lock_count_sources, lock_count_transition_guard_sources,
 };
-use erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort;
+use erpx_inventory_server::public::marked_count_authority::{
+    MarkedCountKind, PgMarkedCountAuthorityPort,
+};
 use erpx_inventory_server::public::native_initial_physical_commands::{
-    CountActionInput, FlowAssignInput, InitialActionHttpFuture, InitialActionHttpRequest,
-    InitialCommandFlowPort, InitialCommandTransitionPort, InitialFlowAssignHttpRequest,
-    InventoryInitialPhysicalCommandHttpBackend, action_operation,
-    action_permission, assign_initial_physical_flow_pg, transition_initial_physical_pg,
+    AssignCtx, CountActionInput, FlowAssignInput, InitialActionHttpFuture,
+    InitialActionHttpRequest, InitialCommandFlowPort, InitialCommandTransitionPort,
+    InitialFlowAssignHttpRequest, InventoryInitialPhysicalCommandHttpBackend, TransitionCtx,
+    action_operation, action_permission, assign_initial_physical_flow_pg,
+    transition_initial_physical_pg,
     unavailable as command_unavailable,
 };
 use erpx_inventory_server::public::native_initial_physical_reads::{
@@ -111,7 +115,7 @@ fn next_id() -> String {
 }
 
 #[derive(Clone)]
-struct InitialCommandSources;
+pub(crate) struct InitialCommandSources;
 
 impl HoldingWorkSourcePreparation for InitialCommandSources {
     fn prepare<'c>(
@@ -165,16 +169,16 @@ impl<C: Clock + Sync + Send> InitialCommandTransitionPort for InitialTransitionP
             if operation != action_operation(self.action) {
                 return Err(command_unavailable().into());
             }
-            initial_count_transition_replayed(
+            initial_count_transition_replayed(InitialTransitionArgs {
                 connection,
-                self.current,
-                self.company.clone(),
-                self.clock.as_ref(),
+                current: self.current,
+                company: self.company.clone(),
+                clock: self.clock.as_ref(),
                 key,
-                count_id,
-                self.action,
-                &self.input,
-            )
+                id: count_id,
+                action: self.action,
+                input: &self.input,
+            })
             .await
         })
     }
@@ -189,16 +193,16 @@ impl<C: Clock + Sync + Send> InitialCommandTransitionPort for InitialTransitionP
         key: &'a str,
     ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
         Box::pin(async move {
-            let outcome = execute_initial_count_transition_on_connection(
+            let outcome = execute_initial_count_transition_on_connection(InitialTransitionArgs {
                 connection,
-                self.current,
-                self.company.clone(),
-                self.clock.as_ref(),
+                current: self.current,
+                company: self.company.clone(),
+                clock: self.clock.as_ref(),
                 key,
-                count_id,
+                id: count_id,
                 action,
                 input,
-            )
+            })
             .await?;
             serde_json::from_str(outcome.as_str())
                 .map_err(|_| PgTransactionError::Business(command_unavailable()))
@@ -405,7 +409,7 @@ impl PgOwnerCommandEffects for FlowAssignEffects<'_, '_> {
             )?,
             event_scope: Some(CommandEventScope {
                 company_id: CompanyId::new(&record.company_id)?,
-                branch_id: CommandField::Value(record.branch_id.clone().into()),
+                branch_id: CommandField::Value(record.branch_id.clone()),
                 department_id: CommandField::Null,
             }),
         };
@@ -484,6 +488,7 @@ impl PgOwnerCommandEffects for FlowAssignEffects<'_, '_> {
 /// Flow port: retained replay probe (`RD_COMMAND_REPLAY` binds) plus
 /// the sales `flow.assign` ledger unit above.
 struct InitialFlowPortImpl<'a, C> {
+    kind: MarkedCountKind,
     current: &'a AuthorizedWorkContext,
     clock: Arc<C>,
     holding: HoldingId,
@@ -538,6 +543,7 @@ impl<C: Clock + Sync + Send> InitialCommandFlowPort for InitialFlowPortImpl<'_, 
                 flow_participants(connection, self.current, &record, &basis_view, now).await?;
             let company_admin = flow_company_admin(connection, self.current, now).await?;
             let allowed = flow_purchase_allowed(
+                self.kind,
                 connection,
                 &record,
                 self.holding.clone(),
@@ -558,7 +564,7 @@ impl<C: Clock + Sync + Send> InitialCommandFlowPort for InitialFlowPortImpl<'_, 
                 connection,
                 &CompanyId::new(&record.company_id)
                     .map_err(|_| PgTransactionError::Business(command_unavailable()))?,
-                &[actor.user_id.clone()],
+                std::slice::from_ref(&actor.user_id),
             )
             .await?;
             let actor_name = names
@@ -696,7 +702,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         }
     }
 
-    fn proof_and_workspace(
+    pub(crate) fn proof_and_workspace(
         &self,
         headers: &HeaderMap,
     ) -> Result<(DeviceProof, CapturedHoldingMutation, CompanyId), BusinessError> {
@@ -719,8 +725,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         Ok((inbound.into_proof(), captured, company))
     }
 
-    async fn execute_transition(
+    pub(crate) async fn execute_transition(
         &self,
+        kind: MarkedCountKind,
         host: &str,
         headers: &HeaderMap,
         id: String,
@@ -782,8 +789,20 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                             input: input.clone(),
                         };
                         transition_initial_physical_pg(
-                            connection, &actor, &id, action, &input, &key, now, &facts, &marked,
-                            &sources, &port,
+                            connection,
+                            &actor,
+                            &id,
+                            action,
+                            &input,
+                            TransitionCtx {
+                                kind,
+                                key: &key,
+                                now,
+                                facts: &facts,
+                                authority: &marked,
+                                sources: &sources,
+                                transitions: &port,
+                            },
                         )
                         .await
                     })
@@ -793,8 +812,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
             .map_err(business)
     }
 
-    async fn execute_assign(
+    pub(crate) async fn execute_assign(
         &self,
+        kind: MarkedCountKind,
         host: &str,
         headers: &HeaderMap,
         id: String,
@@ -843,13 +863,25 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                         };
                         let marked = PgMarkedCountAuthorityPort::new();
                         let port = InitialFlowPortImpl {
+                            kind,
                             current,
                             clock: clock.clone(),
                             holding: holding.clone(),
                             catalogue: catalogue.clone(),
                         };
                         assign_initial_physical_flow_pg(
-                            connection, &actor, &id, &input, &key, now, &facts, &marked, &port,
+                            connection,
+                            &actor,
+                            &id,
+                            &input,
+                            AssignCtx {
+                                kind,
+                                key: &key,
+                                now,
+                                facts: &facts,
+                                authority: &marked,
+                                flows: &port,
+                            },
                         )
                         .await
                     })
@@ -860,6 +892,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
     }
 }
 
+#[cfg(feature = "private-field-api")]
 impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C> {
     /// POS Flow assignment (`assignPosInitialPhysicalStockCountFlow`):
     /// identical unit, purpose derivation and workflow assign as the
@@ -872,7 +905,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         input: FlowAssignInput,
         key: String,
     ) -> Result<serde_json::Value, BusinessError> {
-        self.execute_assign(host, headers, id, input, key).await
+        self.execute_assign(MarkedCountKind::Pos, host, headers, id, input, key)
+            .await
     }
 
     /// POS Count transition (`nativeStockCountTransition`): identical
@@ -887,7 +921,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         input: CountActionInput,
         key: String,
     ) -> Result<serde_json::Value, BusinessError> {
-        self.execute_transition(host, headers, id, action, input, key).await
+        self.execute_transition(MarkedCountKind::Pos, host, headers, id, action, input, key)
+            .await
     }
 }
 
@@ -900,6 +935,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandHttpBacken
     ) -> InitialActionHttpFuture<'a> {
         Box::pin(async move {
             self.execute_assign(
+                MarkedCountKind::Initial,
                 request.host,
                 request.headers,
                 request.id.to_owned(),
@@ -916,6 +952,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandHttpBacken
     ) -> InitialActionHttpFuture<'a> {
         Box::pin(async move {
             self.execute_transition(
+                MarkedCountKind::Initial,
                 request.host,
                 request.headers,
                 request.id.to_owned(),

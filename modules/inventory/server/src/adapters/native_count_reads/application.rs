@@ -502,9 +502,9 @@ pub async fn read_count_options_pg(
         return Err(invalid_request("INVENTORY_COUNT_READ_REQUEST_INVALID").into());
     }
     readable(actor)?;
-    Ok(options_port
+    options_port
         .count_options(connection, &actor.company_id, actor.branch_id.as_deref())
-        .await?)
+        .await
 }
 
 #[cfg(test)]

@@ -35,6 +35,9 @@ export type HoldingSelector = Readonly<{
   holdingId?: string;
   holdingSlug?: string;
   origin?: string;
+  companyId?: string;
+  userId?: string;
+  assignmentId?: string;
 }>;
 
 type Transport = (
@@ -233,10 +236,25 @@ function selectHolding(
   return found;
 }
 
+function actorHeaders(selector?: HoldingSelector): Record<string, string> {
+  const fail = () =>
+    unavailable('WORKFLOW_FAILED_METRICS_AUTHORITY_INVALID', 'The native Workflow WorkContext is unavailable.');
+  const bounded = (value: unknown): value is string =>
+    typeof value === 'string' && [...value].length > 0 && [...value].length <= 200;
+  if (!selector || !bounded(selector.companyId) || !bounded(selector.userId) || !bounded(selector.assignmentId))
+    return fail();
+  return {
+    'x-erpx-context-company': selector.companyId,
+    'x-erpx-context-user': selector.userId,
+    'x-erpx-context-assignment': selector.assignmentId,
+  };
+}
+
 /** Injectable multi-Holding client used by the contract test and the adapter. */
 function createFailedMetricsClient(cfg: NativeWorkflowLane32Config, transport: Transport) {
   return async function read(selector?: HoldingSelector): Promise<{ count: number }> {
     const holding = selectHolding(cfg, selector);
+    const actor = actorHeaders(selector);
     let response: { status: number; value: unknown };
     try {
       response = await transport(
@@ -249,6 +267,7 @@ function createFailedMetricsClient(cfg: NativeWorkflowLane32Config, transport: T
           origin: holding.origin,
           accept: 'application/json',
           'cache-control': 'no-cache',
+          ...actor,
         },
         cfg.timeoutMs,
       );

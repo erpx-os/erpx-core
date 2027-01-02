@@ -9,12 +9,16 @@ import { attachmentToolEnvironment } from "./runtime-tooling";
 import { writeJsonOutput } from "./json-output";
 import { assertTestPlacement } from "./layout";
 import { runDevelopmentTests } from "./development";
-import { cargoCaseResults, cargoChildEnvironment, cargoTargetInvocations } from './cargo';
+import { assertCargoBatchSuites, cargoBatchCommand, cargoBatchFailedResults, cargoBatchGroups, cargoBatchResults, cargoCaseResults, cargoChildEnvironment, cargoRunnerCommand, cargoTargetInvocations, type CargoBatchEntry } from './cargo';
 
 if (Bun.version !== "1.4.3") throw new Error("Tests require Bun 1.4.3.");
 const options = parseTestArguments(process.argv.slice(2));
 if (options.caseSelector && ["impact", "dev"].includes(options.command)) throw new Error("EXACT_CASE_SELECTION_NOT_AVAILABLE_FOR_IMPACT");
 if (options.command === "dev") process.exit(await runDevelopmentTests(options));
+const cargoBatchCount = options.forwarded.filter(arg => arg === "--batch").length;
+if (cargoBatchCount > 1) throw new Error("DUPLICATE_CARGO_BATCH");
+const cargoBatch = cargoBatchCount === 1;
+if (cargoBatch) options.forwarded = options.forwarded.filter(arg => arg !== "--batch");
 const catalogue = loadCatalogue();
 validateCatalogue(catalogue);
 assertTestPlacement(catalogue.suites);
@@ -60,6 +64,7 @@ if (options.command === "impact") {
   if (!suites.length) throw new Error("EMPTY_TEST_SELECTION");
   assertExplicitSelectionIncluded(options, suites);
 }
+if (cargoBatch) assertCargoBatchSuites(suites, options.command !== "impact" && !!(options.files?.length || options.suiteIds?.length || options.modules?.length || options.caseSelector));
 if (options.list) {
   const browserSelection = suites.some(suite => ["e2e", "journeys", "uat"].includes(suite.lane));
   if (options.json) writeJsonOutput(browserSelection ? { suites, ...(registeredCase ? { selectedCase: registeredCase } : {}), execution: { caseOrder: options.caseOrder ?? "forward", mode: "acceptance" } } : registeredCase ? { suites, selectedCase: registeredCase } : suites);
@@ -107,7 +112,7 @@ nativeServiceConfiguration();
 // its printed env matrix so native transports reach the leased databases
 // instead of the shared dev DB, and tears everything down afterwards.
 // Suites outside COMPOSITION_SUITES fail closed rather than running blind.
-const COMPOSITION_SUITES = ["inventory.transit.integration", "commercial.provider-legacy-grants.integration", "shared.work.native-snapshot.integration"];
+const COMPOSITION_SUITES = ["inventory.transit.integration", "commercial.provider-legacy-grants.integration", "shared.work.native-snapshot.integration", "files.rust-attachment-scan-postgres.integration"];
 type CompositionHandle = { child: ReturnType<typeof Bun.spawn>; env: Record<string, string> };
 async function startSuiteComposition(suite: string): Promise<CompositionHandle> {
   const child = Bun.spawn([process.execPath, resolve(root, "scripts/testing/boot-suite-composition.ts"), `--suite=${suite}`, "--serve"], {
@@ -253,13 +258,20 @@ for (const kind of ["unit", "integration", "provider"] as const) {
       || suite.id === "people_payroll.core.integration"
       || suite.id === "maintenance.maintenance-preventive.integration"
       || suite.id === "crm.crm.integration"
+      || suite.id === "crm.marketing-analytics.integration"
       || suite.id === "shared.executive.executive-canvas.integration"
       || suite.id === "marketing.marketing.integration"
       || suite.id === "finance.generic-payments.integration"
       || suite.id === "talent.talent.integration"
       || suite.id === "procurement.procurement-rfqs.integration"
-      || suite.id === "shared.ui.workspace-preferences.integration");
-    const integrationEnvironment = kind === "integration" ? { ...env, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
+      || suite.id === "pms.pms.integration"
+      || suite.id === "shared.ui.workspace-preferences.integration"
+      || suite.id === "shared.attachments.file-orphan-preservation.integration"
+      || suite.id === "shared.attachments.attachments-v2.integration"
+      || suite.id === "shared.attachments.crm-atomic-guard.integration");
+    const integrationBase = { ...env };
+    for (const name of ["ERPX_CLAMAV_PROVIDER", "ERPX_CLAMSCAN_BIN", "ERPX_CLAMD_SOCKET", "ERPX_CLAMAV_DATABASE_DIR", "ERPX_CLAMAV_VERSION"]) delete integrationBase[name];
+    const integrationEnvironment = kind === "integration" ? { ...integrationBase, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
     const childEnv = vitestChildEnvironment({ ...integrationEnvironment, ERPX_SELECTED_TEST_FILES: JSON.stringify(selectedFiles), ERPX_SELECTED_PROVIDER: kind === "provider" ? "1" : "0", ERPX_TEST_NAME_PATTERN: namePattern }, postgres);
     const exactPatternArgs = registeredCase?.runner === "vitest" ? ["--testNamePattern", exactNativeCasePattern(registeredCase.title)] : [];
     const exit = await execute([node, resolve(root, "node_modules/vitest/vitest.mjs"), "run", "--config", postgres ? "tests/config/vitest.integration.config.mts" : "tests/config/vitest.unit.config.mts", ...options.forwarded, ...exactPatternArgs, ...defaultReporter, "--reporter", resolve(root, "scripts/testing/required-cases-reporter.ts")], childEnv);
@@ -270,11 +282,60 @@ for (const kind of ["unit", "integration", "provider"] as const) {
   }
   if (laneExit !== 0) process.exit(laneExit);
 }
-for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
+const cargoCompositions = new Map<string, CompositionHandle>();
+let cargoExit: number | undefined, cargoError: unknown, teardownError: unknown, hasCargoError = false, hasTeardownError = false;
+try {
+if (cargoBatch) {
+  const entries: CargoBatchEntry[] = [];
+  for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
+    if (suite.lane === 'integration') databaseCredentials();
+    let composition = cargoCompositions.get(suite.id);
+    if (!composition && env.ERPX_TEST_NATIVE_COMPOSITION === "1" && suite.lane === "integration" && COMPOSITION_SUITES.includes(suite.id)) {
+      composition = await startSuiteComposition(suite.id);
+      cargoCompositions.set(suite.id, composition);
+    }
+    const cargoEnvironment = cargoChildEnvironment(suite, { ...env, ...(composition?.env ?? {}) });
+    for (const invocation of cargoTargetInvocations(suite, root, options.forwarded)) entries.push({ suite: suite.id, package: suite.cargo!.package, target: invocation.target, file: invocation.file, arguments: invocation.arguments, environment: cargoEnvironment });
+  }
+  groupLoop: for (const group of cargoBatchGroups(entries)) {
+    const child = Bun.spawn(cargoBatchCommand(root, group), { cwd: root, env: group.environment, stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
+    const onInt = () => child.kill('SIGINT'), onTerm = () => child.kill('SIGTERM');
+    process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
+    let output = '', exit: number;
+    try {
+      const reader = child.stdout.getReader(), decoder = new TextDecoder();
+      while (true) {
+        const { value, done } = await reader.read(); if (done) break;
+        process.stdout.write(value); output += decoder.decode(value, { stream: true });
+        if (output.length > 16 * 1024 * 1024) { child.kill('SIGTERM'); throw new Error('CARGO_TEST_OUTPUT_LIMIT'); }
+      }
+      output += decoder.decode(); exit = await child.exited;
+    } finally { process.off('SIGINT', onInt); process.off('SIGTERM', onTerm); }
+    let allResults: ReturnType<typeof cargoBatchResults>, batchError: unknown, hasBatchError = false;
+    try { allResults = cargoBatchResults(output, group); } catch (error) { batchError = error; hasBatchError = true; allResults = cargoBatchFailedResults(group); }
+    let failed: CargoBatchEntry | undefined;
+    for (const [index, entry] of group.entries.entries()) {
+      const results = allResults[index];
+      const receipt = { ...results, passed: exit === 0 && results.passed, suite: entry.suite, package: entry.package, target: entry.target, exitCode: exit };
+      const directory = resolve(root, '.scratch/dev/test-suites/cargo', new Date().toISOString().replace(/[:.]/g, '-'));
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      writeFileSync(resolve(directory, `${entry.suite}-${entry.target}.json`), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
+      if (!receipt.passed && !failed) failed = entry;
+    }
+    if (hasBatchError) throw batchError;
+    if (exit !== 0) { cargoExit = exit; break groupLoop; }
+    if (failed) throw new Error(`CARGO_REQUIRED_CASES_NOT_EXECUTED:${failed.suite}:${failed.target}`);
+  }
+} else suiteLoop: for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
   if (suite.lane === 'integration') databaseCredentials();
-  const cargoEnvironment=cargoChildEnvironment(suite,env);
+  let composition = cargoCompositions.get(suite.id);
+  if (!composition && env.ERPX_TEST_NATIVE_COMPOSITION === "1" && suite.lane === "integration" && COMPOSITION_SUITES.includes(suite.id)) {
+    composition = await startSuiteComposition(suite.id);
+    cargoCompositions.set(suite.id, composition);
+  }
+  const cargoEnvironment=cargoChildEnvironment(suite,{...env,...(composition?.env ?? {})});
   for (const invocation of cargoTargetInvocations(suite, root, options.forwarded)) {
-    const child = Bun.spawn(['cargo', ...invocation.arguments], { cwd: root, env: cargoEnvironment, stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
+    const child = Bun.spawn(cargoRunnerCommand(root, invocation.arguments), { cwd: root, env: cargoEnvironment, stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
     const onInt = () => child.kill('SIGINT'), onTerm = () => child.kill('SIGTERM');
     process.on('SIGINT', onInt); process.on('SIGTERM', onTerm);
     let output = '', exit: number;
@@ -292,10 +353,19 @@ for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
     const directory = resolve(root, '.scratch/dev/test-suites/cargo', new Date().toISOString().replace(/[:.]/g, '-'));
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeFileSync(resolve(directory, `${suite.id}-${invocation.target}.json`), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
-    if (exit !== 0) process.exit(exit);
+    if (exit !== 0) { cargoExit = exit; break suiteLoop; }
     if (!receipt.passed) throw new Error(`CARGO_REQUIRED_CASES_NOT_EXECUTED:${suite.id}:${invocation.target}`);
   }
 }
+} catch (error) {
+  cargoError = error; hasCargoError = true;
+}
+for (const handle of [...cargoCompositions.values()].reverse()) {
+  try { await stopSuiteComposition(handle); } catch (error) { if (!hasTeardownError) { teardownError = error; hasTeardownError = true; } }
+}
+if (hasCargoError) throw cargoError;
+if (hasTeardownError) throw teardownError;
+if (cargoExit !== undefined) process.exit(cargoExit);
 const browser = suites.filter(suite => ["e2e", "journeys", "uat"].includes(suite.lane));
 if (browser.length) {
   const exit = await execute([process.execPath, resolve(root, "scripts/testing/browser-runner.ts"), ...browser.flatMap(suite => ["--suite", suite.id]), ...options.forwarded, ...(options.caseSelector ? ["--case", options.caseSelector] : []), ...(options.caseOrder ? ["--case-order", options.caseOrder] : [])], env);

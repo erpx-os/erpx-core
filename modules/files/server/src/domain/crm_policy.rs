@@ -181,7 +181,7 @@ pub fn crm_permission_precheck(
     operation: Operation,
     kind: CrmTargetKind,
 ) -> Result<(), BusinessError> {
-    if actor.has_permission(&crm_required_permission(operation.is_read())) {
+    if actor.has_permission(crm_required_permission(operation.is_read())) {
         return Ok(());
     }
     Err(match kind {

@@ -24,6 +24,8 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, IdentifierSource, TimestampMillis,
 };
 use erpx_workflow_server::public::commands::*;
+use erpx_workflow_server::public::flow_command_target::FlowCommandTarget;
+use erpx_workflow_server::public::routing_attention::FlowKind;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use tokio::sync::Mutex;
@@ -242,6 +244,7 @@ impl<P: PgFinanceJournalReviewPolicy, C: Clock + Sync> PgCommandAuthority for Au
         disposition: CommandDisposition,
     ) -> Result<(), WorkflowError> {
         require_request(request, self.command, self.normalized).map_err(to_workflow)?;
+        require_journal_eligible_current(c, actor, self.command).await?;
         self.policy
             .lock()
             .await
@@ -756,6 +759,74 @@ fn require_actor(expected: &FinanceActor, actor: &CommandActor) -> Result<(), Er
     }
     Ok(())
 }
+fn journal_post_installed() -> InstalledActions {
+    InstalledActions::new([(FlowKind::Journal, "post".to_owned())])
+}
+fn journal_reverse_installed() -> InstalledActions {
+    InstalledActions::new([(FlowKind::Journal, "reverse".to_owned())])
+}
+fn eligibility_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "JOURNAL_REVIEW_SOURCE_CHANGED",
+        "The protected journal, period, accounts or retained ledger changed.",
+    )
+}
+fn journal_record_scope(company_id: Option<&str>) -> Result<CommandEventScope, BusinessError> {
+    let company_id = company_id
+        .filter(|value| !value.is_empty())
+        .ok_or_else(eligibility_changed)?;
+    Ok(CommandEventScope {
+        company_id: CompanyId::new(company_id)?,
+        branch_id: CommandField::Null,
+        department_id: CommandField::Null,
+    })
+}
+fn require_journal_eligible(
+    actor: &CommandActor,
+    scope: &CommandEventScope,
+    command: &JournalReviewCommand,
+) -> Result<(), BusinessError> {
+    match &command.input {
+        JournalReviewInput::Post { .. } => {
+            require_action_eligible(
+                actor,
+                scope,
+                &journal_post_installed(),
+                command.operation(),
+                command.journal_id.as_str(),
+                None,
+            )?;
+        }
+        JournalReviewInput::Reverse { .. } => {
+            require_target_eligible(
+                actor,
+                scope,
+                &journal_reverse_installed(),
+                &FlowCommandTarget {
+                    kind: "journal".to_owned(),
+                    id: command.journal_id.as_str().to_owned(),
+                    action: "reverse".to_owned(),
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+async fn require_journal_eligible_current(
+    c: &mut PgConnection,
+    actor: &CommandActor,
+    command: &JournalReviewCommand,
+) -> Result<(), WorkflowError> {
+    let company_id: Option<String> =
+        sqlx::query_scalar("SELECT company_id FROM finance_journals WHERE id=$1")
+            .bind(command.journal_id.as_str())
+            .fetch_optional(&mut *c)
+            .await?;
+    let scope =
+        journal_record_scope(company_id.as_deref()).map_err(PgTransactionError::Business)?;
+    require_journal_eligible(actor, &scope, command).map_err(PgTransactionError::Business)
+}
 fn decode_result(value: &CommandJson) -> Result<JournalReviewResult, Error> {
     let value: Value = serde_json::from_str(value.as_str()).map_err(|_| changed())?;
     let object = value.as_object().ok_or_else(changed)?;
@@ -826,3 +897,187 @@ pub use field_service_parts::{
     CurrentFieldServicePartsJournalTarget, FieldServicePartsJournalFacts,
     field_service_parts_journal_label, inspect_field_service_parts_journal_target,
 };
+
+#[cfg(test)]
+mod eligibility_tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CommandKey, RecordId, UserId};
+
+    fn actor_at(
+        company: &str,
+        scope_kind: &str,
+        node: Option<&str>,
+        branch: Option<&str>,
+        department: Option<&str>,
+    ) -> CommandActor {
+        CommandActor {
+            user_id: UserId::new("user-1").unwrap(),
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: "manager".to_owned(),
+            company_id: CompanyId::new(company).unwrap(),
+            branch_id: branch.map_or(CommandField::Omitted, |value| {
+                CommandField::Value(value.to_owned())
+            }),
+            department_id: department.map_or(CommandField::Omitted, |value| {
+                CommandField::Value(value.to_owned())
+            }),
+            authority: CommandField::Value(WorkAuthority {
+                session_id: "session-1".to_owned(),
+                revision: 1,
+                assignment_version: 1,
+            }),
+            iam: CommandField::Omitted,
+            assignment_scope_kind: scope_kind.to_owned(),
+            assignment_scope_node_id: node.map(str::to_owned),
+        }
+    }
+    fn post_command() -> JournalReviewCommand {
+        JournalReviewCommand {
+            key: CommandKey::new("journal-post-key-1").unwrap(),
+            journal_id: RecordId::new("journal-1").unwrap(),
+            input: JournalReviewInput::Post {
+                expected_version: 1,
+            },
+        }
+    }
+    fn reverse_command() -> JournalReviewCommand {
+        JournalReviewCommand {
+            key: CommandKey::new("journal-post-key-1").unwrap(),
+            journal_id: RecordId::new("journal-1").unwrap(),
+            input: JournalReviewInput::Reverse {
+                period_id: "period-2".to_owned(),
+                entry_date: "2026-02-01".to_owned(),
+                memo: None,
+            },
+        }
+    }
+
+    #[test]
+    fn journal_post_installed_covers_journal_post_only() {
+        let installed = journal_post_installed();
+        assert!(installed.contains(FlowKind::Journal, "post"));
+        assert!(!installed.contains(FlowKind::Invoice, "post"));
+        assert!(!installed.contains(FlowKind::Journal, "submit"));
+    }
+
+    #[test]
+    fn journal_record_scope_is_company_record_from_real_row() {
+        let scope = journal_record_scope(Some("company-1")).unwrap();
+        assert_eq!(scope.company_id, CompanyId::new("company-1").unwrap());
+        assert_eq!(scope.branch_id, CommandField::Null);
+        assert_eq!(scope.department_id, CommandField::Null);
+    }
+
+    #[test]
+    fn journal_record_scope_fails_closed_without_company() {
+        for company_id in [None, Some("")] {
+            let error = journal_record_scope(company_id).unwrap_err();
+            assert_eq!(error.code, "JOURNAL_REVIEW_SOURCE_CHANGED");
+            assert_eq!(error.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[test]
+    fn journal_post_eligibility_admits_only_company_wide_callers() {
+        let command = post_command();
+        let scope = journal_record_scope(Some("company-1")).unwrap();
+        for actor in [
+            actor_at("company-1", "holding", None, None, None),
+            actor_at("company-1", "platform", None, None, None),
+        ] {
+            assert!(require_journal_eligible(&actor, &scope, &command).is_ok());
+        }
+        for scoped in [
+            actor_at(
+                "company-1",
+                "branch",
+                Some("branch-1"),
+                Some("branch-1"),
+                None,
+            ),
+            actor_at(
+                "company-1",
+                "department",
+                Some("dept-1"),
+                Some("branch-1"),
+                Some("dept-1"),
+            ),
+        ] {
+            let error = require_journal_eligible(&scoped, &scope, &command).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        for malformed in [
+            actor_at("company-1", "holding", Some("branch-1"), None, None),
+            actor_at("company-1", "branch", None, Some("branch-1"), None),
+            actor_at("company-1", "department", Some(""), None, Some("dept-1")),
+        ] {
+            let error = require_journal_eligible(&malformed, &scope, &command).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_AUTHORITY_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+    }
+
+    #[test]
+    fn journal_post_eligibility_rejects_company_mismatch() {
+        let command = post_command();
+        let scope = journal_record_scope(Some("company-2")).unwrap();
+        let error = require_journal_eligible(
+            &actor_at("company-1", "holding", None, None, None),
+            &scope,
+            &command,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn journal_post_eligibility_requires_current_authority() {
+        let command = post_command();
+        let scope = journal_record_scope(Some("company-1")).unwrap();
+        for authority in [CommandField::Omitted, CommandField::Null] {
+            let mut actor = actor_at("company-1", "holding", None, None, None);
+            actor.authority = authority;
+            let error = require_journal_eligible(&actor, &scope, &command).unwrap_err();
+            assert_eq!(error.code, "FLOW_ACTION_AUTHORITY_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+    }
+
+    #[test]
+    fn journal_reverse_validates_scope() {
+        let command = reverse_command();
+        let scope = journal_record_scope(Some("company-1")).unwrap();
+        assert!(
+            require_journal_eligible(
+                &actor_at("company-1", "holding", None, None, None),
+                &scope,
+                &command
+            )
+            .is_ok()
+        );
+        let foreign_scope = journal_record_scope(Some("company-2")).unwrap();
+        let error = require_journal_eligible(
+            &actor_at("company-1", "holding", None, None, None),
+            &foreign_scope,
+            &command,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        let mut actor = actor_at("company-1", "holding", None, None, None);
+        actor.authority = CommandField::Omitted;
+        let error = require_journal_eligible(&actor, &scope, &command).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_AUTHORITY_REQUIRED");
+        let scoped = actor_at(
+            "company-1",
+            "branch",
+            Some("branch-1"),
+            Some("branch-1"),
+            None,
+        );
+        let error = require_journal_eligible(&scoped, &scope, &command).unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_SCOPE_MISMATCH");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+}

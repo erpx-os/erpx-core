@@ -15,22 +15,23 @@ use crate::domain::commerce_fulfillment_policy::{
     CommerceFulfillmentActor, CommerceFulfillmentFacts, CommerceFulfillmentScope, Operation,
     commerce_fulfillment_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Fulfillment fact read (TypeScript `readFulfillment`). The
 /// implementation executes the registered `RD_POLICY_FULFILLMENT`
 /// statement (fulfillment joined to its order for Company/Branch/
 /// kind) and returns `None` when the fulfillment is not found in
 /// the Company; a returned row is data, not a grant.
-pub trait CommerceFulfillmentFactsPort: Sync {
+pub type CommerceFulfillmentFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait CommerceFulfillmentFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_fulfillment<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<CommerceFulfillmentFacts>, BusinessError>;
+    ) -> CommerceFulfillmentFactsReadFuture<'a, Option<CommerceFulfillmentFacts>, E>;
 }
 
 /// Authorize one commerce-fulfillment attachment target, mirroring
@@ -45,23 +46,24 @@ pub trait CommerceFulfillmentFactsPort: Sync {
 /// consulted: the branch is purpose-independent (the caller has
 /// already validated the registered Files policy entry).
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_commerce_fulfillment_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_commerce_fulfillment_attachment_target<E, F>(
+    facts: &mut F,
     actor: &CommerceFulfillmentActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<CommerceFulfillmentScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<CommerceFulfillmentScope>, E>
 where
-    F: CommerceFulfillmentFactsPort,
+    E: From<BusinessError>,
+    F: CommerceFulfillmentFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let row = facts
-        .read_fulfillment(c, target_id, &actor.company_id)
+        .read_fulfillment(target_id, &actor.company_id)
         .await?;
     Ok(Some(commerce_fulfillment_scope(
         actor,
@@ -77,6 +79,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::commerce_fulfillment_policy::{CommerceFulfillmentFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Stub port records every read so tests can prove routing and
@@ -140,15 +145,13 @@ mod tests {
             let stub = Stub::new();
 
             // Outside the family: falls through without any read.
-            let scope = authorize_commerce_fulfillment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_commerce_fulfillment_attachment_target(&mut stub.bind_commerce_fulfillment_facts(&mut connection),
                 &actor(&[]),
                 "purchase_receipt",
                 "delivery_note",
                 "fulfillment-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -156,15 +159,13 @@ mod tests {
 
             // Row-first: the sales grant is read against a purchase
             // row and denied 403 — the read happened first.
-            let error = authorize_commerce_fulfillment_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_commerce_fulfillment_attachment_target(&mut stub.bind_commerce_fulfillment_facts(&mut connection),
                 &actor(&["commerce.sales"]),
                 "commerce_fulfillment",
                 "return_condition",
                 "fulfillment-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap_err();
             match error {
@@ -182,15 +183,13 @@ mod tests {
             assert_eq!(stub.reads.load(Ordering::SeqCst), 1);
 
             // Kind-matched write grant allows and echoes the row branch.
-            let scope = authorize_commerce_fulfillment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_commerce_fulfillment_attachment_target(&mut stub.bind_commerce_fulfillment_facts(&mut connection),
                 &actor(&["commerce.purchase"]),
                 "commerce_fulfillment",
                 "return_condition",
                 "fulfillment-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -204,15 +203,13 @@ mod tests {
                 row: None,
                 reads: AtomicUsize::new(0),
             };
-            let error = authorize_commerce_fulfillment_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_commerce_fulfillment_attachment_target(&mut stub.bind_commerce_fulfillment_facts(&mut connection),
                 &actor(&["commerce.read"]),
                 "commerce_fulfillment",
                 "return_condition",
                 "fulfillment-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap_err();
             match error {

@@ -412,6 +412,6 @@ mod tests {
         )
         .await;
         assert_eq!(forbidden.0, 403);
-        let _ = server.abort();
+        server.abort();
     }
 }

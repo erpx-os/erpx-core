@@ -1,5 +1,6 @@
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({currentSession:async()=>({requestHeaders:new Headers()})}));
 import {
   createNativeInventoryReceiptReader,
   createNativeInventoryStockRegisterReader,

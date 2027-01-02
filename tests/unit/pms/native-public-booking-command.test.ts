@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('server-only', () => ({}));
@@ -549,18 +549,31 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
   const root = resolve(__dirname, '../../..');
   const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 
-  it('route dispatches manage/catalog/document/recover to the native commands only (rate-limit guard retained)', () => {
-    const route = read('products/booking/ui/src/routes/api/public/booking/[holdingSlug]/[action]/route.ts');
-    expect(route).toContain('nativeManageBookingCommand(request.headers, holdingSlug, token)');
-    expect(route).toContain('nativePublicCatalogCommand(request.headers, holdingSlug)');
-    expect(route).toContain('nativeGuestBookingDocumentCommand(request.headers,holdingSlug,token,body)');
-    expect(route).toContain('nativeRecoverBookingCommand(request.headers, holdingSlug, body)');
-    expect(route).not.toContain('manageBooking(');
-    expect(route).not.toContain('cancelPublicReservation(');
-    expect(route).not.toContain('recoverBooking(');
-    // Deleted route-dead TS guest fns (cancel/recover): barrel, adapter and
-    // application exports gone; native commands above are the only surface.
+  it('retired TS route dispatches manage/catalog/document/recover to the native commands only (rate-limit guard retained)', () => {
+    expect(existsSync(resolve(root, 'products/booking/ui/src/routes/api/public/booking/[holdingSlug]/[action]/route.ts'))).toBe(false);
+    expect(existsSync(resolve(root, 'apps/booking/src/app/api/public/booking/[holdingSlug]/[action]/route.ts'))).toBe(false);
+    const retirement = read('docs/status/next-api-route-retirement.json');
+    expect(retirement).toContain('"path": "/api/public/booking/{holdingSlug}/{action}"');
+    expect(retirement).toContain('"handler": "products/booking/ui/src/routes/api/public/booking/[holdingSlug]/[action]/route.ts"');
+    const http = read('modules/pms/server/src/adapters/pms_http.rs');
+    expect(http).toContain('post(public_manage_command)');
+    expect(http).toContain('get(public_catalog_read)');
+    expect(http).toContain('post(public_document_command)');
+    expect(http).toContain('post(public_recover_command)');
+    expect(http).toContain('post(booking_rate_limit_command)');
+    const native = read('modules/pms/server/src/adapters/native-public-booking-command.ts');
+    expect(native).toContain('envClient().manage(incoming, holdingSlug, token)');
+    expect(native).toContain('envClient().catalog(incoming, holdingSlug)');
+    expect(native).toContain('envClient().document(incoming, holdingSlug, token, raw)');
+    expect(native).toContain('envClient().recover(incoming, holdingSlug, raw)');
+    expect(native).toContain('envClient().bookingRateLimit(incoming, holdingSlug, key, limit)');
+    expect(native).not.toContain('application.bookingRateLimit');
     const barrel = read('modules/pms/server/src/public/pms-booking.ts');
+    expect(barrel).toContain('nativeManageBookingCommand');
+    expect(barrel).toContain('nativePublicCatalogCommand');
+    expect(barrel).toContain('nativeGuestBookingDocumentCommand');
+    expect(barrel).toContain('nativeRecoverBookingCommand');
+    expect(barrel).toContain('nativeBookingRateLimitCommand');
     expect(barrel).not.toContain('cancelPublicReservation,');
     expect(barrel).not.toContain('recoverBooking,');
     const adapter = read('modules/pms/server/src/adapters/pms-booking.ts');
@@ -569,9 +582,6 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
     const application = read('modules/pms/server/src/application/pms-booking.ts');
     expect(application).not.toContain('function cancelPublicReservation');
     expect(application).not.toContain('function recoverBooking');
-    // Scope guards: catalog producer retired (native public_catalog is
-    // sole authority; BookingCatalogHotel type retained); payment status
-    // (bookingCheckout delegate), manage (UI type), guards still live TS.
     expect(barrel).not.toContain('bookingCatalog,');
     expect(adapter).not.toContain('function bookingCatalog');
     expect(application).not.toContain('function bookingCatalog');
@@ -579,10 +589,6 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
     expect(barrel).toContain('manageBooking');
     expect(barrel).toContain('bookingSnapshot');
     expect(barrel).toContain('persist');
-    // Rate-limit orchestration is native-owned (R8W160 endpoint + R8W193
-    // route cutover); the route must call the native command, not TS.
-    expect(route).toContain('nativeBookingRateLimitCommand');
-    expect(route).not.toContain('bookingRateLimit(');
   });
 
   it('Rust ingress, composition mount, and PDA merge exist; no gateway template shortcut', () => {
@@ -592,16 +598,12 @@ describe('native public-booking manage/catalog/document/recover route + Rust mou
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/pms/public-booking/catalog"');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/pms/public-booking/document"');
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/pms/public-booking/recover"');
-    // Mount assert: without these, manage lands on the trait-default 503
-    // PMS_PUBLIC_MANAGE_UNAVAILABLE (OC257 finding F0).
     const composition = read('platform/composition/src/pms.rs');
     expect(composition).toContain('pub async fn public_manage(');
     expect(composition).toContain('fn public_manage<\'a>(');
     expect(composition).toContain('manage_booking(&mut repository, &guard, &config, &token, now)');
     expect(read('platform/composition/src/private_development_api.rs')).toContain(
       'erpx_pms_server::public::pms_http::pms_http_router(pms_targets)');
-    // Guest reservation creation is gateway-templated (POST
-    // pms/public-booking/reservations); quote/manage stay loopback-only.
     expect(read('scripts/local/native-api-paths.json')).toContain('pms/public-booking/reservations');
     expect(read('scripts/local/native-api-paths.json')).not.toContain('pms/public-booking/quote');
   });

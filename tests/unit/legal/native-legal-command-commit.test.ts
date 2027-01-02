@@ -114,9 +114,9 @@ describe('native Legal workflow receipt ledger', () => {
     expect(route).toMatch(/"x-erpx-context-company"/);
     expect(route).toMatch(/"x-erpx-context-user"/);
     expect(route).toMatch(/"x-erpx-context-assignment"/);
-    expect(route).toMatch(/command\.operation\.len\(\) > 180/);
-    expect(route).toMatch(/command\.record_id\.len\(\) > 200/);
-    expect(route).toMatch(/command\.request_hash\.len\(\) != 64/);
+    expect(route).toMatch(/command\.operation\.chars\(\)\.count\(\) > 180/);
+    expect(route).toMatch(/command\.record_id\.chars\(\)\.count\(\) > 200/);
+    expect(route).toMatch(/command\.request_hash\.chars\(\)\.count\(\) != 64/);
     expect(route).toMatch(/64 \* 1024/);
     expect(route).toMatch(/16 \* 1024/);
     expect(index(route, /selected_target\(&state\.targets/)).toBeLessThan(index(route, /parse_command\(request, &target\.origin/));

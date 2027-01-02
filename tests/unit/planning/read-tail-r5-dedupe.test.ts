@@ -58,7 +58,9 @@ describe('Planning read-tail r5 byte-identical guard family dedupe', () => {
     for (const name of ['scenarios.ts']) {
       expect(src(name)).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/i);
     }
-    expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
+    const purchaseLocks = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
   });
 
   test('retirement:ts-statements stays strictly below the r5 BEFORE=43 baseline', () => {

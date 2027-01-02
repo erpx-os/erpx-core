@@ -186,8 +186,10 @@ fn command() -> (CommandKey, AssignmentRevocation) {
 fn prior(actor: &AssignmentActor, version: i64) -> ReceiptSnapshot {
     ReceiptSnapshot {
         request_hash: "a".repeat(64),
-        result_json: json!({"id": "assignment-target", "status": "revoked", "version": version})
-            .to_string(),
+        result_json: Some(
+            json!({"id": "assignment-target", "status": "revoked", "version": version})
+                .to_string(),
+        ),
         operation: "iam.assignment.revoke".into(),
         actor_id: actor.user_id.as_str().into(),
         record_id: "assignment-target".into(),

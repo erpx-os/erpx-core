@@ -164,7 +164,6 @@ async fn lock_revision_row(c: &mut PgConnection, chart_id: &str) -> Result<(), E
 struct ReceiptRow {
     operation: String,
     request_hash: String,
-    record_id: String,
     result_json: String,
 }
 
@@ -184,7 +183,6 @@ async fn read_receipt(
             Ok(ReceiptRow {
                 operation: row.try_get("operation")?,
                 request_hash: row.try_get("request_hash")?,
-                record_id: row.try_get("record_id")?,
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")?
                     .ok_or_else(unavailable)?,
@@ -215,24 +213,37 @@ async fn replay(
     Ok(Some(receipt.result_json))
 }
 
-/// Commit one admitted owner write with its workflow receipt
-/// envelope on the caller's unit (TS `nativeFinanceCommit`).
-async fn commit<T>(
-    c: &mut PgConnection,
-    actor: &FinanceStatementPackageActor,
-    kind: &str,
+struct CommitParams<'a, T> {
+    c: &'a mut PgConnection,
+    actor: &'a FinanceStatementPackageActor,
+    kind: &'a str,
     values: Vec<Value>,
-    key: &CommandKey,
+    key: &'a CommandKey,
     now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
     expected_rows: u64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit<T>(params: CommitParams<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let CommitParams {
+        c,
+        actor,
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        expected_rows,
+        result,
+    } = params;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -349,9 +360,7 @@ async fn read_totals(
                 closing_transfer_minor: row.try_get("closing_transfer_minor")?,
             })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::from)
-}
+        .collect::<Result<Vec<_>, _>>()}
 
 async fn read_evidence(
     c: &mut PgConnection,
@@ -383,9 +392,7 @@ async fn read_evidence(
                 ordinal: row.try_get("ordinal")?,
             })
         })
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(Error::from)
-}
+        .collect::<Result<Vec<_>, _>>()}
 
 async fn read_previous_package(
     c: &mut PgConnection,
@@ -480,6 +487,32 @@ fn source_fingerprint(
         serde_json::to_string(evidence).unwrap_or_default(),
     );
     sha256_hex(&canonical)
+}
+
+fn source_changed_conflict() -> Error {
+    conflict(
+        "REPORTING_SOURCE_CHANGED",
+        "Ledger data changed after preparation. Retain this draft and prepare a new edition.",
+    )
+}
+
+fn check_issue_fingerprint(
+    stored: &str,
+    chart: &ChartRow,
+    profile: &ProfileRow,
+    accounts: &[AccountRow],
+    evidence: &[SourceLineRow],
+) -> Result<(), Error> {
+    if source_fingerprint(chart, profile, accounts, evidence) != stored {
+        return Err(source_changed_conflict());
+    }
+    Ok(())
+}
+
+fn issued_copy(snapshot: &StatementSnapshot, edition: i64) -> (String, String) {
+    let html = statement_html(snapshot, edition);
+    let sha256 = sha256_hex(&html);
+    (html, sha256)
 }
 
 /// Prepare a statement package on the caller's open serializable
@@ -675,20 +708,31 @@ pub async fn prepare_statement_package(
         json!(command.as_str()),
         json!(now),
     ];
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        PREPARE_KIND,
+        kind: PREPARE_KIND,
         values,
-        command,
+        key: command,
         now,
-        PREPARE_OPERATION,
-        &id,
-        &request_hash,
-        2,
-        &result,
-    )
+        operation: PREPARE_OPERATION,
+        record_id: &id,
+        request_hash: &request_hash,
+        expected_rows: 2,
+        result: &result,
+    })
     .await
+}
+
+pub struct DecideStatementPackageParams<'a> {
+    pub c: &'a mut PgConnection,
+    pub actor: &'a FinanceStatementPackageActor,
+    pub facts: &'a FinanceStatementPackageFacts,
+    pub command: &'a CommandKey,
+    pub package_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a ReportingDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a statement package (`issue` / `reject` / `cancel`) on the
@@ -700,15 +744,18 @@ pub async fn prepare_statement_package(
 /// row lock (issue), then the `collab_statement_package_decision`
 /// commit. Result `{id,status,version:next,edition,sha256}`.
 pub async fn decide_statement_package(
-    c: &mut PgConnection,
-    actor: &FinanceStatementPackageActor,
-    facts: &FinanceStatementPackageFacts,
-    command: &CommandKey,
-    package_id: &str,
-    action: &str,
-    input: &ReportingDecisionInput,
-    now: i64,
+    params: DecideStatementPackageParams<'_>,
 ) -> Result<DecidedStatementResult, Error> {
+    let DecideStatementPackageParams {
+        c,
+        actor,
+        facts,
+        command,
+        package_id,
+        action,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -758,24 +805,45 @@ pub async fn decide_statement_package(
         // the draft was prepared against. A miss is the retained
         // REPORTING_SOURCE_CHANGED conflict (verify point VP-3).
         if read_revision(c, &row.chart_id).await? != row.source_revision {
-            return Err(conflict(
-                "REPORTING_SOURCE_CHANGED",
-                "Ledger data changed after preparation. Retain this draft and prepare a new edition.",
-            ));
+            return Err(source_changed_conflict());
         }
         let profile = read_profile(c, &actor.company_id, &row.chart_id, &row.start_date).await?;
         let profile_ok = profile.as_ref().is_some_and(|profile| {
             profile.id == row.profile_id && profile.version == row.profile_version
         });
         if !profile_ok {
-            return Err(conflict(
-                "REPORTING_SOURCE_CHANGED",
-                "Ledger data changed after preparation. Retain this draft and prepare a new edition.",
-            ));
+            return Err(source_changed_conflict());
         }
         lock_revision_row(c, &row.chart_id).await?;
-        let html = statement_html(&snapshot, row.edition);
-        let sha256 = sha256_hex(&html);
+        let Some(chart) = read_chart(c, &row.chart_id, &actor.company_id).await? else {
+            return Err(source_changed_conflict());
+        };
+        let Some(profile) = profile else {
+            return Err(source_changed_conflict());
+        };
+        let accounts = read_totals(
+            c,
+            &actor.company_id,
+            &row.chart_id,
+            &snapshot.current.dates.start,
+            &snapshot.current.dates.end,
+        )
+        .await?;
+        let evidence = read_evidence(
+            c,
+            &actor.company_id,
+            &row.chart_id,
+            &snapshot.current.dates.end,
+        )
+        .await?;
+        check_issue_fingerprint(
+            &snapshot.source_fingerprint,
+            &chart,
+            &profile,
+            &accounts,
+            &evidence,
+        )?;
+        let (html, sha256) = issued_copy(&snapshot, row.edition);
         (Some(html), Some(sha256))
     } else {
         (None, None)
@@ -808,18 +876,182 @@ pub async fn decide_statement_package(
         json!(command.as_str()),
         json!(now),
     ];
-    commit(
+    commit(CommitParams {
         c,
         actor,
-        DECIDE_KIND,
+        kind: DECIDE_KIND,
         values,
-        command,
+        key: command,
         now,
-        &operation,
-        package_id,
-        &request_hash,
-        2,
-        &result,
-    )
+        operation: &operation,
+        record_id: package_id,
+        request_hash: &request_hash,
+        expected_rows: 2,
+        result: &result,
+    })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::finance_statement_package::{
+        StatementDates, StatementNotesInput, StatementSet,
+    };
+    use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+
+    fn chart() -> ChartRow {
+        ChartRow {
+            id: "chart-1".to_owned(),
+            name: "Main".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+            company_name: "Acme".to_owned(),
+        }
+    }
+
+    fn profile() -> ProfileRow {
+        ProfileRow {
+            id: "profile-1".to_owned(),
+            version: 1,
+            statutory_chart_id: "chart-1".to_owned(),
+            fiscal_start_month: 1,
+            effective_date: "2026-01-01".to_owned(),
+            policy_evidence: "policy".to_owned(),
+            eligibility_evidence: "eligible".to_owned(),
+            inventory_policy: "fifo".to_owned(),
+            depreciation_policy: "straight".to_owned(),
+            tax_basis: "accrual".to_owned(),
+        }
+    }
+
+    fn account(balance: i64) -> AccountRow {
+        AccountRow {
+            id: "a1".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            category: "asset".to_owned(),
+            currency: "THB".to_owned(),
+            status: "active".to_owned(),
+            balance_minor: balance,
+            opening_minor: 0,
+            income_minor: 0,
+            owner_movements_minor: 0,
+            closing_transfer_minor: 0,
+        }
+    }
+
+    fn snapshot() -> StatementSnapshot {
+        StatementSnapshot {
+            standard: "TFRS for NPAEs (revised 2022)".to_owned(),
+            certified: false,
+            company: "Acme".to_owned(),
+            chart: chart(),
+            profile: profile(),
+            current: StatementSet {
+                dates: StatementDates {
+                    start: "2026-01-01".to_owned(),
+                    end: "2026-12-31".to_owned(),
+                },
+                ..Default::default()
+            },
+            comparative: StatementSet::default(),
+            notes: StatementNotesInput::default(),
+            source_fingerprint: source_fingerprint(&chart(), &profile(), &[account(100)], &[]),
+            source_revision: 1,
+            standards_source: StandardsSource {
+                url: "https://acpro-std.tfac.or.th/standard/2/-NPAEs".to_owned(),
+                effective_from: "2023-01-01".to_owned(),
+                verified_on: "2026-10-03".to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn unchanged_sources_pass_issue_fingerprint() {
+        let stored = source_fingerprint(&chart(), &profile(), &[account(100)], &[]);
+        assert!(
+            check_issue_fingerprint(&stored, &chart(), &profile(), &[account(100)], &[]).is_ok()
+        );
+    }
+
+    #[test]
+    fn changed_account_rejects_stale_issue() {
+        let stored = source_fingerprint(&chart(), &profile(), &[account(100)], &[]);
+        let error = check_issue_fingerprint(&stored, &chart(), &profile(), &[account(101)], &[])
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "REPORTING_SOURCE_CHANGED"
+        ));
+    }
+
+    #[test]
+    fn changed_profile_policy_rejects_stale_issue() {
+        let stored = source_fingerprint(&chart(), &profile(), &[account(100)], &[]);
+        let mut changed = profile();
+        changed.inventory_policy = "weighted-average".to_owned();
+        let error =
+            check_issue_fingerprint(&stored, &chart(), &changed, &[account(100)], &[]).unwrap_err();
+        assert!(matches!(
+            error,
+            PgTransactionError::Business(ref e) if e.code == "REPORTING_SOURCE_CHANGED"
+        ));
+    }
+
+    fn evidence(source_id: Option<String>) -> SourceLineRow {
+        SourceLineRow {
+            id: "journal-1".to_owned(),
+            version: 1,
+            entry_date: "2026-06-01".to_owned(),
+            source_type: "journal".to_owned(),
+            source_id,
+            currency: "THB".to_owned(),
+            fx_rate_micros: 1000000,
+            line_id: "line-1".to_owned(),
+            account_id: "a1".to_owned(),
+            base_debit_minor: 100,
+            base_credit_minor: 0,
+            ordinal: 1,
+        }
+    }
+
+    #[test]
+    fn null_source_id_fingerprint_differs_from_populated() {
+        let null_row = evidence(None);
+        let populated_row = evidence(Some("src-1".to_owned()));
+        assert!(
+            serde_json::to_string(&null_row)
+                .unwrap()
+                .contains("\"source_id\":null")
+        );
+        assert!(
+            serde_json::to_string(&populated_row)
+                .unwrap()
+                .contains("\"source_id\":\"src-1\"")
+        );
+        let null_fingerprint =
+            source_fingerprint(&chart(), &profile(), &[account(100)], &[null_row.clone()]);
+        assert_eq!(
+            null_fingerprint,
+            source_fingerprint(&chart(), &profile(), &[account(100)], &[null_row])
+        );
+        assert_ne!(
+            null_fingerprint,
+            source_fingerprint(&chart(), &profile(), &[account(100)], &[populated_row])
+        );
+    }
+
+    #[test]
+    fn issued_copy_checksum_is_stable_for_stored_snapshot() {
+        let snap = snapshot();
+        let (html, sha256) = issued_copy(&snap, 1);
+        let (again_html, again_sha256) = issued_copy(&snap, 1);
+        assert_eq!(html, again_html);
+        assert_eq!(sha256, again_sha256);
+        assert_eq!(sha256, sha256_hex(&html));
+        assert_eq!(sha256.len(), 64);
+        let (_, other_edition_sha256) = issued_copy(&snap, 2);
+        assert_ne!(sha256, other_edition_sha256);
+    }
 }

@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
 import { workTaskSocialFileSourceRows } from '@erpx/collaboration-server/public/work-task-purchase-source';
@@ -11,6 +11,7 @@ import {
 import { operationsActiveDelegationSql } from '../../../modules/operations/server/src/adapters/task-delegation-source';
 import { operationsActorScopeInputExists } from '../../../modules/operations/server/src/adapters/workforce-actor-scope-source';
 import { currentAssignmentReadScope } from '../../../modules/identity-access/server/src/adapters/record-source-authority';
+import { setIdentityControlReadForTest } from '../../../modules/identity-access/server/src/adapters/native-control-read-plan';
 
 const srcRoot = resolve(__dirname, '../../../modules/operations/server/src');
 const src = (name: string) => readFile(new URL(`../../../modules/operations/server/src/adapters/${name}`, import.meta.url), 'utf8');
@@ -24,6 +25,22 @@ const ownerLiteral = (native: string, kind: string) => {
   const match = native.match(new RegExp(`const SQL_${kind}: &str =\\s*("(?:[^"\\\\]|\\\\.)*");`));
   if (!match) throw new Error(`missing SQL literal for ${kind}`);
   return JSON.parse(match[1]!);
+};
+const collabRegistry = () => readFile(new URL('../../../modules/collaboration/server/src/adapters/notification_statement.rs', import.meta.url), 'utf8');
+const collabFragment = (rust: string, kind: string) => {
+  const match = rust.match(new RegExp(`"${kind}" => \\{?\\s*("(?:[^"\\\\]|\\\\.)*")`));
+  if (!match?.[1]) throw new Error(`missing collaboration fragment for ${kind}`);
+  const value: unknown = JSON.parse(match[1]);
+  if (typeof value !== 'string') throw new Error(`invalid collaboration fragment for ${kind}`);
+  return value;
+};
+const identityRegistry = () => readFile(new URL('../../../modules/identity-access/server/src/adapters/control_read_plan.rs', import.meta.url), 'utf8');
+const identityFragment = (rust: string, kind: string) => {
+  const match = rust.match(new RegExp(`const SQL_${kind.toUpperCase().replace(/^PC_/, '')}: &str =\\s*("(?:[^"\\\\]|\\\\.)*");`));
+  if (!match?.[1]) throw new Error(`missing identity fragment for ${kind}`);
+  const value: unknown = JSON.parse(match[1]);
+  if (typeof value !== 'string') throw new Error(`invalid identity fragment for ${kind}`);
+  return value;
 };
 
 /** Live recomposition of the retired TS witness literal. Keeps the byte oracle
@@ -71,19 +88,28 @@ describe('operations read-tail r11b attachment purchase witness native cutover',
 
   it('grows the native allow-list from 25 to 26 kinds with no duplicate entry', async () => {
     const native = await registry();
-    expect(native.match(/const READ_[A-Z_]+: NativeReadStatement/g) ?? []).toHaveLength(283);
+    expect(native.match(/const READ_[A-Z_]+: NativeReadStatement/g) ?? []).toHaveLength(284);
     for (const v of variants) {
       expect(native.match(new RegExp(`\\bRD_${v.kind}\\b`, 'g')) ?? []).toHaveLength(4);
     }
   });
 
   it('keeps both composed SELECT literals byte-identical in Rust and absent from TS', async () => {
-    const [native, adapter] = await Promise.all([registry(), src('task-attachment-purchases.ts')]);
+    const [native, adapter, collabRust] = await Promise.all([registry(), src('task-attachment-purchases.ts'), collabRegistry()]);
     const opsSql = /const SQL_PROJECT_SOCIAL_PURCHASE_SOURCES: &str = r#"(.*?)"#;/s.exec(native)?.[1];
     if (!opsSql) throw new Error('MISSING_KIND:operations_rd_project_social_purchase_sources');
     const previousOpsConfig = process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
+    const previousCollabConfig = process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
     process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:44991', timeoutMs: 1000, holdings: [{ origin: 'https://acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h1', companyId: 'company-1' }] });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: { statements: [{ sql: opsSql, values: [] }] } }), { status: 200 })));
+    process.env.ERPX_NATIVE_COLLABORATION_CONFIG = JSON.stringify({ privateBaseUrl: 'http://127.0.0.1:44991', timeoutMs: 1000 });
+    vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed: unknown = JSON.parse(String(init?.body ?? ''));
+      const kind = typeof parsed === 'object' && parsed !== null && 'kind' in parsed ? parsed.kind : undefined;
+      if (typeof kind !== 'string') throw new Error('missing collaboration fragment kind');
+      return new Response(JSON.stringify({ data: { sql: collabFragment(collabRust, kind), values: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    const transport = await import('@erpx/platform-runtime-server/public/native-http');
+    const planRequest = vi.spyOn(transport, 'nativeRequest').mockImplementation(async () => new Response(JSON.stringify({ data: { statements: [{ sql: opsSql, values: [] }] } }), { status: 200, headers: { 'content-type': 'application/json' } }));
     try {
       for (const v of variants) {
         const live = await compose(v.owned);
@@ -99,9 +125,12 @@ describe('operations read-tail r11b attachment purchase witness native cutover',
       expect(adapter).toContain('nativeOperationsReadFirst');
       expect(adapter).toContain('operations_rd_task_attachment_purchase_witness_owned');
     } finally {
+      planRequest.mockRestore();
       vi.unstubAllGlobals();
       if (previousOpsConfig === undefined) delete process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG;
       else process.env.ERPX_NATIVE_OPERATIONS_READ_CONFIG = previousOpsConfig;
+      if (previousCollabConfig === undefined) delete process.env.ERPX_NATIVE_COLLABORATION_CONFIG;
+      else process.env.ERPX_NATIVE_COLLABORATION_CONFIG = previousCollabConfig;
     }
   });
 
@@ -119,9 +148,8 @@ describe('operations read-tail r11b attachment purchase witness native cutover',
         const prepare = vi.fn(() => ({ bind: vi.fn() }));
         const batch = vi.fn(async () => [{ results: [{ id: 'a', witness: 'w' }], success: true, meta: { changes: 0, duration: 0 } }]);
         const db = { prepare, batch } as unknown as SqlDatabase;
-        const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-          new Response(JSON.stringify({ data: { statements: [{ sql, values }] } }), { status: 200, headers: { 'content-type': 'application/json' } }),
-        );
+        const transport = await import('@erpx/platform-runtime-server/public/native-http');
+        const fetchMock = vi.spyOn(transport, 'nativeRequest').mockImplementation(async () => new Response(JSON.stringify({ data: { statements: [{ sql, values }] } }), { status: 200, headers: { 'content-type': 'application/json' } }));
         try {
           const row = await nativeOperationsReadFirst(v.id, values, db);
           expect(row).toEqual({ id: 'a', witness: 'w' });
@@ -172,13 +200,14 @@ describe('operations read-tail r11b attachment purchase witness native cutover',
 });
 
 describe('operations task-attachment file-source guard native cutover', () => {
+  afterEach(() => setIdentityControlReadForTest(undefined));
   const rawLiteral = (native: string, kind: string) => {
     const match = native.match(new RegExp(`const SQL_${kind}: &str = r#"(.*?)"#;`, 's'));
     if (!match) throw new Error(`missing SQL literal for ${kind}`);
     return match[1]!;
   };
   it('pins all 24 census variants byte-identical in Rust with exact binds', async () => {
-    const [native, adapter, purchases] = await Promise.all([registry(), src('task-attachment-purchases.ts'), src('record-purchases.ts')]);
+    const [native, adapter, purchases, identityRust] = await Promise.all([registry(), src('task-attachment-purchases.ts'), src('record-purchases.ts'), identityRegistry()]);
     const witnessOrdinary = ownerLiteral(native, 'TASK_ATTACHMENT_PURCHASE_WITNESS');
     const witnessOwned = ownerLiteral(native, 'TASK_ATTACHMENT_PURCHASE_WITNESS_OWNED');
     const viewer = 'work_task_file_actor';
@@ -195,9 +224,10 @@ describe('operations task-attachment file-source guard native cutover', () => {
       authority: { ...base, authority: { sessionId: 's1', revision: 1, assignmentVersion: 1 } },
       authority_hr: { ...base, iam: { ...base.iam, hrAppointmentVersion: 3 }, authority: { sessionId: 's1', revision: 1, assignmentVersion: 1 } },
     };
+    setIdentityControlReadForTest(async kind => ({ sql: identityFragment(identityRust, kind), values: [] }));
     let count = 0;
     for (const owned of [false, true]) for (const writer of ['creator', 'assignee', 'delegate'] as const) for (const [shapeName, actor] of Object.entries(shapes)) {
-      const current = currentAssignmentReadScope(actor as never, 'workforce_actor_scope');
+      const current = await currentAssignmentReadScope(actor as never, 'workforce_actor_scope');
       const writerSql = writer === 'creator'
         ? `iam_same_person(work_task_file_source.creator_user_id,${viewer}.user_id,work_task_file_source.company_id)`
         : writer === 'assignee'

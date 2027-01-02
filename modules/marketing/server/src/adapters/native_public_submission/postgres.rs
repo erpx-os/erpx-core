@@ -103,7 +103,7 @@ impl Unit for PgUnit<'_> {
                     request_hash: value
                         .get("request_hash")
                         .and_then(serde_json::Value::as_str)
-                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .filter(|s| s.chars().count() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                         .ok_or_else(unavailable)?
                         .to_owned(),
                     candidate_id: value

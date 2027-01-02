@@ -92,7 +92,7 @@ impl EligibilityQuery {
         if RecordId::new(self.person_id.clone()).is_err()
             || !valid_content(&self.eligibility_code, MAX_REQUIRED_FOR)
             || trim_js(&self.eligibility_code) != self.eligibility_code
-            || !(1..=MAX_REQUIRED_FOR).contains(&self.eligibility_code.encode_utf16().count())
+            || !(1..=MAX_REQUIRED_FOR).contains(&self.eligibility_code.chars().count())
             || !valid_date(&self.effective_date)
         {
             return Err(request_invalid());
@@ -122,7 +122,7 @@ impl EligibilityConsumptionRow {
             || self.election_id.is_empty()
             || self.source_assignment_version != certificate.source_assignment_version
             || self.eligibility_code != certificate.eligibility_code
-            || self.source_digest.len() != 64
+            || self.source_digest.chars().count() != 64
             || !self
                 .source_digest
                 .bytes()
@@ -432,7 +432,7 @@ impl BenefitConsumptionRequest {
             || RecordId::new(self.election_id.clone()).is_err()
             || !valid_content(&self.required_code, MAX_REQUIRED_FOR)
             || trim_js(&self.required_code) != self.required_code
-            || !(1..=MAX_REQUIRED_FOR).contains(&self.required_code.encode_utf16().count())
+            || !(1..=MAX_REQUIRED_FOR).contains(&self.required_code.chars().count())
             || !valid_date(&self.effective_date)
             || !valid_date(&self.today)
             || CommandKey::new(self.command_id.clone()).is_err()
@@ -473,7 +473,7 @@ impl BenefitConsumptionReceipt {
             || self.source_assignment_version < 1
             || self.eligibility_code.is_empty()
             || !valid_content(&self.eligibility_code, MAX_REQUIRED_FOR)
-            || self.source_digest.len() != MAX_BENEFIT_DIGEST
+            || self.source_digest.chars().count() != MAX_BENEFIT_DIGEST
             || !self
                 .source_digest
                 .bytes()
@@ -657,7 +657,7 @@ pub fn benefit_consumption_plan(
         || certificate.person_id != request.person_id
         || certificate.eligibility_code != request.required_code
         || certificate.revocation_id.is_some()
-        || digest.len() != MAX_BENEFIT_DIGEST
+        || digest.chars().count() != MAX_BENEFIT_DIGEST
         || !digest
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -740,16 +740,26 @@ pub fn benefit_consume_identity(
 /// Navigation-only continuation for the Learning detail presenter. The
 /// Benefits page and election command recheck person/window/certificate; this
 /// does not read Benefits business rows or consume a certificate.
-pub fn learning_benefit_continuation(
-    user_id: &str,
-    company_id: &str,
-    modules: &[String],
-    permissions: &[String],
-    certificate_history: Option<bool>,
-    assignment: &AssignmentRow,
-    handoff: Option<&HandoffRow>,
-    certificate: Option<&CertificateRow>,
-) -> Option<Value> {
+pub struct BenefitContinuation<'a> {
+    pub user_id: &'a str,
+    pub company_id: &'a str,
+    pub modules: &'a [String],
+    pub permissions: &'a [String],
+    pub certificate_history: Option<bool>,
+    pub assignment: &'a AssignmentRow,
+    pub handoff: Option<&'a HandoffRow>,
+    pub certificate: Option<&'a CertificateRow>,
+}
+
+pub fn learning_benefit_continuation(continuation: &BenefitContinuation<'_>) -> Option<Value> {
+    let user_id = continuation.user_id;
+    let company_id = continuation.company_id;
+    let modules = continuation.modules;
+    let permissions = continuation.permissions;
+    let certificate_history = continuation.certificate_history;
+    let assignment = continuation.assignment;
+    let handoff = continuation.handoff;
+    let certificate = continuation.certificate;
     if !modules.iter().any(|value| value == "benefits")
         || !permissions.iter().any(|value| value == "records.read")
         || certificate_history == Some(false)

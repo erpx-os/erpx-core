@@ -10,7 +10,7 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
-use erpx_talent_server::public::native_talent_read_sql::{
+use erpx_talent_server::public::talent_read_sql::{
     read_statement, witness_guard_condition, GD_OFFER_SOURCE_IMAGE, GD_OFFER_SOURCE_IMAGE_FILE,
     RD_CANDIDATE_EVENTS, RD_CANDIDATE_SOURCE_IMAGE, RD_CANDIDATE_SOURCE_IMAGE_FILE,
     RD_OFFER_EVENTS, RD_OFFER_SOURCE_IMAGE, RD_OFFER_SOURCE_IMAGE_FILE,

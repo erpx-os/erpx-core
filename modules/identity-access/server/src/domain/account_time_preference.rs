@@ -122,7 +122,7 @@ pub fn plan_change(
 /// `validTimeZone`; the native write guard only needs to reject junk and cap
 /// the stored identifier before the CHECK constraint in PostgreSQL.
 pub fn valid_time_zone(value: &str) -> bool {
-    if value.is_empty() || value.len() > MAX_TIME_ZONE {
+    if value.is_empty() || value.chars().count() > MAX_TIME_ZONE {
         return false;
     }
     let has_slash = value.contains('/');
@@ -134,7 +134,7 @@ pub fn valid_time_zone(value: &str) -> bool {
 
 fn text(raw: &Value, field: &str) -> Result<String, BusinessError> {
     match raw.get(field) {
-        Some(Value::String(value)) if !value.is_empty() && value.len() <= MAX_TIME_ZONE => {
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= MAX_TIME_ZONE => {
             Ok(value.clone())
         }
         _ => Err(invalid()),
@@ -153,14 +153,6 @@ pub fn changed() -> BusinessError {
         erpx_platform_shared_server::public::FailureKind::Conflict,
         "TIME_PREFERENCE_CHANGED",
         "Reload your time settings and try again.",
-    )
-}
-
-pub fn unavailable() -> BusinessError {
-    BusinessError::new(
-        erpx_platform_shared_server::public::FailureKind::Unavailable,
-        "TIME_PREFERENCE_UNAVAILABLE",
-        "The native time preference service is unavailable.",
     )
 }
 

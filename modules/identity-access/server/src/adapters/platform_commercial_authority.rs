@@ -597,6 +597,42 @@ mod tests {
             .unwrap();
             assert!(!source.is_empty());
             assert!(!can_manage);
+            sqlx::query("UPDATE sso_session_bindings SET parent_session_id='sess-child' WHERE session_id='sess-parent' AND audience='account'")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let non_root_parent = super::inspect(
+                &mut tx,
+                &selection,
+                super::PlatformCommercialOperation::Read,
+                now,
+                "admin",
+                "development",
+            )
+            .await
+            .unwrap_err();
+            match non_root_parent {
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(error) => {
+                    assert_eq!(error.code, "SESSION_REVOKED");
+                    assert_eq!(error.message, "Sign in again to continue.");
+                }
+                other => panic!("expected business refusal, got {other:?}"),
+            }
+            sqlx::query("UPDATE sso_session_bindings SET parent_session_id=NULL WHERE session_id='sess-parent' AND audience='account'")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let restored = super::inspect(
+                &mut tx,
+                &selection,
+                super::PlatformCommercialOperation::Read,
+                now,
+                "admin",
+                "development",
+            )
+            .await
+            .unwrap();
+            assert_eq!(restored.0, source);
 
             // Expired child session refuses at the session-row check.
             sqlx::query(
@@ -927,7 +963,7 @@ async fn inspect(
       LEFT JOIN session s ON s.id=$1
       LEFT JOIN sso_session_bindings b ON b.session_id=s.id AND b.audience=$5 AND b.environment=$6
       LEFT JOIN session p ON p.id=b.parent_session_id
-      LEFT JOIN sso_session_bindings pb ON pb.session_id=p.id AND pb.audience='account' AND pb.environment=$6
+      LEFT JOIN sso_session_bindings pb ON pb.session_id=p.id AND pb.audience='account' AND pb.environment=$6 AND pb.parent_session_id IS NULL
       WHERE a.id=$3 AND a.user_id=$2"#).bind(&a.session_id).bind(&a.user_id).bind(&a.assignment_id).bind(now).bind(audience).bind(environment).fetch_all(c).await?;
     if rows.len() != 1 {
         return Err(authority().into());

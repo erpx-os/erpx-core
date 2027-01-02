@@ -165,18 +165,27 @@ let usageHistoryBootstrapped = false;
 export async function billingWork(env: JobEnv) {
   if(!env.CONTROL_DB)return;
   const controlDb=env.CONTROL_DB;
-  await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
+  const billingDrainOwner=typeof env.ERPX_BILLING_DRAIN_OWNER==='string'?env.ERPX_BILLING_DRAIN_OWNER:process.env.ERPX_BILLING_DRAIN_OWNER;
+  if(billingDrainOwner===undefined||billingDrainOwner==='typescript') await isolate('billing_failed',undefined,async()=>{await (await import("@erpx/billing-server/public/billing-jobs")).drainBilling(env as import("@erpx/billing-server/public/billing-jobs").BillingJobEnv);});
+  else if(billingDrainOwner!=='rust-sandbox') console.warn(JSON.stringify({event:'billing_drain_owner_misconfigured',code:'ERPX_BILLING_DRAIN_OWNER_INVALID'}));
   await isolate('billing_evidence_scans_failed',undefined,async()=>{
     const bindings=(await controlDb.prepare(jobsActiveHoldingBindingsSql)
       .all<{id:string;slug:string}>()).results
       .filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
-    const hosts=new Map<string,string>();
-    for(const host of activeHoldingHosts()) hosts.set(host.holdingSlug,host.hostname);
+    const hosts=new Map<string,{holdingId:string;hostname:string}>();
+    for(const entry of activeHoldingHosts()) hosts.set(entry.holdingSlug,entry);
     const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/public/billing-attachments");
     for(const binding of bindings){
-      const host=hosts.get(binding.slug); if(!host) continue;
-      const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
-      if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));
+      const registered=hosts.get(binding.slug); if(!registered) continue;
+      if(registered.holdingId!==binding.id){console.warn(JSON.stringify({event:'billing_evidence_scans_failed',holdingId:binding.id,code:'BILLING_EVIDENCE_TARGET_MISMATCH'}));continue;}
+      const host=registered.hostname;
+      try {
+        const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
+        if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));
+      } catch(error) {
+        const code=String((error as {code?:string}).code ?? (error instanceof Error?error.name:'BillingEvidenceScanError')).slice(0,64);
+        console.warn(JSON.stringify({event:'billing_evidence_scans_failed',holdingId:binding.id,code}));
+      }
     }
   });
   if(Date.now()>=usageProjectionNextAt) {
@@ -210,6 +219,17 @@ export async function billingWork(env: JobEnv) {
 }
 
 let attachmentCleanupAt = 0;
+function trustedHoldingSlug(holdingId: string): string {
+  let slugs: string[] = [];
+  try {
+    const parsed = JSON.parse(process.env.ERPX_NATIVE_FILES_CONFIG ?? "") as { holdings?: unknown };
+    if (parsed && typeof parsed === "object" && Array.isArray(parsed.holdings)) slugs = [...new Set(parsed.holdings.flatMap(entry => entry && typeof entry === "object" && "holdingId" in entry && entry.holdingId === holdingId && "holdingSlug" in entry && typeof entry.holdingSlug === "string" && entry.holdingSlug ? entry.holdingSlug : []))];
+  } catch { slugs = []; }
+  if (slugs.length > 1) throw new Error(`HOLDING_SLUG_AMBIGUOUS:${holdingId}`);
+  const slug = slugs[0];
+  if (!slug) throw new Error(`HOLDING_SLUG_UNRESOLVED:${holdingId}`);
+  return slug;
+}
 export async function attachmentWork(env: JobEnv) {
   let attachments: Awaited<typeof import("@erpx/files-server/public/attachments/service")>;
   try { attachments = await import("@erpx/files-server/public/attachments/service"); }
@@ -220,9 +240,11 @@ export async function attachmentWork(env: JobEnv) {
   for (const slot of await activeSlots(env)) {
     try {
       const { write, files } = registeredResources(env, slot.id);
-      for (let processed = 0; processed < 25 && await attachments.drainAttachmentScans(write, files); processed++);
+      const feature = await import("@erpx/files-server/public/attachments/feature");
+      const selector = feature.attachmentsV2Enabled() && !feature.attachmentUploadsFrozen() ? {holdingId:slot.id,holdingSlug:trustedHoldingSlug(slot.id)} : undefined;
+      for (let processed = 0; processed < 25 && await attachments.drainAttachmentScans(write, files, undefined, selector); processed++);
       if (cleanupDue) {
-        await attachments.cleanupAttachmentDrafts(write, files);
+        await attachments.cleanupAttachmentDrafts(write, files, selector);
         cleaned = true;
       }
     } catch (error) {
@@ -260,6 +282,9 @@ export async function pmsWork(env: JobEnv) {
 }
 
 export async function legalWork(env: JobEnv) {
+  const legalDocumentsOwner = typeof env.ERPX_LEGAL_DOCUMENTS_OWNER === 'string' ? env.ERPX_LEGAL_DOCUMENTS_OWNER : process.env.ERPX_LEGAL_DOCUMENTS_OWNER;
+  const documentsInTypeScript = legalDocumentsOwner === undefined || legalDocumentsOwner === 'typescript';
+  if (!documentsInTypeScript && legalDocumentsOwner !== 'rust') console.warn(JSON.stringify({ event: 'legal_documents_owner_misconfigured', code: 'ERPX_LEGAL_DOCUMENTS_OWNER_INVALID' }));
   for (const slot of await activeSlots(env)) {
     let resources: ReturnType<typeof registeredResources>;
     try { resources = registeredResources(env,slot.id); }
@@ -272,7 +297,7 @@ export async function legalWork(env: JobEnv) {
     const tasks: [string, () => Promise<unknown>][] = [
       ['reminders', async () => (await import("@erpx/legal-server/public/legal/jobs")).legalReminders(write, slot.id)],
       ['invitations', async () => (await import("@erpx/legal-server/public/legal/invitations")).drainLegalInvitations(write,env)],
-      ['documents', async () => runNativeLegalWorker(slot.id)],
+      ...(documentsInTypeScript ? [['documents', async () => runNativeLegalWorker(slot.id)] as [string, () => Promise<unknown>]] : []),
       ['ai', async () => (await import("@erpx/legal-server/public/legal/jobs")).drainLegalAi(write,env)],
       ['sources', async () => {
         if (!env.CONTROL_DB) return;

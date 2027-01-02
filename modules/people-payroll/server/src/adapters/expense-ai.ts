@@ -3,7 +3,7 @@ import { nativePpStatement } from '@erpx/people-payroll-server/adapters/native-p
 import { expenseAiProposals, expenseAiExisting, expenseAiProposalRow, expenseAiLease, expenseAiQueued } from './pp-read-tail-r66-native';
 import {nativePeoplePayrollReadAll} from './native-people-payroll-read';
 import {readPurchasedAccess} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {peoplePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {peoplePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {captureExpenseQueueActor,withExpensePurchasedRead,withExpensePurchasedCommand,expenseFinalRead} from "@erpx/people-payroll-server/adapters/expense-purchases";
 import {withExpenseAiPurchasedClaim,withExpenseAiPurchasedMutation,expenseJobUnavailable} from "@erpx/people-payroll-server/adapters/expense-ai-purchases";
 import { expenseNativeEffects as workflowExpenseEffects } from "@erpx/workflow-server/public/expense-native-effects";

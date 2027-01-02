@@ -11,6 +11,7 @@ use erpx_commercial_server::public::{
     },
     purchases::{
         CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, current_package_catalogue,
+        lock_purchase_read_sources,
     },
 };
 use erpx_identity_access_server::public::{
@@ -29,11 +30,12 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use erpx_talent_server::public::candidate::{
-    CandidateFuture, CandidateRequest, CandidateRow, PgTalentCandidates, PrivacyAction,
-    PrivacyEventRow, PrivacyRequest, TalentActor, TalentCandidateReadRepository,
-    candidate_not_found, candidate_privacy_workspace, candidate_privacy_workspace_with_purchase,
+    CREATE_OPERATION as CREATE_CANDIDATE_OPERATION, CandidateFuture, CandidateRequest,
+    CandidateRow, PgTalentCandidates, PrivacyAction, PrivacyEventRow, PrivacyRequest,
+    TalentActor, TalentCandidateReadRepository, candidate_id, candidate_not_found,
+    candidate_privacy_workspace, candidate_privacy_workspace_with_purchase,
     change_candidate_privacy_with_legacy_session,
-    create_candidate,
+    create_candidate, erased_email, is_erased, redacted_name,
     require_privacy_permission, require_privacy_scope,
 };
 use erpx_talent_server::public::offer::{
@@ -41,8 +43,9 @@ use erpx_talent_server::public::offer::{
     hire_handoff_source,
 };
 use erpx_talent_server::public::talent_application::{
-    ApplicationChange, ApplicationRequest, PgTalentApplications, ProposalChange, ProposalRequest,
-    change_application, change_proposal, create_application, create_proposal,
+    ApplicationChange, ApplicationRequest, CREATE_APPLICATION_OPERATION, CREATE_PROPOSAL_OPERATION,
+    PgTalentApplications, ProposalChange, ProposalRequest, application_id, change_application,
+    change_proposal, create_application, create_proposal, proposal_id,
 };
 use erpx_talent_server::public::talent_http::{
     TalentLifecycleHttpBackend, TalentLifecycleHttpCommand, TalentLifecycleHttpFuture,
@@ -239,7 +242,7 @@ impl TalentDetailPurchaseResolver {
     }
 }
 
-impl erpx_talent_server::public::native_talent_detail::TalentDetailPurchases
+impl erpx_talent_server::public::talent_detail::TalentDetailPurchases
     for TalentDetailPurchaseResolver
 {
     fn purchases<'a>(
@@ -247,7 +250,7 @@ impl erpx_talent_server::public::native_talent_detail::TalentDetailPurchases
         company_id: &'a str,
         now_ms: i64,
         connection: &'a mut PgConnection,
-    ) -> erpx_talent_server::public::native_talent_detail::TalentDetailReadFuture<
+    ) -> erpx_talent_server::public::talent_detail::TalentDetailReadFuture<
         'a,
         Option<Vec<TalentPurchaseControl>>,
     > {
@@ -282,7 +285,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .current_authority(actor, write, now)
                 .await
         })
@@ -295,7 +298,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .current_privacy_authority(actor, now)
                 .await
         })
@@ -308,7 +311,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Option<CandidateRow>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .candidate(actor, id)
                 .await
         })
@@ -321,7 +324,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Vec<PrivacyEventRow>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .privacy_events(actor, id)
                 .await
         })
@@ -333,7 +336,7 @@ impl TalentCandidateReadRepository for PrivacyRepository<'_> {
     ) -> CandidateFuture<'a, Option<i64>, Self::Error> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            PgTalentCandidates::new(&mut **connection)
+            PgTalentCandidates::new(&mut connection)
                 .assignment_version(actor)
                 .await
         })
@@ -355,7 +358,7 @@ impl TalentPurchaseRead for PrivacyPurchases<'_> {
     ) -> TalentPurchaseFuture<'a, ()> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            TalentPurchaseAdapter::new(&mut **connection, self.catalogue)
+            TalentPurchaseAdapter::new(&mut connection, self.catalogue)
                 .check_history(company_id, capability, mode, now_ms)
                 .await
         })
@@ -370,7 +373,7 @@ impl TalentPurchaseRead for PrivacyPurchases<'_> {
     ) -> TalentPurchaseFuture<'a, Vec<TalentPurchaseControl>> {
         Box::pin(async move {
             let mut connection = self.connection.lock().await;
-            TalentPurchaseAdapter::new(&mut **connection, self.catalogue)
+            TalentPurchaseAdapter::new(&mut connection, self.catalogue)
                 .accesses(company_id, capabilities, mode, now_ms)
                 .await
         })
@@ -401,9 +404,9 @@ fn talent_workspace_value(
         })).collect::<Vec<_>>(),
         "candidates": workspace.candidates.iter().map(|row| serde_json::json!({
             "id": row.id,
-            "legal_name": row.legal_name,
-            "email": row.email,
-            "phone": row.phone,
+            "legal_name": redacted_name(&row.status, &row.legal_name),
+            "email": if is_erased(&row.status) { erased_email(&row.id) } else { row.email.clone() },
+            "phone": if is_erased(&row.status) { None } else { row.phone.clone() },
             "retention_until": row.retention_until,
             "status": row.status,
             "version": row.version,
@@ -422,7 +425,10 @@ fn talent_workspace_value(
             "created_at": row.created_at,
             "updated_at": row.updated_at,
             "job_title": row.job_title,
-            "candidate_name": row.candidate_name,
+            "candidate_name": redacted_name(&row.candidate_status, &row.candidate_name),
+            "candidate_status": row.candidate_status,
+            "interview_starts_at": row.interview_starts_at,
+            "interview_ends_at": row.interview_ends_at,
             "owner_eligible": row.owner_eligible,
         })).collect::<Vec<_>>(),
         "people": workspace.people.iter().map(|row| serde_json::json!({
@@ -455,24 +461,26 @@ fn talent_workspace_value(
 }
 
 #[derive(Clone, Copy)]
-struct TalentSources;
-
-impl HoldingWorkSourcePreparation for TalentSources {
-    fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
-        Box::pin(async { Ok(()) })
-    }
+struct CandidatePrivacySources {
+    write: bool,
+    read: bool,
 }
-
-#[derive(Clone, Copy)]
-struct CandidatePrivacySources(bool);
 
 impl HoldingWorkSourcePreparation for CandidatePrivacySources {
     fn prepare<'c>(&'c self, connection: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
         Box::pin(async move {
-            if !self.0 {
+            if !self.write && !self.read {
                 return Ok(());
             }
-            sqlx::query("LOCK TABLE company_package_grants IN ROW EXCLUSIVE MODE NOWAIT")
+            if !self.write {
+                lock_purchase_read_sources(&mut *connection).await?;
+                return Ok(());
+            }
+            sqlx::query("LOCK TABLE company_package_grants IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+                .execute(&mut *connection)
+                .await
+                .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
+            sqlx::query("LOCK TABLE company_package_history_rights IN SHARE MODE NOWAIT")
                 .execute(&mut *connection)
                 .await
                 .map_err(PersistenceError::pre_snapshot_lock_conflict)?;
@@ -517,18 +525,142 @@ fn log_purchase_observation(event: &impl serde::Serialize) {
     }
 }
 
+const CANDIDATE_SOURCE_IMAGE_QUERY: &str =
+    "SELECT to_jsonb(c)::text FROM talent_candidates c WHERE c.id=$1 AND c.company_id=$2";
+const APPLICATION_SOURCE_IMAGE_QUERY: &str =
+    "SELECT to_jsonb(a)::text FROM talent_applications a WHERE a.id=$1 AND a.company_id=$2";
+const PROPOSAL_SOURCE_IMAGE_QUERY: &str = "SELECT to_jsonb(p)::text FROM talent_proposals p JOIN talent_applications a ON a.id=p.application_id WHERE p.id=$1 AND a.company_id=$2";
+
+fn create_purpose(replay: bool) -> CapabilityPurpose {
+    if replay {
+        return CapabilityPurpose::History;
+    }
+    CapabilityPurpose::NewWork
+}
+
+async fn source_image(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    record_id: &str,
+    query: &'static str,
+) -> Result<Option<String>, Error> {
+    Ok(sqlx::query_scalar(query)
+        .bind(record_id)
+        .bind(company.as_str())
+        .fetch_optional(connection)
+        .await?)
+}
+
 async fn privacy_source_image(
     connection: &mut PgConnection,
     company: &CompanyId,
     candidate_id: &str,
 ) -> Result<Option<String>, Error> {
-    Ok(sqlx::query_scalar(
-        "SELECT to_jsonb(c)::text FROM talent_candidates c WHERE c.id=$1 AND c.company_id=$2",
+    source_image(
+        connection,
+        company,
+        candidate_id,
+        CANDIDATE_SOURCE_IMAGE_QUERY,
     )
-    .bind(candidate_id)
-    .bind(company.as_str())
-    .fetch_optional(connection)
-    .await?)
+    .await
+}
+
+async fn begin_create_purchase(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    actor: &TalentActor,
+    holding: &HoldingId,
+    mode: PackageEnforcementMode,
+    now: i64,
+    key: &str,
+    operation: &str,
+    record_id: &str,
+    capability: TalentCapability,
+    boundary_key: String,
+) -> Result<Option<(PurchaseCommandBoundary, CommercialCatalogue)>, Error> {
+    if mode == PackageEnforcementMode::Disabled {
+        return Ok(None);
+    }
+    require_selected_actor_current(connection, current, now).await?;
+    lock_company_purchase_advisory_sources(connection, &actor.company_id).await?;
+    let replay: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM command_receipts WHERE command_id=$1 AND operation=$2 \
+         AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4 AND record_id=$5)",
+    )
+    .bind(key)
+    .bind(operation)
+    .bind(actor.user_id.as_str())
+    .bind(actor.company_id.as_str())
+    .bind(record_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    let catalogue = current_package_catalogue()?;
+    let purpose = create_purpose(replay);
+    let admission =
+        PgCapabilityDecisionReader::new(actor.company_id.clone(), connection, &catalogue)
+            .require(
+                capability.as_str(),
+                purpose,
+                mode,
+                TimestampMillis::new(now),
+            )
+            .await?;
+    if mode == PackageEnforcementMode::Shadow
+        && let (Some(decision), Some(revision)) = (admission.decision, admission.revision)
+    {
+        log_purchase_observation(&serde_json::json!({
+            "event": "commercial.purchase.shadow", "phase": "read",
+            "companyId": actor.company_id.as_str(), "capability": capability.as_str(),
+            "purpose": purpose, "code": decision.code.as_code(), "purchaseRevision": revision,
+        }));
+    }
+    let mut purchase = PurchaseCommandBoundary::new(
+        mode,
+        boundary_key,
+        PurchaseCommandScope {
+            company_id: actor.company_id.clone(),
+            capability: capability.as_str().to_owned(),
+            purpose,
+        },
+    )?
+    .ok_or_else(unavailable)?;
+    purchase.begin(connection, holding, &catalogue).await?;
+    Ok(Some((purchase, catalogue)))
+}
+
+async fn complete_create_purchase<C: Clock>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    clock: &C,
+    holding: &HoldingId,
+    mut purchase: PurchaseCommandBoundary,
+    catalogue: &CommercialCatalogue,
+    company: &CompanyId,
+    record_id: &str,
+    image_query: &'static str,
+    changed_message: &'static str,
+) -> Result<(), Error> {
+    let image = source_image(connection, company, record_id, image_query).await?;
+    sqlx::raw_sql(
+        "SET CONSTRAINTS finance_book_projection IMMEDIATE; \
+         SET CONSTRAINTS finance_book_projection DEFERRED; SET CONSTRAINTS ALL IMMEDIATE",
+    )
+    .execute(&mut *connection)
+    .await?;
+    require_selected_actor_current(connection, current, clock.now().get()).await?;
+    if image.is_none() || source_image(connection, company, record_id, image_query).await? != image {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TALENT_SOURCE_CHANGED",
+            changed_message,
+        )
+        .into());
+    }
+    let completed = purchase.complete(connection, holding, catalogue).await?;
+    if let Some(observation) = completed.observation {
+        log_purchase_observation(&observation);
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -621,7 +753,11 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
                     destination: "talent".into(),
                     api: true,
                 },
-                CandidatePrivacySources(privacy_package_mode().is_ok_and(|mode| mode != PackageEnforcementMode::Disabled)),
+                CandidatePrivacySources {
+                    write: privacy_package_mode()
+                        .is_ok_and(|mode| mode != PackageEnforcementMode::Disabled),
+                    read: false,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let clock = clock.clone();
@@ -739,6 +875,35 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
         let expected = company.clone();
+        let candidate_mode =
+            if matches!(&command, TalentLifecycleHttpCommand::CandidateCreate { .. }) {
+                privacy_package_mode()?
+            } else {
+                PackageEnforcementMode::Disabled
+            };
+        let application_mode = if matches!(
+            &command,
+            TalentLifecycleHttpCommand::ApplicationCreate { .. }
+        ) {
+            privacy_package_mode()?
+        } else {
+            PackageEnforcementMode::Disabled
+        };
+        let proposal_mode = if matches!(&command, TalentLifecycleHttpCommand::ProposalCreate { .. })
+        {
+            privacy_package_mode()?
+        } else {
+            PackageEnforcementMode::Disabled
+        };
+        let read_mode = if matches!(
+            &command,
+            TalentLifecycleHttpCommand::Workspace
+                | TalentLifecycleHttpCommand::CandidatePrivacy { .. }
+        ) {
+            privacy_package_mode()?
+        } else {
+            PackageEnforcementMode::Disabled
+        };
         let mutation = !matches!(
             command,
             TalentLifecycleHttpCommand::Workspace
@@ -768,7 +933,12 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
                     destination: "talent".into(),
                     api: true,
                 },
-                TalentSources,
+                CandidatePrivacySources {
+                    write: candidate_mode != PackageEnforcementMode::Disabled
+                        || application_mode != PackageEnforcementMode::Disabled
+                        || proposal_mode != PackageEnforcementMode::Disabled,
+                    read: read_mode != PackageEnforcementMode::Disabled,
+                },
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
@@ -824,10 +994,43 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
                                 let input: CandidateRequest = parse(&body)?;
                                 let key =
                                     erpx_platform_shared_server::public::CommandKey::new(idempotency_key)?;
+                                let record_id = candidate_id(key.as_str());
+                                let admitted = begin_create_purchase(
+                                    connection,
+                                    current,
+                                    &actor,
+                                    &holding,
+                                    candidate_mode,
+                                    now,
+                                    key.as_str(),
+                                    CREATE_CANDIDATE_OPERATION,
+                                    &record_id,
+                                    TalentCapability::Candidates,
+                                    format!("talent-candidate:{}", key.as_str()),
+                                )
+                                .await?;
                                 let date = today(connection).await?;
                                 let mut repository = PgTalentCandidates::new(connection);
-                                create_candidate(&mut repository, &actor, &key, &input, &date, now)
-                                    .await?
+                                let data = create_candidate(
+                                    &mut repository, &actor, &key, &input, &date, now,
+                                )
+                                .await?;
+                                if let Some((purchase, catalogue)) = admitted {
+                                    complete_create_purchase(
+                                        connection,
+                                        current,
+                                        &*clock,
+                                        &holding,
+                                        purchase,
+                                        &catalogue,
+                                        &actor.company_id,
+                                        &record_id,
+                                        CANDIDATE_SOURCE_IMAGE_QUERY,
+                                        "The candidate changed before commit. Refresh before retrying.",
+                                    )
+                                    .await?;
+                                }
+                                data
                             }
                             TalentLifecycleHttpCommand::CandidatePrivacy { candidate_id } => {
                                 let mode = privacy_package_mode()?;
@@ -872,9 +1075,24 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
                                 let input: ApplicationRequest = parse(&body)?;
                                 let key =
                                     erpx_platform_shared_server::public::CommandKey::new(idempotency_key)?;
+                                let record_id = application_id(key.as_str());
+                                let admitted = begin_create_purchase(
+                                    connection,
+                                    current,
+                                    &actor,
+                                    &holding,
+                                    application_mode,
+                                    now,
+                                    key.as_str(),
+                                    CREATE_APPLICATION_OPERATION,
+                                    &record_id,
+                                    TalentCapability::Applications,
+                                    format!("talent-application:{}", key.as_str()),
+                                )
+                                .await?;
                                 let date = today(connection).await?;
                                 let mut repository = PgTalentApplications::new(connection);
-                                create_application(
+                                let data = create_application(
                                     &mut repository,
                                     &actor,
                                     &key,
@@ -882,7 +1100,23 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
                                     &date,
                                     now,
                                 )
-                                .await?
+                                .await?;
+                                if let Some((purchase, catalogue)) = admitted {
+                                    complete_create_purchase(
+                                        connection,
+                                        current,
+                                        &*clock,
+                                        &holding,
+                                        purchase,
+                                        &catalogue,
+                                        &actor.company_id,
+                                        &record_id,
+                                        APPLICATION_SOURCE_IMAGE_QUERY,
+                                        "The application changed before commit. Refresh before retrying.",
+                                    )
+                                    .await?;
+                                }
+                                data
                             }
                             TalentLifecycleHttpCommand::ApplicationChange {
                                 application_id,
@@ -912,10 +1146,41 @@ impl<C: Clock + Send + Sync + 'static> TalentService<C> {
                                 let input: ProposalRequest = parse(&body)?;
                                 let key =
                                     erpx_platform_shared_server::public::CommandKey::new(idempotency_key)?;
+                                let record_id = proposal_id(key.as_str());
+                                let admitted = begin_create_purchase(
+                                    connection,
+                                    current,
+                                    &actor,
+                                    &holding,
+                                    proposal_mode,
+                                    now,
+                                    key.as_str(),
+                                    CREATE_PROPOSAL_OPERATION,
+                                    &record_id,
+                                    TalentCapability::Applications,
+                                    format!("talent-proposal:{}", key.as_str()),
+                                )
+                                .await?;
                                 let date = today(connection).await?;
                                 let mut repository = PgTalentApplications::new(connection);
-                                create_proposal(&mut repository, &actor, &key, &input, &date, now)
-                                    .await?
+                                let data = create_proposal(&mut repository, &actor, &key, &input, &date, now)
+                                    .await?;
+                                if let Some((purchase, catalogue)) = admitted {
+                                    complete_create_purchase(
+                                        connection,
+                                        current,
+                                        &*clock,
+                                        &holding,
+                                        purchase,
+                                        &catalogue,
+                                        &actor.company_id,
+                                        &record_id,
+                                        PROPOSAL_SOURCE_IMAGE_QUERY,
+                                        "The proposal changed before commit. Refresh before retrying.",
+                                    )
+                                    .await?;
+                                }
+                                data
                             }
                             TalentLifecycleHttpCommand::ProposalChange {
                                 proposal_id,
@@ -1041,19 +1306,20 @@ impl<C: Clock + Send + Sync + 'static> TalentBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
+        mutation: bool,
     ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(not_found());
+        }
         let (branch, department) = self.scopes.slugs(headers)?;
-        Ok((
-            inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
-        ))
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
+        let selection = if mutation {
+            captured.resolve()?
+        } else {
+            captured.resolve_read(self.service.company().clone())?
+        };
+        Ok((inbound.into_proof(), selection))
     }
 }
 
@@ -1072,7 +1338,14 @@ impl<C: Clock + Send + Sync + 'static> TalentLifecycleHttpBackend for TalentBack
                 let selected = CapturedHoldingMutation::capture(request.headers, branch, department).resolve()?;
                 (inbound.into_proof(), selected)
             } else {
-                self.context(request.headers)?
+                let mutation = !matches!(
+                    &request.command,
+                    TalentLifecycleHttpCommand::Workspace
+                        | TalentLifecycleHttpCommand::CandidatePrivacy { .. }
+                        | TalentLifecycleHttpCommand::HireHandoff { .. }
+                        | TalentLifecycleHttpCommand::HireHandoffQueue
+                );
+                self.context(request.headers, mutation)?
             };
             self.service
                 .command(request.host, proof, selection, request.command)

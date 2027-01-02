@@ -331,9 +331,7 @@ impl<C: Clock + Send + Sync + 'static> MemberProfileCommandHttpBackend for Membe
     ) -> MemberProfileCommandHttpFuture<'a> {
         Box::pin(async move {
             use erpx_organization_server::public::member_profile::MemberProfileCommandHttpKind;
-            let MemberProfileCommandHttpKind::Save = request.kind else {
-                return Err(invalid());
-            };
+            let MemberProfileCommandHttpKind::Save = request.kind;
             let key = request.key.cloned().ok_or_else(invalid)?;
             let (proof, selection) = self.context(request.headers, request.public)?;
             self.service

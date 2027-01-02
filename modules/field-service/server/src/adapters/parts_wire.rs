@@ -340,7 +340,7 @@ fn int(v: &CommandJson, name: &str) -> Result<i64, FieldServiceWireFailure> {
 }
 fn iso_date(s: &str) -> bool {
     let b = s.as_bytes();
-    if b.len() != 10
+    if s.chars().count() != 10
         || b[4] != b'-'
         || b[7] != b'-'
         || !b
@@ -454,6 +454,29 @@ pub fn normalize_field_service_parts(
                 })
             })
             .collect::<Result<Vec<_>, FieldServiceWireFailure>>()?;
+        let mut seen: Vec<&str> = Vec::with_capacity(allocations.len());
+        let mut total: i64 = 0;
+        for (index, lot) in allocations.iter().enumerate() {
+            if seen.contains(&lot.lot_id.as_str()) {
+                let mut path = field("allocations");
+                path.push(FieldServiceIssuePath::Index(index));
+                path.push(FieldServiceIssuePath::Field("lotId"));
+                return Err(FieldServiceWireFailure::validation(
+                    "invalid_value",
+                    path,
+                    "Allocate each lot or serial once with a positive quantity.".into(),
+                ));
+            }
+            seen.push(lot.lot_id.as_str());
+            total = total.checked_add(lot.quantity_milli).unwrap_or(i64::MAX);
+        }
+        if !allocations.is_empty() && total != int(&json, "quantityMilli")? {
+            return Err(FieldServiceWireFailure::validation(
+                "invalid_value",
+                field("allocations"),
+                "Allocate the full issued quantity to the selected lots or serials.".into(),
+            ));
+        }
         FieldServicePartsInput::Issue {
             expected_version,
             reservation_id: text(&json, "reservationId")?,
@@ -608,6 +631,14 @@ pub fn normalize_service_request(
 mod request_tests {
     use super::*;
     #[test]
+    fn iso_date_counts_unicode_scalars() {
+        assert!(iso_date("2024-02-29"));
+        assert!(!iso_date("2026-02-29"));
+        assert!(!iso_date(&"é".repeat(10)));
+        assert!(!iso_date(&"é".repeat(5)));
+        assert!(iso_date("2026-01-01"));
+    }
+    #[test]
     fn agreement_create_normalizes_defaults_and_retained_validation_messages() {
         let input = br#"{"entity":"agreement","branchId":"branch","customerId":"customer","title":"  Visit  ","startDate":"2026-01-01","endDate":"2026-12-31","currency":"thb","visitRateMinor":0}"#;
         let value = normalize_agreement_create(input).unwrap();
@@ -668,6 +699,24 @@ mod request_tests {
         assert_eq!(value.scheduled_at, None);
         let no_date=normalize_service_request(br#"{"agreementId":"a","agreementVersion":2,"title":"Visit","issue":"Broken","site":"Shop","technicianId":"u"}"#).unwrap();
         assert_ne!(value.receipt_input.as_str(), no_date.receipt_input.as_str());
+    }
+    #[test]
+    fn issue_allocations_cover_the_full_quantity_once_per_lot() {
+        let partial = br#"{"action":"issue-part","expectedVersion":2,"reservationId":"r","quantityMilli":1000,"allocations":[{"lotId":"l1","quantityMilli":400,"balanceVersion":1}],"reason":"Issue"}"#;
+        let error = normalize_field_service_parts(partial).err().unwrap();
+        assert_eq!(error.issues[0].code, "invalid_value");
+        assert_eq!(error.issues[0].path, field("allocations"));
+        let duplicate = br#"{"action":"issue-part","expectedVersion":2,"reservationId":"r","quantityMilli":1000,"allocations":[{"lotId":"l1","quantityMilli":500,"balanceVersion":1},{"lotId":"l1","quantityMilli":500,"balanceVersion":1}],"reason":"Issue"}"#;
+        let error = normalize_field_service_parts(duplicate).err().unwrap();
+        assert_eq!(error.issues[0].code, "invalid_value");
+        assert_eq!(error.issues[0].path.len(), 3);
+        assert_eq!(error.issues[0].path[0], FieldServiceIssuePath::Field("allocations"));
+        assert_eq!(error.issues[0].path[1], FieldServiceIssuePath::Index(1));
+        assert_eq!(error.issues[0].path[2], FieldServiceIssuePath::Field("lotId"));
+        let untracked = br#"{"action":"issue-part","expectedVersion":2,"reservationId":"r","quantityMilli":1000,"allocations":[],"reason":"Issue"}"#;
+        assert!(normalize_field_service_parts(untracked).is_ok());
+        let covered = br#"{"action":"issue-part","expectedVersion":2,"reservationId":"r","quantityMilli":1000,"allocations":[{"lotId":"l1","quantityMilli":400,"balanceVersion":1},{"lotId":"l2","quantityMilli":600,"balanceVersion":2}],"reason":"Issue"}"#;
+        assert!(normalize_field_service_parts(covered).is_ok());
     }
     #[test]
     fn request_validation_rejects_short_title_and_noninteger_schedule() {

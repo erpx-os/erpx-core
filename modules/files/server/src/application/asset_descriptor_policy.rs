@@ -14,21 +14,22 @@ use crate::domain::asset_descriptor_policy::{
     AssetActor, AssetDescriptorFacts, AssetDescriptorScope, asset_descriptor_scope, target_kind,
 };
 use crate::domain::quality_hold_policy::Operation;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Asset descriptor fact read (TypeScript `readDescriptor` for
 /// `asset`). The implementation binds `(target_id, company_id)` and
 /// returns `None` when the asset is not found in that Company; a
 /// returned row is data, not a grant.
-pub trait AssetDescriptorFactsPort: Sync {
+pub type AssetDescriptorFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait AssetDescriptorFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_asset_descriptor<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<AssetDescriptorFacts>, BusinessError>;
+    ) -> AssetDescriptorFactsReadFuture<'a, Option<AssetDescriptorFacts>, E>;
 }
 
 /// Authorize one Asset attachment target, mirroring the descriptor
@@ -39,22 +40,23 @@ pub trait AssetDescriptorFactsPort: Sync {
 /// owner read errors propagate unchanged and domain denials keep
 /// their exact codes/messages. Asset source/purchase hooks stay
 /// composition's responsibility.
-pub async fn authorize_asset_descriptor_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_asset_descriptor_attachment_target<E, F>(
+    facts: &mut F,
     actor: &AssetActor,
     target_type: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<AssetDescriptorScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<AssetDescriptorScope>, E>
 where
-    F: AssetDescriptorFactsPort,
+    E: From<BusinessError>,
+    F: AssetDescriptorFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let row = facts
-        .read_asset_descriptor(c, target_id, &actor.company_id)
+        .read_asset_descriptor(target_id, &actor.company_id)
         .await?;
     Ok(Some(asset_descriptor_scope(
         actor,

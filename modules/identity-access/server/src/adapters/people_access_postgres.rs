@@ -350,14 +350,14 @@ impl PeopleRelationshipRepository for PgPeopleRelationships<'_> {
             self.ready().await?;
             Ok(sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM assignments a \
-                 JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+                 LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
                  JOIN iam_roles r ON r.id=a.role AND r.company_id IN ('*',a.company_id) \
                   AND r.status='active' \
                  JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id \
                   AND v.revision=r.published_revision \
                  WHERE a.id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.revoked_at IS NULL \
                  AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,a.company_id,$4) \
-                 AND iam_role_allows(a.role,a.company_id,$5) AND m.status='active' \
+                 AND iam_role_allows(a.role,a.company_id,$5) AND COALESCE(m.status,'active')='active' \
                  AND (m.login_policy IS DISTINCT FROM 'emergency' OR ($6::bigint IS NOT NULL \
                   AND $6::bigint>$4::bigint)) \
                  AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions x WHERE x.session_id=$7 \
@@ -500,8 +500,7 @@ impl PeopleRelationshipRepository for PgPeopleRelationships<'_> {
                 result_json: row
                     .try_get::<Option<String>, _>("result_json")
                     .ok()
-                    .flatten()
-                    .unwrap_or_default(),
+                    .flatten(),
                 authority_json: row
                     .try_get::<Option<String>, _>("authority_json")
                     .ok()
@@ -1054,6 +1053,82 @@ mod postgres_tests {
             assert_eq!(
                 business(preview(&pool, &actor, self_change).await.unwrap_err()).code,
                 "SELF_ACCESS_CHANGE"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL for the isolated local PostgreSQL fixture"]
+    async fn memberless_actor_passes_current_authority_while_suspended_and_revoked_fail() {
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let actor = actor(&[
+                "iam.read",
+                "people.relationships.read",
+                "people.relationships.manage",
+            ]);
+            sqlx::raw_sql(
+                "DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let principal: bool =
+                sqlx::query_scalar("SELECT iam_principal_active('actor','company',5000)")
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert!(principal, "absent member row must stay principal-active");
+            let allowed: bool = sqlx::query_scalar(
+                "SELECT iam_role_allows('it_admin','company','people.relationships.manage')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert!(allowed, "the assignment role must keep the permission");
+            assert!(
+                preview(&pool, &actor, organization_change("Partner", 0))
+                    .await
+                    .is_ok(),
+                "memberless legitimate assignment must pass current authority"
+            );
+
+            sqlx::raw_sql(
+                "INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,\
+                 login_policy,version) VALUES('company','actor','local:actor','person-actor',\
+                 'suspended','local',1)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                business(
+                    preview(&pool, &actor, organization_change("Denied", 0))
+                        .await
+                        .unwrap_err()
+                )
+                .code,
+                "ACCESS_OBJECT_CHANGED"
+            );
+
+            sqlx::raw_sql(
+                "UPDATE iam_members SET status='active' WHERE company_id='company' \
+                 AND user_id='actor';\
+                 INSERT INTO iam_revoked_sessions(session_id,company_id,user_id,revoked_at) \
+                 VALUES('session-actor','company','actor',5000)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                business(
+                    preview(&pool, &actor, organization_change("Denied", 0))
+                        .await
+                        .unwrap_err()
+                )
+                .code,
+                "ACCESS_OBJECT_CHANGED"
             );
         })
         .await;

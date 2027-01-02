@@ -73,7 +73,7 @@ impl CompanySlot {
         state: &str,
     ) -> Result<Self, BusinessError> {
         let valid_slug = !slug.is_empty()
-            && slug.len() <= SLUG_MAXIMUM
+            && slug.chars().count() <= SLUG_MAXIMUM
             && slug.as_bytes()[0].is_ascii_lowercase()
             && slug
                 .bytes()
@@ -140,7 +140,7 @@ fn valid_name(value: &str) -> bool {
     let trimmed = js_trim(value);
     !trimmed.is_empty()
         && cp_len(trimmed) <= NAME_MAXIMUM
-        && value.len() <= 4096
+        && cp_len(value) <= 4096
         && !value.chars().any(char::is_control)
 }
 
@@ -171,6 +171,16 @@ impl OnboardingView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_name_bound_counts_unicode_scalars() {
+        let at_limit = format!("{}{}", " ".repeat(3800), "ก".repeat(200));
+        assert!(valid_name(&at_limit));
+        let emoji = format!("{}{}", " ".repeat(3800), "😀".repeat(200));
+        assert!(valid_name(&emoji));
+        let over = format!("{}{}", " ".repeat(3900), "ก".repeat(200));
+        assert!(!valid_name(&over));
+    }
 
     #[test]
     fn view_serializes_the_exact_owner_shape_without_holding_identifiers() {

@@ -407,7 +407,7 @@ async fn agent_governance_persists_catalogue_pool_assignment_and_session_evidenc
             )
             .await
             .unwrap_err()),
-            "IDEMPOTENCY_CONFLICT"
+            "CONFLICT"
         );
 
         let version = create_version(

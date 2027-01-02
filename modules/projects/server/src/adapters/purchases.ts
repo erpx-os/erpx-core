@@ -12,7 +12,7 @@ import {projectWorkerReferenceSourceReadLocks,projectWorkerReferenceWitness} fro
 import {projectTaskSourceReadLocks} from "@erpx/operations-server/public/project-source-locks";
 import {workContextGuards,financialConstraintError} from '@erpx/workflow-server/public/command-guards';
 import {readPurchasedAccesses, checkPurchasedCapability, companyPurchaseReadLocks, primePurchaseBoundary, purchaseCommandFailure, runPurchaseBoundary} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {projectsPackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {projectsPackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {clearWorkflowCommandAssertions} from "@erpx/workflow-server/public/command-assertion-effects";
@@ -30,12 +30,12 @@ async function targetImage(database:SqlDatabase,actor:StaffActor,projectId:strin
   :target.kind==='allocation'?['projects_rd_purchase_target_allocation',[actor.companyId,target.id]]
   :target.kind==='cost_line'?['projects_rd_purchase_target_cost_line',[actor.companyId,projectId,target.id]]
   :['projects_rd_purchase_target_handoff',[actor.companyId,target.id]];
- const row=await nativeProjectReadFirst<Record<string,string|number|null>>(kind,values,database);
+ const row=await nativeProjectReadFirst<Record<string,string|number|null>>(kind,values,database,{companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,role:actor.role});
  if(row&&row.project_id!==projectId)throw new ApiError(409,'PROJECT_SOURCE_CHANGED','The original Project source changed.');
  return row;
 }
 async function source(database:SqlDatabase,actor:StaffActor,id:string,member:boolean){
- const row=await nativeProjectReadFirst<Source>('projects_rd_purchase_source',[id,actor.companyId,member,actor.userId,actor.userId],database);
+ const row=await nativeProjectReadFirst<Source>('projects_rd_purchase_source',[id,actor.companyId,member,actor.userId,actor.userId],database,{companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,role:actor.role});
  if(!row)throw new ApiError(404,"PROJECT_NOT_FOUND","Project not found in the current workspace.");
  return row;
 }
@@ -45,11 +45,11 @@ async function current(database:SqlDatabase,actor:StaffActor,key:string,permissi
  // policy while validating the actual selected assignment, never another role.
  const scope={company_id:actor.companyId,branch_id:actor.branchId,department_id:actor.departmentId};
  const check=async(unit:SqlDatabase)=>{
-  const found=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_purchase_assignment_authority',[actor.assignmentId,actor.userId,actor.role,permission,scope.company_id,scope.branch_id,scope.department_id],unit);
+  const found=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_purchase_assignment_authority',[actor.assignmentId,actor.userId,actor.role,permission,scope.company_id,scope.branch_id,scope.department_id],unit,{companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,role:actor.role});
   if(!found?.allowed)throw new ApiError(403,"PROJECT_ACCESS_CHANGED","Choose a current Project assignment.");
   const guards=[...workContextGuards(unit,actor,key),...iamMutationGuards(unit,actor,key)];
   for(const guard of guards){
-   if(isNativeWorkflowWrite(guard))await guard.withContext({db:unit,companyId:actor.companyId,key,now:Date.now()}).run();
+   if(isNativeWorkflowWrite(guard))await guard.withContext({db:unit,companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,key,now:Date.now()}).run();
    else await guard.run();
   }
   await clearWorkflowCommandAssertions(unit,key).run();
@@ -99,7 +99,7 @@ async function workerReferences(database:SqlDatabase,companyId:string,users:read
 }
 async function memberUsers(database:SqlDatabase,id:string){return (await projectMemberRows(database,id)).results.map(row=>row.user_id);}
 export function readReceiptOperation(database:SqlDatabase,actor:StaffActor,key:string){
- return nativeProjectReadFirst<{operation:string}>('projects_rd_command_receipt_operation',[key,actor.userId,actor.companyId],database);
+ return nativeProjectReadFirst<{operation:string}>('projects_rd_command_receipt_operation',[key,actor.userId,actor.companyId],database,{companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,role:actor.role});
 }
 export async function withProjectPurchasedCommand<Result>(owner:SqlDatabase,actor:StaffActor,
  command:{key:string;operations:readonly string[];projectId:string;purpose:CapabilityPurpose;capability?:ProjectCapability;permission?:string;existing?:boolean;member?:boolean;target?:ProjectPurchaseTarget;memberUserIds?:readonly string[]},run:(database:SqlDatabase)=>Promise<Result>){

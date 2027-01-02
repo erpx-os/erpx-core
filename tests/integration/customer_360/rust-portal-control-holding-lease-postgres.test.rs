@@ -16,7 +16,7 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::{Connection, PgConnection};
+use sqlx::PgConnection;
 const NOW: i64 = 1_800_000_000_000;
 async fn setup_control(pool: &DatabasePool) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres");

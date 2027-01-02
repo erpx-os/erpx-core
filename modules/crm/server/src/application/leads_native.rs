@@ -33,6 +33,30 @@ pub struct OpportunityFacts {
     pub sales_id: Option<String>,
 }
 
+pub struct UpdateLeadArgs<'a> {
+    pub company_id: &'a str,
+    pub record_id: &'a str,
+    pub command_key: &'a str,
+    pub actor_id: &'a str,
+    pub record: &'a LeadFacts,
+    pub input: &'a LeadChangeInput,
+    pub plan: &'a LeadChangePlan,
+    pub now: i64,
+}
+
+pub struct UpdateOpportunityArgs<'a> {
+    pub company_id: &'a str,
+    pub opportunity_id: &'a str,
+    pub lead_id: &'a str,
+    pub command_key: &'a str,
+    pub actor_id: &'a str,
+    pub record: &'a OpportunityFacts,
+    pub lead: &'a LeadFacts,
+    pub input: &'a OpportunityChangeInput,
+    pub plan: &'a OpportunityChangePlan,
+    pub now: i64,
+}
+
 pub trait LeadRepository: Send {
     type Error: From<BusinessError> + Send;
 
@@ -65,28 +89,12 @@ pub trait LeadRepository: Send {
 
     fn update_lead<'a>(
         &'a mut self,
-        company_id: &'a str,
-        record_id: &'a str,
-        command_key: &'a str,
-        actor_id: &'a str,
-        record: &'a LeadFacts,
-        input: &'a LeadChangeInput,
-        plan: &'a LeadChangePlan,
-        now: i64,
+        args: UpdateLeadArgs<'a>,
     ) -> LeadsFuture<'a, (), Self::Error>;
 
     fn update_opportunity<'a>(
         &'a mut self,
-        company_id: &'a str,
-        opportunity_id: &'a str,
-        lead_id: &'a str,
-        command_key: &'a str,
-        actor_id: &'a str,
-        record: &'a OpportunityFacts,
-        lead: &'a LeadFacts,
-        input: &'a OpportunityChangeInput,
-        plan: &'a OpportunityChangePlan,
-        now: i64,
+        args: UpdateOpportunityArgs<'a>,
     ) -> LeadsFuture<'a, (), Self::Error>;
 }
 
@@ -180,16 +188,16 @@ where
         actor.can_manage,
     )?;
     repository
-        .update_lead(
-            &actor.company_id,
+        .update_lead(UpdateLeadArgs {
+            company_id: &actor.company_id,
             record_id,
             command_key,
-            &actor.user_id,
-            &record,
+            actor_id: &actor.user_id,
+            record: &record,
             input,
-            &plan,
+            plan: &plan,
             now,
-        )
+        })
         .await?;
     Ok(plan)
 }
@@ -261,18 +269,18 @@ where
     let is_owner = actor.user_id == lead.owner_id;
     require_opportunity_state(&plan.action, &opportunity.stage, is_owner, actor.can_manage)?;
     repository
-        .update_opportunity(
-            &actor.company_id,
+        .update_opportunity(UpdateOpportunityArgs {
+            company_id: &actor.company_id,
             opportunity_id,
-            record_id,
+            lead_id: record_id,
             command_key,
-            &actor.user_id,
-            &opportunity,
-            &lead,
+            actor_id: &actor.user_id,
+            record: &opportunity,
+            lead: &lead,
             input,
-            &plan,
+            plan: &plan,
             now,
-        )
+        })
         .await?;
     Ok(plan)
 }

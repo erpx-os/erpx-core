@@ -173,10 +173,9 @@ describe('Identity access read-tail r34 wiring', () => {
 
   test('locks, session authority, native kinds and r1-r33 helpers stay untouched', () => {
     expect(hash('adapters/payroll-cancellation-grant.ts')).toBe('c6f503fb19207249644cf0362739e7e07fab3f245b4d2fb58897317cc30e0ffb');
-    // Lane 142: iam-probe keeps only the live revoked probe; r27/r29/r31/r32/
-    // r33 files are retired. Lane 825: r28 is retired whole (native POS role plan).
-    const probeSql = readAbsent('adapters/iam-probe-sql.ts');
-    expect((probeSql.match(/export const revokedSessionProbeSql =/g) ?? []).length).toBe(1);
+    expect(existsSync(resolve(srcRoot, 'adapters/iam-probe-sql.ts'))).toBe(false);
+    expect(readAbsent('adapters/record-source-authority.ts')).toContain("await identitySourceSql('pc_guard_revoked_session_probe')");
+    expect(readAbsent('adapters/control_read_plan.rs')).toContain('SQL_GUARD_REVOKED_SESSION_PROBE: &str');
     expect((readAbsent('adapters/read-tail-family-r28.ts').match(/export const assignmentRoleSql =/g) ?? []).length).toBe(0);
     for (const [rel, name] of [
       ['adapters/read-tail-family-r27.ts', 'iamConnectionByIdSql'],
@@ -202,7 +201,7 @@ describe('Identity access read-tail r34 wiring', () => {
       ['adapters/iam-store.ts', '5edee4fe79cd60253d98d114f5f4c918c468b898dd8058058411fbacf4517851'],
       ['adapters/queued-social-source-authority.ts', '64dff9636bc601e1a0c02e298560b43bd1019f080f3837088cf8f5d49ccae389'],
       ['adapters/executive-authority-source.ts', '97894dfd7c3fe4936679efad13eb6348f902dac76925dda54aefd238baf5f1d4'],
-      ['adapters/record-source-authority.ts', 'f9920ff1680a146435219cd33e1eb5c075d61b3de3dd31f5e651784507743445'],
+      ['adapters/record-source-authority.ts', '99ab2aff908ed915976f47958c03958c8335670118d6c284d656ae4dbf4ba62a'],
       ['adapters/executive-report-sources.ts', '0e76dacf40b9edc9c55d26619b2df5a9be71bd427d18c5651b49c36f4b00f8bf'],
     ];
     for (const [rel, sha] of pins) (existsSync(resolve(srcRoot, rel)) ? expect(hash(rel), rel).toBe(sha) : expect(existsSync(resolve(srcRoot, rel)), rel).toBe(false));

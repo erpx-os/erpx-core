@@ -133,7 +133,7 @@ pub fn unavailable() -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -163,10 +163,10 @@ pub fn validate_request(request: &UsageReadRequest) -> Result<UsageReadKind, Bus
         UsageReadKind::StoredOriginals => {
             valid_timestamp(request.start)
                 && valid_timestamp(request.end)
-                && request.branch_id.as_deref().is_none_or(|v| valid_id(v))
+                && request.branch_id.as_deref().is_none_or(valid_id)
         }
         UsageReadKind::UnreconciledOriginals => {
-            valid_timestamp(request.end) && request.branch_id.as_deref().is_none_or(|v| valid_id(v))
+            valid_timestamp(request.end) && request.branch_id.as_deref().is_none_or(valid_id)
         }
         UsageReadKind::Reconciliation | UsageReadKind::EarliestOriginal => no_params,
     };
@@ -291,84 +291,6 @@ pub fn tax_response_witness(
     facts: &TaxSignatureFacts,
 ) -> String {
     let canonical = serde_json::json!([company, request.id, request.link_id, facts]);
-    let raw = serde_json::to_string(&canonical).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    hex::encode(hasher.finalize())
-}
-
-// --- Finance review-file attachment list -----------------------------------
-//
-// Owner-local successor of the single SELECT in
-// `adapters/finance-review-file-sources.ts`. The two guard assertions in that
-// file stay TypeScript: they execute in the caller's command transaction.
-
-pub const REVIEW_FILES: &str = "review_files";
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct ReviewFilesRequest {
-    pub kind: String,
-    pub target_type: String,
-    pub target_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct ReviewFileRow {
-    pub link_id: String,
-    pub source_id: Option<String>,
-    pub link_state: String,
-    pub set_state: String,
-    pub purpose_key: String,
-    pub checksum_sha256: Option<String>,
-    pub media_type: Option<String>,
-    pub bytes: Option<i64>,
-    pub source_state: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ReviewFilesFacts {
-    ReviewFiles { rows: Vec<ReviewFileRow> },
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub struct ReviewFilesResponse {
-    pub data: ReviewFilesFacts,
-    pub witness: String,
-}
-
-pub fn review_invalid() -> BusinessError {
-    BusinessError::invalid(
-        "FILES_REVIEW_FILE_READ_INVALID",
-        "Use one bounded Files review-file read.",
-    )
-}
-
-pub fn review_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "FILES_REVIEW_FILE_READ_UNAVAILABLE",
-        "The native Files review-file service is unavailable.",
-    )
-}
-
-pub fn validate_review_request(request: &ReviewFilesRequest) -> Result<(), BusinessError> {
-    if request.kind == REVIEW_FILES
-        && valid_id(&request.target_type)
-        && valid_id(&request.target_id)
-    {
-        Ok(())
-    } else {
-        Err(review_invalid())
-    }
-}
-
-pub fn review_response_witness(
-    company: &str,
-    request: &ReviewFilesRequest,
-    facts: &ReviewFilesFacts,
-) -> String {
-    let canonical = serde_json::json!([company, request.target_type, request.target_id, facts]);
     let raw = serde_json::to_string(&canonical).unwrap_or_default();
     let mut hasher = Sha256::new();
     hasher.update(raw.as_bytes());

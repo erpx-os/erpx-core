@@ -795,3 +795,132 @@ async fn two_company_observations_settle_without_deadlock_or_retry_masking() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn bounced_unknown_attempt_settles_cancelled_replays_and_refuses_second_key() {
+    fixture::with_database(4, |pool| async move {
+        migrate(&pool).await;
+        seed_company(&pool, "company").await;
+        grant(&pool, "company", "draining").await;
+        seed_notice(&pool, "company", Some(PROVIDER)).await;
+        let mut observed = Truth::delivered().observation.unwrap();
+        observed.last_event = ProviderEvent::Bounced;
+        let provider = Arc::new(Truth {
+            observation: Some(observed),
+            error: None,
+            calls: AtomicUsize::new(0),
+        });
+        let (before_attempt, _, source_hash, _) = attempt_snapshot(&pool, "company").await;
+        assert!(!settled(&pool, "company").await);
+
+        let receipt = reconcile(
+            &pool,
+            "company",
+            "reviewer-company",
+            "reconcile-bounced-0001",
+            PackageEnforcementMode::Enforced,
+            provider.clone(),
+            input_for("company"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.status, "cancelled");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.order_id, "order-company");
+        assert_eq!(
+            receipt.reconciliation_id,
+            "sales-notification-reconciliation-reconcile-bounced-0001"
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            notice(&pool, "company").await,
+            (
+                "cancelled".into(),
+                3,
+                Some(PROVIDER.into()),
+                "creator-company".into()
+            )
+        );
+        assert_eq!(
+            attempt_snapshot(&pool, "company").await,
+            (
+                before_attempt,
+                Some(PROVIDER.into()),
+                source_hash,
+                "unknown".into()
+            )
+        );
+        assert_eq!(counts(&pool, "reconcile-bounced-0001").await, (1, 1, 1, 1));
+        assert!(settled(&pool, "company").await);
+        let reconciliation = sqlx::query(
+            "SELECT provider_event,outcome,expected_version,notification_version \
+             FROM sales_notification_reconciliations WHERE command_id='reconcile-bounced-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            reconciliation.get::<String, _>("provider_event"),
+            "bounced"
+        );
+        assert_eq!(reconciliation.get::<String, _>("outcome"), "cancelled");
+        assert_eq!(reconciliation.get::<i64, _>("expected_version"), 2);
+        assert_eq!(reconciliation.get::<i64, _>("notification_version"), 3);
+        assert!(
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT sent_at FROM commerce_customer_notifications WHERE id=$1"
+            )
+            .bind(notice_id("company"))
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+            .is_none()
+        );
+
+        let replay = reconcile(
+            &pool,
+            "company",
+            "reviewer-company",
+            "reconcile-bounced-0001",
+            PackageEnforcementMode::Enforced,
+            provider.clone(),
+            input_for("company"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, receipt);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counts(&pool, "reconcile-bounced-0001").await, (1, 1, 1, 1));
+
+        let second = reconcile(
+            &pool,
+            "company",
+            "reviewer-company",
+            "reconcile-bounced-second-0001",
+            PackageEnforcementMode::Enforced,
+            provider.clone(),
+            ReconcileInput {
+                expected_version: 3,
+                ..input_for("company")
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&second), "CUSTOMER_NOTIFICATION_NOT_UNCERTAIN");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            counts(&pool, "reconcile-bounced-second-0001").await,
+            (0, 0, 0, 0)
+        );
+        assert_eq!(
+            notice(&pool, "company").await,
+            (
+                "cancelled".into(),
+                3,
+                Some(PROVIDER.into()),
+                "creator-company".into()
+            )
+        );
+    })
+    .await;
+}

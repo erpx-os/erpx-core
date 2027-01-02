@@ -1,6 +1,5 @@
 //! Portable Records mention policy.
 //!
-//! Owns the exact input shape, UTF-16 bounds and positional write payload
 //! behind `record.mention`. Cross-owner principal resolution (eligibility and
 //! control-side display name), the record-version guard, transaction, command
 //! receipt, audit and outbox stay with composition. No SQL, HTTP or IO here.
@@ -42,9 +41,8 @@ pub fn mention_target_unavailable() -> BusinessError {
     not_found("MENTION_TARGET_NOT_FOUND", "That person is unavailable.")
 }
 
-/// Zod string limits count UTF-16 code units, not scalar values.
 fn units(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 /// `addPrincipalMentionSchema`: the only admitted target kind is a person.
@@ -229,7 +227,6 @@ pub fn guard_social_owner(module_id: &str, preview: bool) -> Result<(), Business
     Ok(())
 }
 
-/// `suggestionSchema`: zod string bounds count UTF-16 code units. Unknown keys
 /// are stripped by zod, so they are accepted here rather than rejected.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -508,14 +505,14 @@ mod tests {
     }
 
     #[test]
-    fn mention_bounds_count_utf16_units() {
+    fn mention_bounds_count_unicode_scalars() {
         assert_eq!(mention_input_invalid().code, "VALIDATION_FAILED");
         assert_eq!(mention_input_invalid().kind, FailureKind::InvalidInput);
         assert!(validate_mention_input(&mention("", "Alice")).is_err());
-        assert!(validate_mention_input(&mention(&"😀".repeat(64), "Alice")).is_ok());
-        assert!(validate_mention_input(&mention(&"😀".repeat(65), "Alice")).is_err());
-        assert!(validate_mention_input(&mention("u1", &"😀".repeat(80))).is_ok());
-        assert!(validate_mention_input(&mention("u1", &"😀".repeat(81))).is_err());
+        assert!(validate_mention_input(&mention(&"😀".repeat(128), "Alice")).is_ok());
+        assert!(validate_mention_input(&mention(&"😀".repeat(129), "Alice")).is_err());
+        assert!(validate_mention_input(&mention("u1", &"ก".repeat(160))).is_ok());
+        assert!(validate_mention_input(&mention("u1", &"😀".repeat(161))).is_err());
     }
 
     #[test]
@@ -592,13 +589,13 @@ mod tests {
         assert!(validate_suggestion_input(&parsed).is_ok());
         assert!(
             validate_suggestion_input(&SuggestionInput {
-                field_key: "😀".repeat(40)
+                field_key: "😀".repeat(80)
             })
             .is_ok()
         );
         assert!(
             validate_suggestion_input(&SuggestionInput {
-                field_key: "😀".repeat(41)
+                field_key: "ก".repeat(81)
             })
             .is_err()
         );

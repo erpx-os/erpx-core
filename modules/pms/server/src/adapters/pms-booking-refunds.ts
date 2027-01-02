@@ -1,18 +1,17 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { randomUUID } from 'node:crypto';
 import { type Snapshot } from "@erpx/pms-server/public/rules/pms";
 import { persist, type BookingPaymentRow } from "@erpx/pms-server/public/pms-booking";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase, TransactionalSqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { nativeRefundFinanceCommand, nativeRefundSettleCommand } from "@erpx/pms-server/adapters/native-refund-command";
 import { createPmsBookingRefund, type PmsBookingRefundUnit, type Request } from "@erpx/pms-server/application/pms-booking-refunds";
-import { nativePmsOwnerWrite } from "@erpx/pms-ui/public/native-pms";
 import { nativePmsLockFirst, nativePmsReadAll, nativePmsReadFirst } from "./native-pms-read";
+import { ownerWrite } from "./pms-owner-write-rows";
 function unit(db: SqlDatabase, _whole?: TransactionalSqlDatabase, companyId = ''): PmsBookingRefundUnit {
-        const write = (kind: string, values: unknown[]): any => nativePmsOwnerWrite(companyId, kind, values);
+        const write = ownerWrite(companyId);
     void _whole;
     return {
         readPmsBookingPayments: (facts: {
@@ -59,5 +58,5 @@ export function requestBookingRefund(tx: SqlDatabase, s: Snapshot, paymentId: st
     stayId: string;
     amount: number;
 }>, reason: string, requestedBy: string, now = Date.now(), requestId = randomUUID()) { return application.requestBookingRefund(unit(tx, undefined), s, paymentId, wanted, reason, requestedBy, now, requestId); }
-export async function bookingRefundsForFinance(actor: WorkContext) { requirePermission(actor, 'finance.read'); if (actor.branchId || actor.departmentId) return []; return nativeRefundFinanceCommand(await headers(), actor.holdingId); }
+export async function bookingRefundsForFinance(actor: WorkContext) { requirePermission(actor, 'finance.read'); if (actor.branchId || actor.departmentId) return []; return nativeRefundFinanceCommand((await currentSession()).requestHeaders, actor.holdingId); }
 export function processBookingRefund(_db: TransactionalSqlDatabase, incoming: Pick<Headers, 'get'>, holdingId: string, id: string, now = Date.now()) { void _db; return nativeRefundSettleCommand(incoming, holdingId, id, now); }

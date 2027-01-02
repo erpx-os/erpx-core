@@ -9,7 +9,7 @@
 //! [`PublicSubmissionBackend::router`] / [`router_from_config`]; each Holding
 //! binds its own pool-backed [`PgBackend`] over `submit_on_connection`.
 
-pub use crate::adapters::native_public_submission::{
+pub use crate::public_forms::adapters::native_public_submission::{
     Backend, Body, Form, MarketingPublicConfig, PgBackend, PgUnit, PublicHolding,
     PublicSubmissionBackend, Receipt, Refs, Request, StaticMarketingPublicConfig, StoredReceipt,
     SubmissionFuture, SubmissionRequest, Target, Unit, UnmountedBackend,

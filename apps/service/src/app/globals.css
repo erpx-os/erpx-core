@@ -381,6 +381,8 @@
 @source "../../../../modules/commercial/server/src/domain/package-dependencies.ts";
 @source "../../../../modules/commercial/server/src/domain/packages.ts";
 @source "../../../../modules/commercial/server/src/domain/product-entry-capability.ts";
+@source "../../../../modules/commercial/server/src/public/development-package-enforcement.ts";
+@source "../../../../modules/commercial/server/src/public/native-owner-read.ts";
 @source "../../../../modules/commercial/server/src/public/package-grants.ts";
 @source "../../../../modules/commercial/server/src/public/package-locks.ts";
 @source "../../../../modules/commercial/server/src/public/packages.ts";
@@ -408,6 +410,7 @@
 @source "../../../../modules/crm/server/src/public/lead-handoff.ts";
 @source "../../../../modules/crm/server/src/public/native-crm-attachment-policy.ts";
 @source "../../../../modules/crm/server/src/public/native-crm-calendar-lead-facts.ts";
+@source "../../../../modules/crm/server/src/public/native-crm-read.ts";
 @source "../../../../modules/crm/server/src/public/purchases.ts";
 @source "../../../../modules/crm/server/src/public/record-purchases.ts";
 @source "../../../../modules/customer-360/server/src/adapters/native-customer-360-lock.ts";
@@ -475,6 +478,7 @@
 @source "../../../../modules/files/server/src/adapters/attachments/hospitality-purchases.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/native-field-attachment.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/native-field-bind.ts";
+@source "../../../../modules/files/server/src/adapters/attachments/native-planning-facts.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/policy.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/portal-collaboration-policy.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/preview.ts";
@@ -958,7 +962,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/iam-mfa.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-permissions.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-person.ts";
-@source "../../../../modules/identity-access/server/src/adapters/iam-probe-sql.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-providers.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-read-snapshot.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-service.ts";
@@ -1183,6 +1186,7 @@
 @source "../../../../modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count-source.ts";
 @source "../../../../modules/inventory/server/src/adapters/manufacturing-initial-physical-stock-count.ts";
 @source "../../../../modules/inventory/server/src/adapters/manufacturing-posting-setup-sources.ts";
+@source "../../../../modules/inventory/server/src/adapters/native-count-command.ts";
 @source "../../../../modules/inventory/server/src/adapters/native-count-read.ts";
 @source "../../../../modules/inventory/server/src/adapters/native-count-status.ts";
 @source "../../../../modules/inventory/server/src/adapters/native-inventory-lock.ts";
@@ -1331,6 +1335,15 @@
 @source "../../../../modules/maintenance/server/src/adapters/native-preventive-read.ts";
 @source "../../../../modules/maintenance/server/src/adapters/purchase-sources.ts";
 @source "../../../../modules/maintenance/server/src/adapters/work.ts";
+@source "../../../../modules/maintenance/server/src/public/attachment-read-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-operational-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-policy-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/attachments-service-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/calendar-maintenance-facts.ts";
+@source "../../../../modules/maintenance/server/src/public/finance-record-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/native-preventive-read.ts";
+@source "../../../../modules/maintenance/server/src/public/purchase-sources.ts";
+@source "../../../../modules/maintenance/server/src/public/work.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/ai-gateway-sources.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/manage-erpx/server/src/adapters/attachments-service-facts.ts";
@@ -1407,7 +1420,6 @@
 @source "../../../../modules/marketing/server/src/adapters/materialized-clock-body-sql.ts";
 @source "../../../../modules/marketing/server/src/adapters/module-membership.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-lane-40/client.ts";
-@source "../../../../modules/marketing/server/src/adapters/native-marketing-commit.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-marketing-guard.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-marketing-read.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-public-form-source.ts";
@@ -1423,7 +1435,6 @@
 @source "../../../../modules/marketing/server/src/application/marketing.ts";
 @source "../../../../modules/marketing/server/src/application/public-form.ts";
 @source "../../../../modules/marketing/server/src/domain/asset.ts";
-@source "../../../../modules/marketing/server/src/domain/campaigns.ts";
 @source "../../../../modules/marketing/server/src/domain/marketing.ts";
 @source "../../../../modules/marketing/server/src/domain/presentation.ts";
 @source "../../../../modules/marketing/server/src/public/attachment-purchases.ts";
@@ -1930,25 +1941,17 @@
 @source "../../../../modules/people-payroll/ui/src/public/native-payroll-summary-owned.ts";
 @source "../../../../modules/people-payroll/ui/src/public/native-payroll-summary-page.ts";
 @source "../../../../modules/people-payroll/ui/src/public/native-payroll-summary.ts";
-@source "../../../../modules/planning/server/src/adapters/attachments-operational-facts.ts";
-@source "../../../../modules/planning/server/src/adapters/attachments-policy-facts.ts";
-@source "../../../../modules/planning/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/planning/server/src/adapters/capacity.ts";
 @source "../../../../modules/planning/server/src/adapters/native-lane-36/client.ts";
 @source "../../../../modules/planning/server/src/adapters/native-planning-command.ts";
 @source "../../../../modules/planning/server/src/adapters/native-planning-read.ts";
 @source "../../../../modules/planning/server/src/adapters/planning-read-tail-contract.ts";
-@source "../../../../modules/planning/server/src/adapters/purchase-sources.ts";
 @source "../../../../modules/planning/server/src/adapters/scenarios.ts";
 @source "../../../../modules/planning/server/src/application/capacity.ts";
 @source "../../../../modules/planning/server/src/application/scenarios.ts";
 @source "../../../../modules/planning/server/src/domain/capacity.ts";
 @source "../../../../modules/planning/server/src/domain/scenarios.ts";
-@source "../../../../modules/planning/server/src/public/attachments-operational-facts.ts";
-@source "../../../../modules/planning/server/src/public/attachments-policy-facts.ts";
-@source "../../../../modules/planning/server/src/public/attachments-service-facts.ts";
 @source "../../../../modules/planning/server/src/public/capacity.ts";
-@source "../../../../modules/planning/server/src/public/purchase-sources.ts";
 @source "../../../../modules/planning/server/src/public/scenarios.ts";
 @source "../../../../modules/platform-administration/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/platform-administration/server/src/adapters/company-release-attachment-read-sources.ts";
@@ -1992,6 +1995,7 @@
 @source "../../../../modules/pms/server/src/adapters/native-lane-20/room-summary-client.ts";
 @source "../../../../modules/pms/server/src/adapters/native-pms-command-ledger.ts";
 @source "../../../../modules/pms/server/src/adapters/native-pms-read.ts";
+@source "../../../../modules/pms/server/src/adapters/pms-owner-write-rows.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r22-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r27-sql.ts";
 @source "../../../../modules/pms/server/src/adapters/pms-read-tail-r31-sql.ts";

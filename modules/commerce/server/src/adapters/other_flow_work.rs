@@ -38,7 +38,7 @@ fn invalid_actor() -> BusinessError {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
-        && id.len() <= 128
+        && id.chars().count() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
@@ -66,6 +66,10 @@ pub struct CommerceOtherFlowWorkRow {
     pub archived_at: Option<String>,
     pub source_type: Option<String>,
     pub created_by: Option<String>,
+    pub customer_name: String,
+    pub kind: String,
+    pub state: String,
+    pub due_date: Option<String>,
 }
 
 /// Pure mapping: title is the order `number`; archive/source
@@ -75,6 +79,10 @@ pub fn commerce_order_other_flow_row(
     number: &str,
     updated_at: i64,
     created_by: &str,
+    customer_name: &str,
+    kind: &str,
+    state: &str,
+    due_date: &str,
 ) -> CommerceOtherFlowWorkRow {
     CommerceOtherFlowWorkRow {
         id: id.to_owned(),
@@ -83,6 +91,10 @@ pub fn commerce_order_other_flow_row(
         archived_at: None,
         source_type: None,
         created_by: Some(created_by.to_owned()),
+        customer_name: customer_name.to_owned(),
+        kind: kind.to_owned(),
+        state: state.to_owned(),
+        due_date: Some(due_date.to_owned()),
     }
 }
 
@@ -150,6 +162,10 @@ pub async fn read_order_other_flow_work_rows_pg(
                 &row.try_get::<String, _>("number")?,
                 row.try_get::<i64, _>("updated_at")?,
                 &row.try_get::<String, _>("created_by")?,
+                &row.try_get::<String, _>("customer_name")?,
+                &row.try_get::<String, _>("kind")?,
+                &row.try_get::<String, _>("state")?,
+                &row.try_get::<String, _>("due_date")?,
             ))
         })
         .collect()
@@ -178,13 +194,26 @@ mod tests {
 
     #[test]
     fn mapping_carries_wp_order_fields_exactly() {
-        let mapped = commerce_order_other_flow_row("order-1", "SO-1", 42, "creator-a");
+        let mapped = commerce_order_other_flow_row(
+            "order-1",
+            "SO-1",
+            42,
+            "creator-a",
+            "Acme",
+            "sales",
+            "confirmed",
+            "2026-12-01",
+        );
         assert_eq!(mapped.id, "order-1");
         assert_eq!(mapped.title, "SO-1");
         assert_eq!(mapped.updated_at, 42);
         assert_eq!(mapped.archived_at, None);
         assert_eq!(mapped.source_type, None);
         assert_eq!(mapped.created_by.as_deref(), Some("creator-a"));
+        assert_eq!(mapped.customer_name, "Acme");
+        assert_eq!(mapped.kind, "sales");
+        assert_eq!(mapped.state, "confirmed");
+        assert_eq!(mapped.due_date.as_deref(), Some("2026-12-01"));
     }
 
     #[test]

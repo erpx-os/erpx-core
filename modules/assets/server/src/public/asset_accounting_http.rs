@@ -26,12 +26,12 @@
 //! [`AssetAccountingTarget::fail_closed`] instead: every command answers
 //! `503 ASSETS_ACCOUNTING_UNAVAILABLE`. GET reads stay in
 //! `financial_assets_http`.
-pub use crate::adapters::asset_accounting_http::{
+pub use crate::financial::accounting_http::{
     AccountingCommand, AssetAccountingBackend, AssetAccountingCommandRequest,
     AssetAccountingFuture, AssetAccountingTarget, DisposalDecision, asset_accounting_router,
     parse_accounting_command,
 };
-pub use crate::adapters::asset_accounting_unavailable::{
+pub use crate::financial::accounting_unavailable::{
     ASSETS_ACCOUNTING_UNAVAILABLE_CODE, ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
     UnavailableAssetAccountingBackend,
 };

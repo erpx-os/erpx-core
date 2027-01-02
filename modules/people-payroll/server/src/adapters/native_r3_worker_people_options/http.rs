@@ -5,8 +5,14 @@
 //! fallback for this operation.
 
 use super::application::WorkerPeopleOptionsRead;
-use super::domain::{WorkerPersonOption, invalid, valid_id, valid_query};
+use super::domain::{
+    WorkerPersonOption, hr_forbidden, invalid, scope_required, valid_id, valid_query,
+};
 use super::postgres::PgWorkerPeopleOptionsRead;
+use crate::adapters::native_r3_project_worker_startup::{
+    UnconfiguredWorkerStartupAuthority, WorkerStartupActor, WorkerStartupAuthority,
+    WorkerStartupAuthorityRequest,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -25,12 +31,25 @@ pub struct WorkerPeopleOptionsTarget {
     pub holding_slug: String,
 }
 
+type Entry = (
+    Arc<dyn WorkerPeopleOptionsRead>,
+    Arc<dyn WorkerStartupAuthority>,
+);
+
 struct OptionsState {
-    targets: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>,
+    targets: BTreeMap<(String, String), Entry>,
 }
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn origin_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "ORIGIN_FORBIDDEN",
+        "Use the application origin for this action.",
+    )
 }
 
 fn configuration_invalid() -> BusinessError {
@@ -173,15 +192,25 @@ fn bounded(body: OptionsResponse) -> Response {
     response
 }
 
+type ReaderEntry = (
+    WorkerPeopleOptionsTarget,
+    Arc<dyn WorkerPeopleOptionsRead>,
+    Arc<dyn WorkerStartupAuthority>,
+);
+type Readers = BTreeMap<(String, String), Entry>;
+
 fn configure_readers(
-    entries: impl IntoIterator<Item = (WorkerPeopleOptionsTarget, Arc<dyn WorkerPeopleOptionsRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>, BusinessError> {
+    entries: impl IntoIterator<Item = ReaderEntry>,
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
-    for (target, reader) in entries {
+    for (target, reader, authority) in entries {
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), reader)
+                .insert(
+                    (target.host.clone(), target.holding_slug.clone()),
+                    (reader, authority),
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -193,7 +222,7 @@ fn configure_readers(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead>>) -> Router {
+fn finish(configured: Readers) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/project-worker-startup/people",
@@ -213,21 +242,44 @@ fn finish(configured: BTreeMap<(String, String), Arc<dyn WorkerPeopleOptionsRead
 pub fn router(
     targets: Vec<(WorkerPeopleOptionsTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    Ok(finish(configure_readers(targets.into_iter().map(
-        |(target, pool)| {
-            (
-                target,
-                Arc::new(PgWorkerPeopleOptionsRead::new(pool)) as Arc<dyn WorkerPeopleOptionsRead>,
-            )
-        },
-    ))?))
+    router_with_authority(
+        targets
+            .into_iter()
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(PgWorkerPeopleOptionsRead::new(pool))
+                        as Arc<dyn WorkerPeopleOptionsRead>,
+                    Arc::new(UnconfiguredWorkerStartupAuthority) as Arc<dyn WorkerStartupAuthority>,
+                )
+            })
+            .collect(),
+    )
 }
 
-/// Reader-injection path used by owner-local contract tests.
-pub fn router_with_reader(
-    targets: Vec<(WorkerPeopleOptionsTarget, Arc<dyn WorkerPeopleOptionsRead>)>,
+pub fn router_with_authority(
+    targets: Vec<(
+        WorkerPeopleOptionsTarget,
+        Arc<dyn WorkerPeopleOptionsRead>,
+        Arc<dyn WorkerStartupAuthority>,
+    )>,
 ) -> Result<Router, BusinessError> {
     Ok(finish(configure_readers(targets)?))
+}
+
+async fn verified_actor(
+    authority: &Arc<dyn WorkerStartupAuthority>,
+    host: &str,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<WorkerStartupActor, BusinessError> {
+    authority
+        .authorize(&WorkerStartupAuthorityRequest {
+            host: host.to_owned(),
+            holding_slug: slug.to_owned(),
+            headers: headers.clone(),
+        })
+        .await
 }
 
 async fn options(
@@ -240,18 +292,32 @@ async fn options(
         let host = unique_header(&headers, header::HOST)?
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?;
-        let reader = state
+        let (reader, authority) = state
             .targets
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
+        if let Some(origin) = unique_header(&headers, header::ORIGIN)?
+            && origin != format!("https://{host}")
+        {
+            return Err(origin_forbidden());
+        }
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| valid_id(value))
             .ok_or_else(invalid)?;
         let query = query_value(request.uri().query())?;
-        let rows = reader.people(company, &query).await?;
+        let who = verified_actor(authority, host, &slug, &headers).await?;
+        if !who.permissions.iter().any(|p| p == "people.manage")
+            || !who.permissions.iter().any(|p| p == "organization.manage")
+        {
+            return Err(hr_forbidden());
+        }
+        if who.company_id != company {
+            return Err(scope_required());
+        }
+        let rows = reader.people(&who.company_id, &query).await?;
         Ok::<_, BusinessError>(OptionsResponse {
             data: PeopleEnvelope {
-                company_id: company.to_owned(),
+                company_id: who.company_id,
                 people: rows,
             },
         })
@@ -268,6 +334,7 @@ mod tests {
     use super::super::application::PeopleFuture;
     use super::super::domain::unavailable;
     use super::*;
+    use crate::adapters::native_r3_project_worker_startup::WorkerStartupFuture;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 
     struct Probe {
@@ -297,6 +364,58 @@ mod tests {
         }
     }
 
+    struct FixedAuthority(WorkerStartupActor);
+
+    impl WorkerStartupAuthority for FixedAuthority {
+        fn authorize<'a>(
+            &'a self,
+            _request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            let actor = self.0.clone();
+            Box::pin(async move { Ok(actor) })
+        }
+    }
+
+    struct DenyAuthority;
+
+    impl WorkerStartupAuthority for DenyAuthority {
+        fn authorize<'a>(
+            &'a self,
+            _request: &'a WorkerStartupAuthorityRequest,
+        ) -> WorkerStartupFuture<'a, WorkerStartupActor> {
+            Box::pin(async move {
+                Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "PERMISSION_REQUIRED",
+                    "Denied.",
+                ))
+            })
+        }
+    }
+
+    fn actor(company: &str, permissions: Vec<String>) -> WorkerStartupActor {
+        WorkerStartupActor {
+            company_id: company.into(),
+            user_id: "u-1".into(),
+            assignment_id: "a-1".into(),
+            permissions,
+            role: String::new(),
+            branch_id: None,
+            department_id: None,
+            authority: None,
+            iam: json!({}),
+            assignment_scope_kind: String::new(),
+            assignment_scope_node_id: None,
+        }
+    }
+
+    fn hr_authority() -> Arc<dyn WorkerStartupAuthority> {
+        Arc::new(FixedAuthority(actor(
+            "acme-co",
+            vec!["people.manage".into(), "organization.manage".into()],
+        )))
+    }
+
     fn target(host: &str, slug: &str) -> WorkerPeopleOptionsTarget {
         WorkerPeopleOptionsTarget {
             host: host.into(),
@@ -321,16 +440,34 @@ mod tests {
             fail: false,
             seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
-        assert!(router_with_reader(vec![(target("acme.test", "acme"), reader.clone())]).is_ok());
+        let authority = hr_authority();
         assert!(
-            router_with_reader(vec![
-                (target("acme.test", "acme"), reader.clone()),
-                (target("acme.test", "acme"), reader.clone()),
+            router_with_authority(vec![(
+                target("acme.test", "acme"),
+                reader.clone(),
+                authority.clone()
+            )])
+            .is_ok()
+        );
+        assert!(
+            router_with_authority(vec![
+                (
+                    target("acme.test", "acme"),
+                    reader.clone(),
+                    authority.clone()
+                ),
+                (
+                    target("acme.test", "acme"),
+                    reader.clone(),
+                    authority.clone()
+                ),
             ])
             .is_err()
         );
-        assert!(router_with_reader(vec![]).is_err());
-        assert!(router_with_reader(vec![(target("acme.test", "Acme"), reader)]).is_err());
+        assert!(router_with_authority(vec![]).is_err());
+        assert!(
+            router_with_authority(vec![(target("acme.test", "Acme"), reader, authority)]).is_err()
+        );
     }
 
     #[test]
@@ -376,7 +513,9 @@ mod tests {
             fail: false,
             seen: seen.clone(),
         });
-        let router = router_with_reader(vec![(target("acme.test", "acme"), reader)]).unwrap();
+        let router =
+            router_with_authority(vec![(target("acme.test", "acme"), reader, hr_authority())])
+                .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -409,6 +548,28 @@ mod tests {
             seen.lock().unwrap().last().cloned(),
             Some(("acme-co".to_owned(), "Ada".to_owned()))
         );
+        let good_origin = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(good_origin.0, 200);
+        let bad_origin = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nOrigin: https://other.test\r\nx-erpx-context-company: acme-co\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(bad_origin.0, 403);
+        assert_eq!(bad_origin.1["error"]["code"], json!("ORIGIN_FORBIDDEN"));
+        let post = http(
+            addr,
+            "POST /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nOrigin: https://acme.test\r\nx-erpx-context-company: acme-co\r\nContent-Length: 0\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(post.0, 405);
         assert_eq!(
             http(addr, get("other.test", "acme", "acme-co", "")).await.0,
             404
@@ -443,7 +604,9 @@ mod tests {
             fail: true,
             seen: Arc::new(std::sync::Mutex::new(Vec::new())),
         });
-        let router = router_with_reader(vec![(target("acme.test", "acme"), failing)]).unwrap();
+        let router =
+            router_with_authority(vec![(target("acme.test", "acme"), failing, hr_authority())])
+                .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -455,6 +618,118 @@ mod tests {
         assert_eq!(
             failed.1["error"]["code"],
             "PEOPLE_PAYROLL_WORKER_PEOPLE_READ_UNAVAILABLE"
+        );
+        server.abort();
+    }
+
+    async fn serve_gated(
+        authority: Arc<dyn WorkerStartupAuthority>,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+        Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reader: Arc<dyn WorkerPeopleOptionsRead> = Arc::new(Probe {
+            rows: rows(),
+            fail: false,
+            seen: seen.clone(),
+        });
+        let router =
+            router_with_authority(vec![(target("acme.test", "acme"), reader, authority)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        (addr, server, seen)
+    }
+
+    #[tokio::test]
+    async fn ordinary_and_forged_actors_get_no_people() {
+        let get = |extra: &str| {
+            format!(
+                "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\n{extra}\r\n"
+            )
+        };
+        let (addr, server, seen) = serve_gated(Arc::new(FixedAuthority(actor(
+            "acme-co",
+            vec!["people.manage".into()],
+        ))))
+        .await;
+        let (code, body) = http(addr, get("")).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("HR_SETTINGS_FORBIDDEN"));
+        let forged = http(
+            addr,
+            get(
+                "x-erpx-context-user: forged-user\r\nx-erpx-context-permissions: people.manage,organization.manage\r\n",
+            ),
+        )
+        .await;
+        assert_eq!(forged.0, 403);
+        assert_eq!(forged.1["error"]["code"], json!("HR_SETTINGS_FORBIDDEN"));
+        assert!(seen.lock().unwrap().is_empty());
+        server.abort();
+        let (addr, server, seen) = serve_gated(Arc::new(FixedAuthority(actor(
+            "other-co",
+            vec!["people.manage".into(), "organization.manage".into()],
+        ))))
+        .await;
+        let (code, body) = http(addr, get("")).await;
+        assert_eq!(code, 403);
+        assert_eq!(
+            body["error"]["code"],
+            json!("PROJECT_WORKER_SCOPE_REQUIRED")
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        server.abort();
+        let (addr, server, seen) = serve_gated(Arc::new(DenyAuthority)).await;
+        let (code, body) = http(addr, get("")).await;
+        assert_eq!(code, 403);
+        assert_eq!(body["error"]["code"], json!("PERMISSION_REQUIRED"));
+        assert!(seen.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn org_only_and_zero_perm_actors_get_no_people() {
+        let raw = "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\n\r\n";
+        for permissions in [vec!["organization.manage".to_owned()], Vec::new()] {
+            let (addr, server, seen) =
+                serve_gated(Arc::new(FixedAuthority(actor("acme-co", permissions)))).await;
+            let (code, body) = http(addr, raw.to_owned()).await;
+            assert_eq!(code, 403);
+            assert_eq!(body["error"]["code"], json!("HR_SETTINGS_FORBIDDEN"));
+            assert!(seen.lock().unwrap().is_empty());
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn unconfigured_router_fails_closed() {
+        let pool = erpx_platform_runtime_server::public::postgres::connect_pool_lazy(
+            &erpx_platform_runtime_server::public::postgres::DatabaseConfig::from_url(
+                "postgres://127.0.0.1:1/erpx",
+            )
+            .unwrap(),
+            erpx_platform_runtime_server::public::postgres::PoolLimits::default(),
+        )
+        .unwrap();
+        let router = router(vec![(target("acme.test", "acme"), pool)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let raw = "GET /api/v1/holdings/acme/people/project-worker-startup/people HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nx-erpx-context-company: acme-co\r\n\r\n";
+        let (code, body) = http(addr, raw.to_owned()).await;
+        assert_eq!(code, 503);
+        assert_eq!(
+            body["error"]["code"],
+            json!("PEOPLE_PAYROLL_WORKER_STARTUP_UNAVAILABLE")
         );
         server.abort();
     }

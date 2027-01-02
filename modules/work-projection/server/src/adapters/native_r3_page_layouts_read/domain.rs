@@ -35,7 +35,7 @@ fn invalid() -> BusinessError {
 /// Bounded owner-scope identifier, identical shape to the other Work reads.
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -48,9 +48,9 @@ pub fn validate(query: &ReadQuery) -> Result<(), BusinessError> {
     if !valid_id(&query.company)
         || !valid_id(&query.user)
         || !is_configurable_page(&query.page_key)
-        || query.page_key.len() > 128
+        || query.page_key.chars().count() > 128
         || query.base.is_empty()
-        || query.base.len() > 200
+        || query.base.chars().count() > 200
         || query.allowed_widget_ids.iter().any(|id| !valid_id(id))
     {
         return Err(invalid());
@@ -154,9 +154,9 @@ pub fn validate_command(query: &CommandQuery) -> Result<(), BusinessError> {
     if !valid_id(&query.company)
         || !valid_id(&query.user)
         || !is_configurable_page(&query.page_key)
-        || query.page_key.len() > 128
+        || query.page_key.chars().count() > 128
         || query.base.is_empty()
-        || query.base.len() > 200
+        || query.base.chars().count() > 200
         || query
             .assignment
             .as_deref()
@@ -168,7 +168,7 @@ pub fn validate_command(query: &CommandQuery) -> Result<(), BusinessError> {
         || query.assignment.is_none()
         || !valid_id(&query.guards.session_id)
         || query.guards.role.is_empty()
-        || query.guards.role.len() > 128
+        || query.guards.role.chars().count() > 128
         || query.guards.role.chars().any(char::is_control)
         || query
             .guards

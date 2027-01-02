@@ -38,7 +38,7 @@ use crate::domain::staff_approvals::{
     rewrite_department_policy_snapshot,
 };
 use crate::domain::workflow_wave3::{
-    WF_NATIVE_COMMAND_ASSERTIONS_3, WF_NATIVE_GUARD_ROUTE_VERSION, WorkflowWave3Statement,
+    WF_NATIVE_GUARD_ROUTE_VERSION, WorkflowWave3Statement, assertion_statement,
     plan as wave_plan,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -286,20 +286,13 @@ pub fn plan_from_resolved(
     plan_staff_reroute(input, &narrow_instance(instance), &narrow, &facts)
 }
 
-/// One `command_assertions` statement through the native planner,
-/// identical to `approval_open_guards::assertion`.
 fn assertion(
     key: &str,
     step: String,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(Value::String(key.to_owned()));
-    values.push(Value::String(step));
-    values.extend(args);
-    values.push(Value::String(condition.to_owned()));
-    wave_plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, &step, condition, args)
 }
 
 fn text(value: &str) -> Value {
@@ -338,322 +331,314 @@ pub struct StaffRerouteEffects<'a, C: Clock, F: StaffRerouteFactsPort, G: Approv
 impl<C: Clock + Sync, F: StaffRerouteFactsPort, G: ApprovalOpenGuardPort> PgOwnerCommandEffects
     for StaffRerouteEffects<'_, C, F, G>
 {
-    fn lock_sources(
+    async fn lock_sources(
         &mut self,
         connection: &mut PgConnection,
         _command: &WorkflowRequest,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
+    ) -> Result<(), Error> {
+        sqlx::query(
+            "SELECT id FROM approval_instances WHERE id=$1 AND company_id=$2 FOR UPDATE",
+        )
+        .bind(&self.instance_id)
+        .bind(self.company.as_str())
+        .fetch_optional(&mut *connection)
+        .await?;
+        sqlx::query(
+            "SELECT id FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal FOR UPDATE",
+        )
+        .bind(&self.instance_id)
+        .fetch_all(&mut *connection)
+        .await?;
+        if let Some(instance) = staff_reroute_instance_full(
+            connection,
+            &self.instance_id,
+            self.company.as_str(),
+        )
+        .await?
+        {
+            let kind = if instance.record_type == "task" {
+                "staff_task"
+            } else {
+                instance.record_type.as_str()
+            };
             sqlx::query(
-                "SELECT id FROM approval_instances WHERE id=$1 AND company_id=$2 FOR UPDATE",
+                "SELECT record_id FROM flow_routes WHERE company_id=$1 AND kind=$2 AND record_id=$3 FOR UPDATE",
             )
-            .bind(&self.instance_id)
             .bind(self.company.as_str())
+            .bind(kind)
+            .bind(&instance.record_id)
             .fetch_optional(&mut *connection)
             .await?;
-            sqlx::query(
-                "SELECT id FROM approval_steps WHERE instance_id=$1 ORDER BY ordinal FOR UPDATE",
-            )
-            .bind(&self.instance_id)
-            .fetch_all(&mut *connection)
-            .await?;
-            if let Some(instance) = staff_reroute_instance_full(
-                connection,
-                &self.instance_id,
-                self.company.as_str(),
-            )
-            .await?
-            {
-                let kind = if instance.record_type == "task" {
-                    "staff_task"
-                } else {
-                    instance.record_type.as_str()
-                };
-                sqlx::query(
-                    "SELECT record_id FROM flow_routes WHERE company_id=$1 AND kind=$2 AND record_id=$3 FOR UPDATE",
-                )
-                .bind(self.company.as_str())
-                .bind(kind)
-                .bind(&instance.record_id)
-                .fetch_optional(&mut *connection)
-                .await?;
-            }
-            Ok(())
         }
+        Ok(())
     }
 
-    fn prepare(
+    async fn prepare(
         &mut self,
         connection: &mut PgConnection,
         _actor: &CommandActor,
         _command: &WorkflowRequest,
-    ) -> impl Future<Output = Result<WorkflowOutput, Error>> + Send {
-        async move {
-            let instance = staff_reroute_instance_full(
+    ) -> Result<WorkflowOutput, Error> {
+        let instance = staff_reroute_instance_full(
+            connection,
+            &self.instance_id,
+            self.company.as_str(),
+        )
+        .await?
+        .ok_or_else(route_configuration_required)?;
+        let steps = staff_reroute_steps_full(connection, &self.instance_id).await?;
+        let expense_preparer = if instance.record_type == "expense" {
+            expense_preparer_is(
                 connection,
-                &self.instance_id,
-                self.company.as_str(),
+                &instance.record_id,
+                &self.input.approver_user_id,
             )
             .await?
-            .ok_or_else(route_configuration_required)?;
-            let steps = staff_reroute_steps_full(connection, &self.instance_id).await?;
-            let expense_preparer = if instance.record_type == "expense" {
-                expense_preparer_is(
-                    connection,
-                    &instance.record_id,
-                    &self.input.approver_user_id,
-                )
-                .await?
-            } else {
-                false
-            };
-            let resolved = self
-                .facts
-                .resolve(
-                    connection,
-                    &instance,
-                    &steps,
-                    &self.input.approver_user_id,
-                )
-                .await?;
-            let plan = plan_from_resolved(
-                &self.input,
+        } else {
+            false
+        };
+        let resolved = self
+            .facts
+            .resolve(
+                connection,
                 &instance,
                 &steps,
-                expense_preparer,
-                &resolved,
-            )?;
-            let result = CommandJson::parse(&plan.result.to_string())?;
-            self.prepared = Some(Prepared {
-                plan: plan.clone(),
-                instance_version: self.input.instance_version,
-                expected_version: self.input.expected_version,
-                approver_user_id: self.input.approver_user_id.clone(),
-                current_step: instance.current_step,
-                branch_id: instance.branch_id.clone(),
-                department_id: instance.department_id.clone(),
-                now: self.clock.now().get(),
-                company_authority_condition: resolved.company_authority_condition,
-                expense_snapshot: resolved.expense_snapshot,
-            });
-            Ok(WorkflowOutput {
-                version: self.input.expected_version + 1,
-                result,
-                event_scope: None,
-            })
-        }
+                &self.input.approver_user_id,
+            )
+            .await?;
+        let plan = plan_from_resolved(
+            &self.input,
+            &instance,
+            &steps,
+            expense_preparer,
+            &resolved,
+        )?;
+        let result = CommandJson::parse(&plan.result.to_string())?;
+        self.prepared = Some(Prepared {
+            plan: plan.clone(),
+            instance_version: self.input.instance_version,
+            expected_version: self.input.expected_version,
+            approver_user_id: self.input.approver_user_id.clone(),
+            current_step: instance.current_step,
+            branch_id: instance.branch_id.clone(),
+            department_id: instance.department_id.clone(),
+            now: self.clock.now().get(),
+            company_authority_condition: resolved.company_authority_condition,
+            expense_snapshot: resolved.expense_snapshot,
+        });
+        Ok(WorkflowOutput {
+            version: self.input.expected_version + 1,
+            result,
+            event_scope: None,
+        })
     }
 
-    fn apply(
+    async fn apply(
         &mut self,
         connection: &mut PgConnection,
         actor: &CommandActor,
         command: &WorkflowRequest,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
-            let prepared = self.prepared.as_ref().ok_or_else(unavailable)?;
-            let plan = &prepared.plan;
-            let now = prepared.now;
-            let company = self.company.as_str();
-            let key = command.key.as_str();
-            // G1 company-authority guard (TS authorityGuard).
+    ) -> Result<(), Error> {
+        let prepared = self.prepared.as_ref().ok_or_else(unavailable)?;
+        let plan = &prepared.plan;
+        let now = prepared.now;
+        let company = self.company.as_str();
+        let key = command.key.as_str();
+        // G1 company-authority guard (TS authorityGuard).
+        execute_approval_open_guards(
+            connection,
+            &[assertion(
+                key,
+                "company-authority".to_owned(),
+                &prepared.company_authority_condition,
+                vec![
+                    text(actor.assignment_id.as_str()),
+                    text(company),
+                    text("organization.manage"),
+                    number(now),
+                    number(now),
+                ],
+            )?],
+        )
+        .await?;
+        // E1 flow effect.
+        sqlx::query(REROUTE_FLOW_SQL)
+            .bind(&plan.flow_stage_key)
+            .bind(&plan.approver_user_id)
+            .bind(&plan.company_id)
+            .bind(&plan.flow_kind)
+            .bind(&plan.record_id)
+            .execute(&mut *connection)
+            .await?;
+        // G2 expense authority-snapshot guard, pool steps only.
+        if plan.approver_pool_json.is_some() {
+            let snapshot = prepared.expense_snapshot.as_ref().ok_or_else(unavailable)?;
+            let mut args: Vec<Value> =
+                snapshot.args.iter().map(|arg| text(arg)).collect();
+            args.push(text(&snapshot.snapshot));
             execute_approval_open_guards(
                 connection,
                 &[assertion(
                     key,
-                    "company-authority".to_owned(),
-                    &prepared.company_authority_condition,
-                    vec![
-                        text(actor.assignment_id.as_str()),
-                        text(company),
-                        text("organization.manage"),
-                        number(now),
-                        number(now),
-                    ],
+                    "expense-authority-snapshot".to_owned(),
+                    &snapshot.condition,
+                    args,
                 )?],
             )
             .await?;
-            // E1 flow effect.
-            sqlx::query(REROUTE_FLOW_SQL)
-                .bind(&plan.flow_stage_key)
-                .bind(&plan.approver_user_id)
-                .bind(&plan.company_id)
-                .bind(&plan.flow_kind)
-                .bind(&plan.record_id)
-                .execute(&mut *connection)
-                .await?;
-            // G2 expense authority-snapshot guard, pool steps only.
-            if plan.approver_pool_json.is_some() {
-                let snapshot = prepared.expense_snapshot.as_ref().ok_or_else(unavailable)?;
-                let mut args: Vec<Value> =
-                    snapshot.args.iter().map(|arg| text(arg)).collect();
-                args.push(text(&snapshot.snapshot));
-                execute_approval_open_guards(
-                    connection,
-                    &[assertion(
-                        key,
-                        "expense-authority-snapshot".to_owned(),
-                        &snapshot.condition,
-                        args,
-                    )?],
-                )
-                .await?;
-            }
-            // G3 staff guard + G4 role guard (conditions via port).
-            let conditions = self.guards.guard_conditions(connection, company).await?;
-            execute_approval_open_guards(
-                connection,
-                &[assertion(
-                    key,
-                    format!("staff-{}", plan.approver_user_id),
-                    &conditions.staff,
-                    vec![
-                        text(&plan.approver_user_id),
-                        text(company),
-                        text(&plan.approver_user_id),
-                        text(company),
-                        number(now),
-                        number(now),
-                    ],
-                )?],
-            )
-            .await?;
-            if plan.approver_pool_json.is_none()
-                && (plan.authority == "hr_admin" || plan.authority == "holding_owner")
-            {
-                execute_approval_open_guards(
-                    connection,
-                    &[assertion(
-                        key,
-                        "approval-authority".to_owned(),
-                        &conditions.role,
-                        vec![
-                            text(&plan.approver_user_id),
-                            text(company),
-                            text(&plan.authority),
-                            number(now),
-                            number(now),
-                            text(&plan.authority),
-                            optional(prepared.branch_id.as_deref()),
-                            optional(prepared.department_id.as_deref()),
-                        ],
-                    )?],
-                )
-                .await?;
-            }
-            // G5 route-version guard.
-            execute_approval_open_guards(
-                connection,
-                &[wave_plan(
-                    WF_NATIVE_GUARD_ROUTE_VERSION,
-                    vec![
-                        text(key),
-                        text("route-version"),
-                        text(&plan.record_type),
-                        text(&plan.instance_id),
-                        number(plan.instance_version),
-                        number(prepared.current_step),
-                        text(&plan.record_id),
-                        text(company),
-                        number(plan.expected_version),
-                        text(plan.record_state),
-                    ],
-                )?],
-            )
-            .await?;
-            // E2 step effect.
-            sqlx::query(REROUTE_STEP_SQL)
-                .bind(&plan.approver_user_id)
-                .bind(&plan.approver_pool_json)
-                .bind(&plan.authority)
-                .bind(&plan.route_snapshot_json)
-                .bind(&plan.step_id)
-                .execute(&mut *connection)
-                .await?;
-            // E3 instance effect.
-            sqlx::query(REROUTE_INSTANCE_SQL)
-                .bind(now)
-                .bind(&plan.instance_id)
-                .execute(&mut *connection)
-                .await?;
-            // E4 decision effect.
-            sqlx::query(REROUTE_DECISION_SQL)
-                .bind(format!("reroute-{key}"))
-                .bind(&plan.instance_id)
-                .bind(&plan.step_id)
-                .bind(actor.user_id.as_str())
-                .bind(&plan.previous_approver_user_id)
-                .bind(&plan.approver_user_id)
-                .bind(&plan.reason)
-                .bind(plan.expected_version)
-                .bind(key)
-                .bind(now)
-                .execute(&mut *connection)
-                .await?;
-            // E5 record revision.
-            if let Some(sql) = record_revision_sql(&plan.record_type) {
-                sqlx::query(sql)
-                    .bind(now)
-                    .bind(&plan.record_id)
-                    .execute(&mut *connection)
-                    .await?;
-            }
-            // E6 notification.
-            sqlx::query(REROUTE_NOTIFICATION_SQL)
-                .bind(format!("notification-{key}-reroute"))
-                .bind(&plan.company_id)
-                .bind(&plan.approver_user_id)
-                .bind(&plan.record_type)
-                .bind(&plan.record_id)
-                .bind(plan.expected_version + 1)
-                .bind(now)
-                .execute(&mut *connection)
-                .await?;
-            Ok(())
         }
+        // G3 staff guard + G4 role guard (conditions via port).
+        let conditions = self.guards.guard_conditions(connection, company).await?;
+        execute_approval_open_guards(
+            connection,
+            &[assertion(
+                key,
+                format!("staff-{}", plan.approver_user_id),
+                &conditions.staff,
+                vec![
+                    text(&plan.approver_user_id),
+                    text(company),
+                    text(&plan.approver_user_id),
+                    text(company),
+                    number(now),
+                    number(now),
+                ],
+            )?],
+        )
+        .await?;
+        if plan.approver_pool_json.is_none()
+            && (plan.authority == "hr_admin" || plan.authority == "holding_owner")
+        {
+            execute_approval_open_guards(
+                connection,
+                &[assertion(
+                    key,
+                    "approval-authority".to_owned(),
+                    &conditions.role,
+                    vec![
+                        text(&plan.approver_user_id),
+                        text(company),
+                        text(&plan.authority),
+                        number(now),
+                        number(now),
+                        text(&plan.authority),
+                        optional(prepared.branch_id.as_deref()),
+                        optional(prepared.department_id.as_deref()),
+                    ],
+                )?],
+            )
+            .await?;
+        }
+        // G5 route-version guard.
+        execute_approval_open_guards(
+            connection,
+            &[wave_plan(
+                WF_NATIVE_GUARD_ROUTE_VERSION,
+                vec![
+                    text(key),
+                    text("route-version"),
+                    text(&plan.record_type),
+                    text(&plan.instance_id),
+                    number(plan.instance_version),
+                    number(prepared.current_step),
+                    text(&plan.record_id),
+                    text(company),
+                    number(plan.expected_version),
+                    text(plan.record_state),
+                ],
+            )?],
+        )
+        .await?;
+        // E2 step effect.
+        sqlx::query(REROUTE_STEP_SQL)
+            .bind(&plan.approver_user_id)
+            .bind(&plan.approver_pool_json)
+            .bind(&plan.authority)
+            .bind(&plan.route_snapshot_json)
+            .bind(&plan.step_id)
+            .execute(&mut *connection)
+            .await?;
+        // E3 instance effect.
+        sqlx::query(REROUTE_INSTANCE_SQL)
+            .bind(now)
+            .bind(&plan.instance_id)
+            .execute(&mut *connection)
+            .await?;
+        // E4 decision effect.
+        sqlx::query(REROUTE_DECISION_SQL)
+            .bind(format!("reroute-{key}"))
+            .bind(&plan.instance_id)
+            .bind(&plan.step_id)
+            .bind(actor.user_id.as_str())
+            .bind(&plan.previous_approver_user_id)
+            .bind(&plan.approver_user_id)
+            .bind(&plan.reason)
+            .bind(plan.expected_version)
+            .bind(key)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+        // E5 record revision.
+        if let Some(sql) = record_revision_sql(&plan.record_type) {
+            sqlx::query(sql)
+                .bind(now)
+                .bind(&plan.record_id)
+                .execute(&mut *connection)
+                .await?;
+        }
+        // E6 notification.
+        sqlx::query(REROUTE_NOTIFICATION_SQL)
+            .bind(format!("notification-{key}-reroute"))
+            .bind(&plan.company_id)
+            .bind(&plan.approver_user_id)
+            .bind(&plan.record_type)
+            .bind(&plan.record_id)
+            .bind(plan.expected_version + 1)
+            .bind(now)
+            .execute(&mut *connection)
+            .await?;
+        Ok(())
     }
 
-    fn retain(
+    async fn retain(
         &mut self,
         connection: &mut PgConnection,
         _actor: &CommandActor,
         command: &WorkflowRequest,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        async move {
-            let prepared = self.prepared.as_ref().ok_or_else(unavailable)?;
-            let approver: String =
-                sqlx::query_scalar("SELECT approver_user_id FROM approval_steps WHERE id=$1")
-                    .bind(&prepared.plan.step_id)
-                    .fetch_one(&mut *connection)
-                    .await?;
-            let instance_version: i64 =
-                sqlx::query_scalar("SELECT version FROM approval_instances WHERE id=$1")
-                    .bind(&prepared.plan.instance_id)
-                    .fetch_one(&mut *connection)
-                    .await?;
-            let decision: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM approval_decisions WHERE command_id=$1 AND action='reroute'",
-            )
-            .bind(&command.key)
-            .fetch_one(&mut *connection)
-            .await?;
-            let notification: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM staff_notifications WHERE record_type=$1 AND record_id=$2 AND record_version=$3 AND message='Approval rerouted to you'",
-            )
-            .bind(&prepared.plan.record_type)
-            .bind(&prepared.plan.record_id)
-            .bind(prepared.expected_version + 1)
-            .fetch_one(&mut *connection)
-            .await?;
-            if approver != prepared.approver_user_id
-                || instance_version != prepared.instance_version + 1
-                || decision != 1
-                || notification != 1
-            {
-                return Err(unavailable().into());
-            }
-            Ok(())
+    ) -> Result<(), Error> {
+        let prepared = self.prepared.as_ref().ok_or_else(unavailable)?;
+        let approver: String =
+            sqlx::query_scalar("SELECT approver_user_id FROM approval_steps WHERE id=$1")
+                .bind(&prepared.plan.step_id)
+                .fetch_one(&mut *connection)
+                .await?;
+        let instance_version: i64 =
+            sqlx::query_scalar("SELECT version FROM approval_instances WHERE id=$1")
+                .bind(&prepared.plan.instance_id)
+                .fetch_one(&mut *connection)
+                .await?;
+        let decision: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM approval_decisions WHERE command_id=$1 AND action='reroute'",
+        )
+        .bind(&command.key)
+        .fetch_one(&mut *connection)
+        .await?;
+        let notification: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM staff_notifications WHERE record_type=$1 AND record_id=$2 AND record_version=$3 AND message='Approval rerouted to you'",
+        )
+        .bind(&prepared.plan.record_type)
+        .bind(&prepared.plan.record_id)
+        .bind(prepared.expected_version + 1)
+        .fetch_one(&mut *connection)
+        .await?;
+        if approver != prepared.approver_user_id
+            || instance_version != prepared.instance_version + 1
+            || decision != 1
+            || notification != 1
+        {
+            return Err(unavailable().into());
         }
+        Ok(())
     }
 }
 

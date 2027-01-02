@@ -29,9 +29,8 @@ use crate::domain::invoice_payment_policy::{
     InvoicePaymentActor, InvoicePaymentOwnerFacts, InvoicePaymentScope, Operation,
     invoice_payment_editable, invoice_payment_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Invoice-payment owner read (TypeScript `invoicePaymentOwner`).
 /// The implementation runs the marker/native routing, the
@@ -39,14 +38,16 @@ use sqlx::PgConnection;
 /// only when `editable` — the treasury flow gate, surfacing each
 /// owner's error unchanged; a returned fact set is data, not a
 /// grant.
-pub trait InvoicePaymentFactsPort: Sync {
+pub type InvoicePaymentFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait InvoicePaymentFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_invoice_payment_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a InvoicePaymentActor,
         target_id: &'a str,
         editable: bool,
-    ) -> PgWorkFuture<'a, InvoicePaymentOwnerFacts, BusinessError>;
+    ) -> InvoicePaymentFactsReadFuture<'a, InvoicePaymentOwnerFacts, E>;
 }
 
 /// Authorize one invoice-payment attachment target, mirroring the
@@ -63,23 +64,24 @@ pub trait InvoicePaymentFactsPort: Sync {
 /// adapter, run for `invoice_payment` after the scope) stays
 /// composition's responsibility.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_invoice_payment_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_invoice_payment_attachment_target<E, F>(
+    facts: &mut F,
     actor: &InvoicePaymentActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<InvoicePaymentScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<InvoicePaymentScope>, E>
 where
-    F: InvoicePaymentFactsPort,
+    E: From<BusinessError>,
+    F: InvoicePaymentFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let owner = facts
-        .read_invoice_payment_owner(c, actor, target_id, invoice_payment_editable(operation))
+        .read_invoice_payment_owner(actor, target_id, invoice_payment_editable(operation))
         .await?;
     Ok(Some(invoice_payment_scope(operation, &owner)))
 }
@@ -91,6 +93,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::invoice_payment_policy::{InvoicePaymentFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use erpx_platform_shared_server::public::FailureKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -176,15 +181,13 @@ mod tests {
             let stub = Stub::new(owner());
 
             // Outside the family: falls through without any read.
-            let scope = authorize_invoice_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_invoice_payment_attachment_target(&mut stub.bind_invoice_payment_facts(&mut connection),
                 &actor(),
                 "expense_payment",
                 "payment_slip",
                 "invoice-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -192,15 +195,13 @@ mod tests {
 
             // Reads forward editable=false and shape a null-selector
             // scope carrying the owner version.
-            let scope = authorize_invoice_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_invoice_payment_attachment_target(&mut stub.bind_invoice_payment_facts(&mut connection),
                 &actor(),
                 "invoice_payment",
                 "payment_slip",
                 "invoice-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -212,15 +213,13 @@ mod tests {
             assert!(!scope.editable);
 
             // Writes forward editable=true.
-            let scope = authorize_invoice_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_invoice_payment_attachment_target(&mut stub.bind_invoice_payment_facts(&mut connection),
                 &actor(),
                 "invoice_payment",
                 "payment_slip",
                 "invoice-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -234,15 +233,13 @@ mod tests {
                 "TREASURY_REQUIRED",
                 "The independent assigned Finance payer must attach payment evidence.",
             ));
-            let error = authorize_invoice_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_invoice_payment_attachment_target(&mut stub.bind_invoice_payment_facts(&mut connection),
                 &actor(),
                 "invoice_payment",
                 "payment_slip",
                 "invoice-1",
                 Operation::Write,
-            )
+                )
             .await
             .unwrap_err();
             match error {

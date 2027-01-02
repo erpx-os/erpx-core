@@ -5,7 +5,7 @@ import { TimeText } from "@erpx/people-payroll-ui/components/time/time-preferenc
 
 import { useRef, useState } from "react";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { useRouter } from "next/navigation";
+import { useRouter } from "@erpx/platform-shared-ui/lib/destination-router";
 import { ArrowLeft, ArrowRight, BriefcaseBusiness, Search } from "lucide-react";
 import type { AccessPackageDefinition, PeopleLifecycleData } from "@erpx/people-payroll-ui/lib/people-lifecycle";
 import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";

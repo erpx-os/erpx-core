@@ -1,5 +1,7 @@
 # Find the code for a change
 
+For source changes and focused checks, start in the [Foundation Dev Container](../.devcontainer/foundation/README.md#contributor-quickstart). Use fictional data for public contributions. The Service Count demo uses a separate workspace.
+
 Use the route to find code for a particular screen. Use the owner to find the business rule or persisted data behind it. A product can bring several owners together. For example, [Supply](../platform/contracts/src/product-registry.ts) presents Procurement, Inventory, and Quality in one application.
 
 ## Trace a screen

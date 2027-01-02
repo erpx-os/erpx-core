@@ -1086,7 +1086,7 @@ describe('Operations read-tail r45 retirement',()=>{
 describe('Operations read-tail r46 retirement',()=>{
   const source=(name:string)=>readFileSync(new URL(`../../../modules/operations/server/src/adapters/${name}`,import.meta.url),'utf8');
   test('the alias-qualified select-all head is Rust-owned',()=>{
-    const listRs=readFileSync(new URL('../../../modules/operations/server/src/domain/routine_template_read.rs',import.meta.url),'utf8');
+    const listRs=readFileSync(new URL('../../../modules/operations/server/src/adapters/native_routines_read/postgres.rs',import.meta.url),'utf8');
     expect(listRs).toContain('SELECT t.* FROM routine_templates t WHERE t.company_id=$1');
     expect(()=>source('operations-alias-select-all.ts')).toThrow();
   });

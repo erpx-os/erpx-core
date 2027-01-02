@@ -133,6 +133,8 @@ pub struct TaxSignatureMetadata {
     pub bytes: i64,
 }
 
+pub type TaxSignatureContent = (String, String);
+
 /// Files-owner signature port: metadata read, content hash, and the
 /// retained `files_guard_tax_signature` condition. Composition
 /// implements it with the Files attachment reads; absent ports fail
@@ -152,7 +154,7 @@ pub trait TaxSignaturePort: Send + Sync {
         connection: &'a mut PgConnection,
         actor: &'a TaxIdentityCommandActor,
         link_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<(String, String), Error>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<TaxSignatureContent, Error>> + Send + 'a>>;
 
     fn guard_ok<'a>(
         &'a self,
@@ -282,7 +284,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -301,7 +303,7 @@ fn trimmed_range(value: &str, min: usize, max: usize) -> Option<String> {
 
 /// Retained Thai tax-id check digit (`validThaiTaxId`).
 fn valid_thai_tax_id(value: &str) -> bool {
-    if value.len() != 13
+    if value.chars().count() != 13
         || !value.bytes().all(|byte| byte.is_ascii_digit())
         || value == "0000000000000"
     {
@@ -336,7 +338,7 @@ pub fn validate_tax_identity_input(
         None => Some(None),
     };
     let branch_ok =
-        input.branch_code.len() == 5 && input.branch_code.bytes().all(|byte| byte.is_ascii_digit());
+        input.branch_code.chars().count() == 5 && input.branch_code.bytes().all(|byte| byte.is_ascii_digit());
     let party_ok = input
         .party_id
         .as_ref()
@@ -591,12 +593,16 @@ fn bind_all<'q>(
     query
 }
 
+fn guard_sql(condition: &str) -> String {
+    format!("SELECT ({})", postgres_sql(condition))
+}
+
 async fn guard_ok(c: &mut PgConnection, kind: &str, binds: &[Value]) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
     }
-    let sql = postgres_sql(guard.condition);
+    let sql = guard_sql(guard.condition);
     let row = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), binds)
         .fetch_one(&mut *c)
         .await
@@ -643,24 +649,41 @@ fn num(row: &Value, column: &str) -> Result<i64, Error> {
     }
 }
 
+struct Commit<'a, T> {
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 async fn commit<T>(
     c: &mut PgConnection,
     actor: &TaxIdentityCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
+    input: Commit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Commit {
+        kind,
+        values,
+        key,
+        now,
+        operation,
+        record_id,
+        request_hash,
+        result,
+    } = input;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -795,12 +818,18 @@ pub async fn prepare_tax_identity(
                 "Choose an active Company party for this statutory identity.",
             ));
         }
-        let _ = guard_ok(
+        if !guard_ok(
             c,
             FINANCE_GUARD_TAX_IDENTITY_ACTIVE_PARTY,
             &[json!(party_id), json!(actor.company_id)],
         )
-        .await?;
+        .await?
+        {
+            return Err(invalid(
+                "TAX_IDENTITY_PARTY_INVALID",
+                "Choose an active Company party for this statutory identity.",
+            ));
+        }
     }
     if let Some(previous_id) = &prepared.previous_identity_id {
         let found = json_rows(
@@ -862,14 +891,16 @@ pub async fn prepare_tax_identity(
     commit(
         c,
         actor,
-        kind,
-        values,
-        command,
-        now,
-        "finance.taxIdentity.prepare",
-        &id,
-        &request_hash,
-        &result,
+        Commit {
+            kind,
+            values,
+            key: command,
+            now,
+            operation: "finance.taxIdentity.prepare",
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -879,16 +910,29 @@ pub async fn prepare_tax_identity(
 /// validation, replay, row + version + independent approver, signature
 /// capture for company payers, taxpayer advisory lock, retained
 /// guards, commit (approve supersedes the previous approved identity).
+pub struct DecideTaxIdentity<'a> {
+    pub actor: &'a TaxIdentityCommandActor,
+    pub facts: &'a TaxIdentityCommandFacts,
+    pub signature: Option<&'a dyn TaxSignaturePort>,
+    pub command: &'a CommandKey,
+    pub identity_id: &'a str,
+    pub input: &'a TaxIdentityDecisionInput,
+    pub now: i64,
+}
+
 pub async fn decide_tax_identity(
     c: &mut PgConnection,
-    actor: &TaxIdentityCommandActor,
-    facts: &TaxIdentityCommandFacts,
-    signature: Option<&dyn TaxSignaturePort>,
-    command: &CommandKey,
-    identity_id: &str,
-    input: &TaxIdentityDecisionInput,
-    now: i64,
+    params: DecideTaxIdentity<'_>,
 ) -> Result<TaxIdentityDecisionResult, Error> {
+    let DecideTaxIdentity {
+        actor,
+        facts,
+        signature,
+        command,
+        identity_id,
+        input,
+        now,
+    } = params;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1020,8 +1064,8 @@ pub async fn decide_tax_identity(
         }
     }
     let previous_id = opt_text(&row, "previous_identity_id");
-    if approve && previous_id.is_some() {
-        if !guard_ok(
+    if approve && previous_id.is_some()
+        && !guard_ok(
             c,
             FINANCE_GUARD_TAX_IDENTITY_PREVIOUS,
             &[
@@ -1034,7 +1078,6 @@ pub async fn decide_tax_identity(
         {
             return Err(unavailable());
         }
-    }
     if approve
         && !guard_ok(
             c,
@@ -1073,14 +1116,16 @@ pub async fn decide_tax_identity(
     commit(
         c,
         actor,
-        kind,
-        values,
-        command,
-        now,
-        "finance.taxIdentity.decide",
-        identity_id,
-        &request_hash,
-        &result,
+        Commit {
+            kind,
+            values,
+            key: command,
+            now,
+            operation: "finance.taxIdentity.decide",
+            record_id: identity_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1093,7 +1138,7 @@ mod tests {
         TaxIdentityInput {
             party_id: Some("party-1".to_owned()),
             legal_name: " Acme Co ".to_owned(),
-            tax_id: "0107555000001".to_owned(),
+            tax_id: "0107555000007".to_owned(),
             address: " 123 Road, Bangkok 10110 ".to_owned(),
             branch_code: "00000".to_owned(),
             entity_kind: "domestic_company".to_owned(),
@@ -1112,8 +1157,7 @@ mod tests {
 
     #[test]
     fn thai_tax_id_check_digit_matches_retained_rule() {
-        // 010755500000 + check digit 1
-        assert!(valid_thai_tax_id("0107555000001"));
+        assert!(valid_thai_tax_id("0107555000007"));
         assert!(!valid_thai_tax_id("0107555000002"));
         assert!(!valid_thai_tax_id("0000000000000"));
         assert!(!valid_thai_tax_id("010755500001"));
@@ -1135,5 +1179,92 @@ mod tests {
         let mut bad = valid_input();
         bad.effective_to = "2024-12-31".to_owned();
         assert!(validate_tax_identity_input(&bad).is_err());
+    }
+
+    #[test]
+    fn guard_sql_wraps_condition_as_select() {
+        assert_eq!(
+            guard_sql("EXISTS(SELECT 1 FROM finance_parties WHERE id=? AND company_id=?)"),
+            "SELECT (EXISTS(SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2))"
+        );
+    }
+
+    #[test]
+    fn guard_sql_wraps_registered_tax_identity_guards() {
+        let kinds = [
+            FINANCE_GUARD_TAX_IDENTITY_ACTIVE_PARTY,
+            FINANCE_GUARD_TAX_IDENTITY_DRAFT_VERSION,
+            FINANCE_GUARD_TAX_IDENTITY_PREVIOUS,
+            FINANCE_GUARD_TAX_IDENTITY_ONE_CURRENT,
+            FINANCE_GUARD_TAX_IDENTITY_STATUS_VERSION,
+        ];
+        let mut saw_not_exists_cast = false;
+        for kind in kinds {
+            let guard = guard_statement(kind).unwrap();
+            let sql = guard_sql(guard.condition);
+            assert!(sql.starts_with("SELECT (") && sql.ends_with(')'), "{kind}: {sql}");
+            assert!(!sql.contains('?'), "{kind}: {sql}");
+            assert_eq!(guard.condition.matches('?').count(), guard.bind_count, "{kind}");
+            assert_eq!(sql.matches('$').count(), guard.bind_count, "{kind}: {sql}");
+            for index in 1..=guard.bind_count {
+                assert!(sql.contains(&format!("${index}")), "{kind}: {sql}");
+            }
+            assert_eq!(
+                sql.contains("::text"),
+                guard.condition.contains("::text"),
+                "{kind}: {sql}"
+            );
+            if guard.condition.contains("NOT EXISTS") && guard.condition.contains("::text") {
+                saw_not_exists_cast = true;
+            }
+            if kind == FINANCE_GUARD_TAX_IDENTITY_ONE_CURRENT {
+                assert_eq!(
+                    sql,
+                    "SELECT (NOT EXISTS(SELECT 1 FROM finance_tax_identities WHERE company_id=$1 AND party_id IS NOT DISTINCT FROM $2::text AND status='approved'))"
+                );
+            }
+        }
+        assert!(saw_not_exists_cast);
+    }
+
+    fn actor(user_id: &str, person_user_ids: &[&str]) -> TaxIdentityCommandActor {
+        TaxIdentityCommandActor {
+            user_id: user_id.to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            role: "finance_approver".to_owned(),
+            authority: None,
+            iam: Some(json!({"personUserIds": person_user_ids})),
+            company_id: "company-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+        }
+    }
+
+    #[test]
+    fn same_person_denies_alias_self_review() {
+        let aliased = actor("reviewer", &["reviewer", "preparer"]);
+        assert!(same_person(&aliased, Some("reviewer")));
+        assert!(same_person(&aliased, Some("preparer")));
+    }
+
+    #[test]
+    fn same_person_allows_independent_reviewer() {
+        let independent = actor("reviewer", &["reviewer", "reviewer-alias"]);
+        assert!(!same_person(&independent, Some("preparer")));
+        assert!(!same_person(&independent, None));
+        let unlinked = actor("reviewer", &[]);
+        assert!(same_person(&unlinked, Some("reviewer")));
+        assert!(!same_person(&unlinked, Some("preparer")));
+    }
+
+    #[test]
+    fn fingerprint_ignores_iam_person_aliases() {
+        let linked = actor("reviewer", &["preparer"]);
+        let mut unlinked = actor("reviewer", &[]);
+        unlinked.iam = None;
+        assert_eq!(
+            fingerprint(&linked, "finance.taxIdentity.decide", "identity-1", "{}"),
+            fingerprint(&unlinked, "finance.taxIdentity.decide", "identity-1", "{}")
+        );
     }
 }

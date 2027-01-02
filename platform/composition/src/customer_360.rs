@@ -19,11 +19,18 @@ use erpx_customer_360_server::public::customer_activity_metric::{
 };
 use erpx_customer_360_server::public::customer_activity_metric_http::{
     CustomerActivityMetricHttpBackend, CustomerActivityMetricHttpFuture,
-    CustomerActivityMetricHttpReadRequest, CustomerActivityMetricHttpTarget,
+    CustomerActivityMetricHttpReadRequest,
 };
 use erpx_customer_360_server::public::customer_directory_http::{
     CustomerDirectoryHttpBackend, CustomerDirectoryHttpFuture, CustomerDirectoryHttpReadRequest,
-    CustomerDirectoryHttpTarget,
+};
+use erpx_customer_360_server::public::customer_sales_summary::{
+    PgCustomerSalesSummaryRead, customer_sales_summary_with_purchase_tier,
+};
+use erpx_customer_360_server::public::customer_sales_summary_http::{
+    CustomerSalesSummaryHttpBackend, CustomerSalesSummaryHttpFuture,
+    CustomerSalesSummaryHttpReadRequest, CustomerSalesSummaryHttpResponse,
+    CustomerSalesSummaryHttpTarget, customer_sales_summary_http_router,
 };
 use erpx_customer_360_server::public::customer_timeline::{
     CustomerTimelineActor, CustomerTimelineQuery, CustomerTimelineSupportEntitlement,
@@ -61,7 +68,7 @@ use erpx_identity_access_server::public::{
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -94,6 +101,72 @@ fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => unavailable(),
     }
+}
+
+fn purchase_mode_from(
+    raw: &str,
+    environment: Option<&str>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let mode = match raw {
+        "disabled" => PackageEnforcementMode::Disabled,
+        "shadow" => PackageEnforcementMode::Shadow,
+        "enforced" => PackageEnforcementMode::Enforced,
+        _ => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    if mode != PackageEnforcementMode::Disabled && environment != Some("local") {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+            "Package enforcement is unavailable in this environment.",
+        ));
+    }
+    Ok(mode)
+}
+
+fn enforces_purchase(mode: PackageEnforcementMode) -> bool {
+    mode == PackageEnforcementMode::Enforced
+}
+
+fn purchase_mode_from_env(
+    raw: Result<String, std::env::VarError>,
+    environment: Result<String, std::env::VarError>,
+) -> Result<PackageEnforcementMode, BusinessError> {
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => "disabled".to_owned(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_CONFIGURATION",
+                "Package enforcement is unavailable.",
+            ));
+        }
+    };
+    let environment = match environment {
+        Ok(environment) => Some(environment),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PACKAGE_ENFORCEMENT_ENVIRONMENT",
+                "Package enforcement is unavailable in this environment.",
+            ));
+        }
+    };
+    purchase_mode_from(&raw, environment.as_deref())
+}
+
+fn purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
+    purchase_mode_from_env(
+        std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT"),
+        std::env::var("ERPX_ENVIRONMENT"),
+    )
 }
 
 /// Owner utility fence for the Field final-root sources embedded in the
@@ -638,6 +711,95 @@ impl<C: Clock + Send + Sync + 'static> Customer360Service<C> {
             )
             .await
     }
+
+    pub async fn sales_summary(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: HoldingWorkspaceRequest,
+        customer_id: String,
+    ) -> Result<CustomerSalesSummaryHttpResponse, Error> {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(move || Ok(input)),
+                Self::access(),
+                Customer360Sources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let customer_id = customer_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let purchase_enforced = enforces_purchase(purchase_mode()?);
+                        let actor = customer_timeline_actor(current)?;
+                        let witness = inspect_final_root_projection_sources(connection).await?;
+                        let purchased = if current.has_permission("support.read") {
+                            let catalogue = current_package_catalogue()
+                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                            let mut reader = PgCompanyPurchaseReader::new(
+                                current.holding_id().clone(),
+                                current.selection().workspace().company_id.clone(),
+                                connection,
+                                &catalogue,
+                            );
+                            let inspection = reader
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: vec!["support.tickets".into()],
+                                        purpose: CapabilityPurpose::History,
+                                        mode: PackageEnforcementMode::Enforced,
+                                    },
+                                    clock.now(),
+                                )
+                                .await
+                                .map_err(|error| match error {
+                                    PgTransactionError::Business(error) => {
+                                        PgTransactionError::Business(error)
+                                    }
+                                    PgTransactionError::Persistence(_) => {
+                                        PgTransactionError::Business(unavailable())
+                                    }
+                                })?;
+                            inspection.require_allowed().is_ok()
+                        } else {
+                            false
+                        };
+                        let summary = {
+                            let mut repository = PgCustomerSalesSummaryRead::new(connection);
+                            let mut entitlement = SupportEntitlement { purchased };
+                            customer_sales_summary_with_purchase_tier(
+                                &actor,
+                                &customer_id,
+                                &mut repository,
+                                &mut entitlement,
+                                purchase_enforced,
+                                clock.now(),
+                            )
+                            .await?
+                        };
+                        witness.require_current(connection).await?;
+                        let data = serde_json::to_value(summary)
+                            .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                        Ok(CustomerSalesSummaryHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
 }
 
 pub struct Customer360Backend<C> {
@@ -786,4 +948,96 @@ fn _activity_router(
     targets: Vec<CustomerActivityHttpTarget>,
 ) -> Result<axum::Router, BusinessError> {
     customer_activity_http_router(targets)
+}
+
+impl<C: Clock + Send + Sync + 'static> CustomerSalesSummaryHttpBackend for Customer360Backend<C> {
+    fn read<'a>(
+        &'a self,
+        request: CustomerSalesSummaryHttpReadRequest<'a>,
+    ) -> CustomerSalesSummaryHttpFuture<'a, CustomerSalesSummaryHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .sales_summary(
+                    request.host,
+                    proof,
+                    selection,
+                    request.customer_id.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+#[allow(dead_code)]
+fn _sales_summary_router(
+    targets: Vec<CustomerSalesSummaryHttpTarget>,
+) -> Result<axum::Router, BusinessError> {
+    customer_sales_summary_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PackageEnforcementMode, enforces_purchase, purchase_mode_from, purchase_mode_from_env,
+    };
+
+    #[test]
+    fn known_modes_resolve_identically_to_adjacent_sale_reads() {
+        assert_eq!(
+            purchase_mode_from("disabled", None),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        assert_eq!(
+            purchase_mode_from("shadow", Some("local")),
+            Ok(PackageEnforcementMode::Shadow)
+        );
+        assert_eq!(
+            purchase_mode_from("enforced", Some("local")),
+            Ok(PackageEnforcementMode::Enforced)
+        );
+    }
+
+    #[test]
+    fn unknown_mode_and_non_local_enforcement_fail_closed() {
+        assert!(purchase_mode_from("unknown", Some("local")).is_err());
+        assert!(purchase_mode_from("", Some("local")).is_err());
+        assert!(purchase_mode_from("enforced", None).is_err());
+        assert!(purchase_mode_from("shadow", Some("production")).is_err());
+    }
+
+    #[test]
+    fn only_enforced_requires_purchase() {
+        assert!(!enforces_purchase(PackageEnforcementMode::Disabled));
+        assert!(!enforces_purchase(PackageEnforcementMode::Shadow));
+        assert!(enforces_purchase(PackageEnforcementMode::Enforced));
+    }
+
+    #[test]
+    fn absent_enforcement_is_disabled_and_non_utf8_env_fails_closed() {
+        let absent = Err(std::env::VarError::NotPresent);
+        assert_eq!(
+            purchase_mode_from_env(absent, Err(std::env::VarError::NotPresent)),
+            Ok(PackageEnforcementMode::Disabled)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let non_utf8 =
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from_vec(
+                    vec![0xff],
+                )));
+            assert_eq!(
+                purchase_mode_from_env(non_utf8.clone(), Err(std::env::VarError::NotPresent))
+                    .map_err(|error| error.code),
+                Err("PACKAGE_ENFORCEMENT_CONFIGURATION")
+            );
+            assert_eq!(
+                purchase_mode_from_env(Ok("disabled".to_owned()), non_utf8)
+                    .map_err(|error| error.code),
+                Err("PACKAGE_ENFORCEMENT_ENVIRONMENT")
+            );
+        }
+    }
 }

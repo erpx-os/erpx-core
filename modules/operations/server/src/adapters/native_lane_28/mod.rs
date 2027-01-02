@@ -21,6 +21,7 @@ pub use domain::{
 };
 pub use exception_candidates::{EXCEPTION_CANDIDATES_SQL, PgExceptionCandidateRead, validate_scope};
 pub use http::{
-    Lane28Target, candidate_router_with_reader, router, router_for_holdings, router_with_reader,
+    Lane28Target, candidate_router_with_reader, queue_router_with_reader, router,
+    router_for_holdings, router_with_reader,
 };
 pub use postgres::PgStaffLevelRead;

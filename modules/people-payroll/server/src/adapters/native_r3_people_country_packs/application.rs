@@ -188,24 +188,25 @@ fn key_guard(key: &str) -> Result<(), BusinessError> {
     }
 }
 
-fn finish_request(
-    actor: &CountryPackActor,
-    key: &str,
-    operation: &str,
-    record_id: &str,
+struct FinishParts<'a> {
+    key: &'a str,
+    operation: &'a str,
+    record_id: &'a str,
     hash: String,
-    result: &Value,
+    result: &'a Value,
     version: i64,
     now: i64,
-) -> FinishRequest {
+}
+
+fn finish_request(actor: &CountryPackActor, parts: FinishParts) -> FinishRequest {
     FinishRequest {
-        key: key.to_owned(),
-        operation: operation.to_owned(),
-        record_id: record_id.to_owned(),
-        request_hash: hash,
-        result: result.clone(),
-        version,
-        now,
+        key: parts.key.to_owned(),
+        operation: parts.operation.to_owned(),
+        record_id: parts.record_id.to_owned(),
+        request_hash: parts.hash,
+        result: parts.result.clone(),
+        version: parts.version,
+        now: parts.now,
         user_id: actor.user_id.clone(),
         assignment_id: actor.assignment_id.clone(),
         authority_json: actor.authority_json(),
@@ -234,7 +235,8 @@ async fn replay<S: CountryPackWriteStore>(
             "This command key was already used with different request data.",
         ));
     }
-    serde_json::from_str(&row.result_json)
+    let result_json = row.result_json.ok_or_else(unavailable)?;
+    serde_json::from_str(&result_json)
         .map(Some)
         .map_err(|_| unavailable())
 }
@@ -296,7 +298,18 @@ pub async fn create_country_pack<S: CountryPackWriteStore>(
         .insert_hr_receipt(key, operation, &digest, &result_json, now)
         .await?;
     store
-        .finish(&finish_request(actor, key, operation, pack_id, hash, &result_value, 1, now))
+        .finish(&finish_request(
+            actor,
+            FinishParts {
+                key,
+                operation,
+                record_id: pack_id,
+                hash,
+                result: &result_value,
+                version: 1,
+                now,
+            },
+        ))
         .await?;
     Ok(result_value)
 }
@@ -396,13 +409,15 @@ pub async fn transition_country_pack<S: CountryPackWriteStore>(
     store
         .finish(&finish_request(
             actor,
-            key,
-            &operation,
-            pack_id,
-            hash,
-            &result_value,
-            result.record_version,
-            now,
+            FinishParts {
+                key,
+                operation: &operation,
+                record_id: pack_id,
+                hash,
+                result: &result_value,
+                version: result.record_version,
+                now,
+            },
         ))
         .await?;
     Ok(result_value)
@@ -675,7 +690,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "pack-orig".into(),
                 request_hash: hash,
-                result_json: r#"{"id":"pack-orig","status":"testing"}"#.into(),
+                result_json: Some(r#"{"id":"pack-orig","status":"testing"}"#.into()),
             }),
             ..FakeStore::default()
         };
@@ -689,7 +704,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "pack-orig".into(),
                 request_hash: "0".repeat(64),
-                result_json: "{}".into(),
+                result_json: Some("{}".into()),
             }),
             ..FakeStore::default()
         };
@@ -870,7 +885,7 @@ mod tests {
             current: Some(ReceiptRow {
                 record_id: "pack-1".into(),
                 request_hash: hash,
-                result_json: r#"{"id":"pack-1","status":"validated","recordVersion":2}"#.into(),
+                result_json: Some(r#"{"id":"pack-1","status":"validated","recordVersion":2}"#.into()),
             }),
             ..FakeStore::default()
         };

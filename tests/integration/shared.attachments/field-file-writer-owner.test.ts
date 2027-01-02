@@ -6,19 +6,20 @@ import {fieldFileWriterOwnerInDatabase} from '@erpx/files-server/public/field-fi
 const routeState=vi.hoisted(()=>({portalReader:vi.fn(),legacy:vi.fn(async(_db:unknown,_actor:unknown,id:string)=>({linkId:id,owner:'other'}))}));
 vi.mock('@erpx/customer-authority-server/public/attachment-read',()=>({withPortalAttachmentContentRead:(...args:unknown[])=>routeState.portalReader(...args)}));
 vi.mock('@erpx/platform-runtime-server/public/runtime',()=>({holdingResources:async()=>({write:env.H001_DB})}));
-vi.mock('@erpx/identity-access-server/public/authorization',()=>({requireWorkContext:async()=>({holdingId:'h001',holdingSlug:'acme',companyId:'owner-company'})}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({requireWorkContext:async()=>({holdingId:'h001',holdingSlug:'acme',companyId:'owner-company',userId:'tester',assignmentId:'assignment-tester'})}));
 vi.mock('@erpx/files-server/public/attachments/service',()=>({attachmentLinkStatus:routeState.legacy}));
 vi.mock('../../../platform/workplace/src/lib/native-field-family',()=>({nativeFieldFamily:async(_request:Request,_actor:unknown,input:{route:{kind:'status';linkId:string}})=>{
  const {fieldFilesRoute}=await import('../../../platform/native-sdk/src/field-service-files-routes');
  return Response.json({nativePath:fieldFilesRoute('acme',input.route).path});
 }}));
 
-const db=env.H001_DB, prefix=`field-owner-${randomUUID()}`, actor={companyId:'owner-company'};
+const db=env.H001_DB, prefix=`field-owner-${randomUUID()}`, actor={companyId:'owner-company',userId:'tester',assignmentId:'assignment-tester'};
 const field=`${prefix}-field`,other=`${prefix}-other`,foreign=`${prefix}-foreign`,orphan=`${prefix}-orphan`,linked=`${prefix}-linked`,corrupt=`${prefix}-corrupt`,foreignUpload=`${prefix}-foreign-upload`;
 const mixedOther=`${prefix}-mixed-other`;
 const longFieldLink=`${prefix}-${'f'.repeat(215)}`,longOtherLink=`${prefix}-${'o'.repeat(215)}`;
 beforeAll(async()=>{
  await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);
+ await db.prepare("INSERT INTO assignments(id,user_id,role,company_id,scope_kind,modules_json,valid_from,valid_until) VALUES(?,'tester','holding_owner',?,'holding','[]',0,9999999999999) ON CONFLICT(id) DO NOTHING").bind(actor.assignmentId,actor.companyId).run();
  for(const [id,company,type] of [[field,actor.companyId,'field_service_visit'],[other,actor.companyId,'asset'],[foreign,'foreign-company','field_service_visit'],[mixedOther,actor.companyId,'asset']]){
   await db.prepare("INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,created_by,created_at,updated_at) VALUES(?,?,?,?,'record','site_photo',1,1,'internal','{}','tester',1,1)").bind(id,company,type,`${id}-target`).run();
  }
@@ -47,7 +48,7 @@ describe('persisted Field file writer selection',()=>{
 
 it('rejects retired direct Field content calls without opening bytes or recording allowed access',async()=>{
  const {seedAttachmentSet}=await import('../../support/helpers/attachment-v2');
- const current={companyId:actor.companyId,userId:'tester',holdingId:'h001',holdingSlug:'acme'} as import('@erpx/identity-access-server/public/authorization').WorkContext;
+ const current={...actor,holdingId:'h001',holdingSlug:'acme'} as import('@erpx/identity-access-server/public/authorization').WorkContext;
  const source=await seedAttachmentSet(db,current,{targetType:'field_service_visit',targetId:`${prefix}-target`,componentKind:'record',purposeKey:'technician_report',expectedTargetVersion:1});
  const {attachmentContent}=await vi.importActual<typeof import('@erpx/files-server/public/attachments/service')>('@erpx/files-server/public/attachments/service');
  const get=vi.fn(()=>{throw Error('Retired Field implementation opened private bytes');});
@@ -59,7 +60,7 @@ it('rejects retired direct Field content calls without opening bytes or recordin
 
 it('keeps mixed persisted Field markers out of every shared legacy read entry',async()=>{
  const {seedAttachmentSet}=await import('../../support/helpers/attachment-v2');
- const current={companyId:actor.companyId,userId:'tester',holdingId:'h001',holdingSlug:'acme'} as import('@erpx/identity-access-server/public/authorization').WorkContext;
+ const current={...actor,holdingId:'h001',holdingSlug:'acme'} as import('@erpx/identity-access-server/public/authorization').WorkContext;
  const source=await seedAttachmentSet(db,current,{targetType:'field_service_visit',targetId:`${prefix}-mixed-source`,componentKind:'record',purposeKey:'technician_report',expectedTargetVersion:1});
  const mixedSet=`${prefix}-mixed-set`,mixedLink=`${prefix}-mixed-link`,target=`${prefix}-mixed-target`;
  await db.prepare("INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,created_by,created_at,updated_at) VALUES(?,?,'asset',?,'record','site_photo',1,1,'internal','{}','tester',1,1)").bind(mixedSet,actor.companyId,target).run();
@@ -74,7 +75,7 @@ it('keeps mixed persisted Field markers out of every shared legacy read entry',a
 
 it('rechecks ownership after locked reader handoff and inside alternate Portal metadata units',async()=>{
  const {seedAttachmentSet,enableAttachmentV2ForTest}=await import('../../support/helpers/attachment-v2');enableAttachmentV2ForTest();
- const current={companyId:actor.companyId,userId:'tester',holdingId:'h001',holdingSlug:'acme'} as import('@erpx/identity-access-server/public/authorization').WorkContext;
+ const current={...actor,holdingId:'h001',holdingSlug:'acme'} as import('@erpx/identity-access-server/public/authorization').WorkContext;
  const portal=await seedAttachmentSet(db,current,{targetType:'customer_access_binding',targetId:`${prefix}-portal`,componentKind:'action',purposeKey:'customer_support_evidence',expectedTargetVersion:1});
  const actual=await vi.importActual<typeof import('@erpx/files-server/public/attachments/service')>('@erpx/files-server/public/attachments/service');
  const get=vi.fn(()=>{throw Error('Ownership handoff reached physical bytes');}),store={get} as unknown as import('@erpx/platform-runtime-server/public/runtime/types').FileStore;

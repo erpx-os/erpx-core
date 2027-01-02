@@ -15,11 +15,11 @@ import {FILES_LOCK_PRIVATE_READ_SOURCES,nativeFilesLock} from './native-files-lo
  * Draft sets and links are mutable, so every field must match after leases. */
 export type AttachmentReadRoute={setId:string;targetType:string;targetId:string;purposeKey:string;componentKind:AttachmentComponentKind;componentRef:string|null};
 export type AttachmentReadSource=AttachmentReadRoute&{witness:string};
-export async function attachmentReadRoute(database:SqlDatabase,companyId:string,linkId:string):Promise<AttachmentReadRoute|null>{
- return nativeFilesRead<AttachmentReadRoute>('RD_FILES_PRIVATE_READ_ROUTE', [linkId, companyId], database, companyId);
+export async function attachmentReadRoute(database:SqlDatabase,companyId:string,linkId:string,actor?:Pick<WorkContext,'userId'|'assignmentId'>):Promise<AttachmentReadRoute|null>{
+ return nativeFilesRead<AttachmentReadRoute>('RD_FILES_PRIVATE_READ_ROUTE', [linkId, companyId], database, companyId, actor);
 }
-export async function attachmentReadSource(database:SqlDatabase,companyId:string,linkId:string):Promise<AttachmentReadSource|null>{
- return nativeFilesRead<AttachmentReadSource>('RD_FILES_PRIVATE_READ_SOURCE', [linkId, companyId], database, companyId);
+export async function attachmentReadSource(database:SqlDatabase,companyId:string,linkId:string,actor?:Pick<WorkContext,'userId'|'assignmentId'>):Promise<AttachmentReadSource|null>{
+ return nativeFilesRead<AttachmentReadSource>('RD_FILES_PRIVATE_READ_SOURCE', [linkId, companyId], database, companyId, actor);
 }
 export function attachmentPrivateReadSourceLocks(database:SqlDatabase){
  // An access audit's deferred effects can write these relations. SRE avoids

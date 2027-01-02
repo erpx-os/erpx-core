@@ -3,7 +3,7 @@ import {Pool} from 'pg';
 import {PostgresDatabase} from '@erpx/platform-runtime-server/adapters/runtime/postgres';
 // Only the companion network-none Docker qualification supplies this lease.
 const token=process.env.ERPX_FENCE_TOKEN;if(!token||!/^[a-f0-9]{32}$/.test(token))throw Error('OWNED_PROBE_LEASE_REQUIRED');
-const name=`erpx_dev_rust_${token}`,lease=`erpx-rust-test:${token}`,url=`postgresql://erpx_test_admin:synthetic@127.0.0.1:5432/${name}`;
+const name=`erpx_dev_rust_${token}`,lease=`erpx-rust-test:${token}:h001_db`,url=`postgresql://erpx_test_admin:synthetic@127.0.0.1:5432/${name}`;
 const marker='/*erpx-native-engineering-fence*/',sql=`SELECT ${marker} shobj_description(oid,'pg_database') AS lease FROM pg_database WHERE datname=current_database()`;
 let current=true;const db=new PostgresDatabase({connectionString:url,max:2},{current:()=>current});const writer=new Pool({connectionString:url,max:1});const bare=new PostgresDatabase({connectionString:url,max:1});
 try{

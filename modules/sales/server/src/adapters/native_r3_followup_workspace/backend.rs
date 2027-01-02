@@ -13,8 +13,8 @@ use super::application::{WorkspaceFuture, WorkspaceInput, render_workspace};
 use super::domain::{WorkspaceQuery, request_invalid};
 use super::http::{
     AuthorizedFollowupWorkspace, FollowupWorkspaceBackend, FollowupWorkspaceTarget,
-    WORKSPACE_BRANCH, WORKSPACE_CONTEXT_COMPANY, WORKSPACE_CONTEXT_PERMISSIONS,
-    WORKSPACE_CONTEXT_USER, WORKSPACE_DEPARTMENT, router,
+    WORKSPACE_BRANCH, WORKSPACE_CONTEXT_ASSIGNMENT, WORKSPACE_CONTEXT_COMPANY,
+    WORKSPACE_CONTEXT_PERMISSIONS, WORKSPACE_CONTEXT_USER, WORKSPACE_DEPARTMENT, router,
 };
 use super::postgres::read_workspace_on_connection;
 use erpx_commercial_server::public::capability_decision::{
@@ -43,6 +43,8 @@ const SOURCE_SQL: &str = "SELECT o.branch_id,o.department_id,o.kind FROM commerc
  JOIN finance_parties p ON p.id=o.party_id AND p.company_id=o.company_id AND p.kind='customer' \
  WHERE o.id=$1 AND o.company_id=$2 AND ($3::text IS NULL OR o.branch_id=$3) \
  AND ($4::text IS NULL OR o.department_id=$4) AND o.kind IN ('quote','sales')";
+
+const ASSIGNMENT_USER_SQL: &str = "SELECT user_id,company_id FROM assignments WHERE id=$1";
 
 const AUTHORITY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM assignments g \
  WHERE g.user_id=$1 AND g.company_id=$2 \
@@ -121,7 +123,7 @@ fn now() -> TimestampMillis {
 
 fn bounded_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -131,14 +133,15 @@ fn bounded_id(value: &str) -> bool {
 struct WorkspaceContext {
     company_id: String,
     user_id: String,
+    assignment_id: Option<String>,
     branch_id: Option<String>,
     department_id: Option<String>,
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -156,10 +159,18 @@ fn parse_context(headers: &HeaderMap) -> Result<WorkspaceContext, BusinessError>
         .filter(|value| bounded_id(value))
         .ok_or_else(request_invalid)?
         .to_owned();
-    let user_id = unique_header(headers, WORKSPACE_CONTEXT_USER)?
-        .filter(|value| bounded_id(value))
-        .ok_or_else(request_invalid)?
-        .to_owned();
+    let user_id = match unique_header(headers, WORKSPACE_CONTEXT_USER)? {
+        Some(value) if bounded_id(value) => value.to_owned(),
+        Some(_) => return Err(request_invalid()),
+        None => String::new(),
+    };
+    let assignment_id = unique_header(headers, WORKSPACE_CONTEXT_ASSIGNMENT)?
+        .map(|value| {
+            bounded_id(value)
+                .then(|| value.to_owned())
+                .ok_or_else(request_invalid)
+        })
+        .transpose()?;
     unique_header(headers, WORKSPACE_CONTEXT_PERMISSIONS)?;
     let branch_id = unique_header(headers, WORKSPACE_BRANCH)?
         .map(|value| {
@@ -178,9 +189,25 @@ fn parse_context(headers: &HeaderMap) -> Result<WorkspaceContext, BusinessError>
     Ok(WorkspaceContext {
         company_id,
         user_id,
+        assignment_id,
         branch_id,
         department_id,
     })
+}
+
+fn resolve_user_id(
+    company_id: &str,
+    user_id: Option<&str>,
+    found: Option<(&str, &str)>,
+) -> Result<String, BusinessError> {
+    if let Some(user_id) = user_id {
+        return Ok(user_id.to_owned());
+    }
+    match found {
+        Some((user_id, found_company)) if found_company == company_id => Ok(user_id.to_owned()),
+        Some(_) => Err(request_invalid()),
+        None => Err(access_changed()),
+    }
 }
 
 async fn current_assignment(
@@ -231,6 +258,32 @@ async fn execute(
     query: &WorkspaceQuery,
     mode: PackageEnforcementMode,
 ) -> Result<AuthorizedFollowupWorkspace, Error> {
+    let mut owned = context.clone();
+    if owned.user_id.is_empty() {
+        let assignment_id = owned
+            .assignment_id
+            .clone()
+            .ok_or_else(request_invalid)?;
+        let found = match sqlx::query(ASSIGNMENT_USER_SQL)
+            .bind(&assignment_id)
+            .fetch_optional(&mut *connection)
+            .await?
+        {
+            Some(row) => Some((
+                row.try_get::<String, _>("user_id")?,
+                row.try_get::<String, _>("company_id")?,
+            )),
+            None => None,
+        };
+        owned.user_id = resolve_user_id(
+            &owned.company_id,
+            None,
+            found
+                .as_ref()
+                .map(|(user_id, company_id)| (user_id.as_str(), company_id.as_str())),
+        )?;
+    }
+    let context = &owned;
     let selected_id = query.order_id.as_deref().filter(|value| !value.is_empty());
     let mut purchase: Option<Value> = None;
     let mut quote_history = true;
@@ -514,8 +567,45 @@ mod tests {
         assert_eq!(unbound.code, "CUSTOMER_FOLLOWUP_WORKSPACE_UNAVAILABLE");
     }
 
+    #[test]
+    fn user_resolves_from_assignment_row_when_header_absent() {
+        assert_eq!(
+            resolve_user_id("company", Some("owner"), None).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            resolve_user_id("company", None, Some(("owner", "company"))).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            resolve_user_id("company", None, Some(("owner", "other")))
+                .unwrap_err()
+                .code,
+            "CUSTOMER_FOLLOWUP_REQUEST_INVALID"
+        );
+        assert_eq!(
+            resolve_user_id("company", None, None).unwrap_err().code,
+            "FOLLOWUP_ACCESS_CHANGED"
+        );
+        let parsed = parse_context(&headers(&[
+            ("x-erpx-context-company", "company"),
+            ("x-erpx-context-assignment", "assignment-owner"),
+        ]))
+        .unwrap();
+        assert!(parsed.user_id.is_empty());
+        assert_eq!(parsed.assignment_id.as_deref(), Some("assignment-owner"));
+        let unbound = parse_context(&headers(&[
+            ("x-erpx-context-company", "company"),
+            ("x-erpx-context-user", "../owner"),
+        ]));
+        assert!(unbound.is_err());
+    }
+
     #[tokio::test]
     async fn pool_backend_authority_and_purchase_gates_on_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
         use crate::adapters::followup_work_db_fixture;
         use erpx_platform_runtime_server::public::postgres::{
             MigrationTrack, load_migrations, migrate_database,
@@ -621,6 +711,50 @@ mod tests {
                 .unwrap();
             assert_eq!(unselected.purchase.unwrap()["history"], false);
             assert_eq!(unselected.data["items"], json!([]));
+            let assignment_headers = headers(&[
+                ("x-erpx-context-company", "company"),
+                ("x-erpx-context-assignment", "assignment-owner"),
+                ("x-erpx-workspace-branch", "branch"),
+            ]);
+            let derived = disabled
+                .read(
+                    "acme.example.test",
+                    "acme",
+                    &assignment_headers,
+                    &WorkspaceQuery::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(derived.data["userId"], "owner");
+            assert_eq!(derived.data["items"][0]["id"], "quote-followup");
+            let wrong_company = headers(&[
+                ("x-erpx-context-company", "other-company"),
+                ("x-erpx-context-assignment", "assignment-owner"),
+            ]);
+            let mismatched = disabled
+                .read(
+                    "acme.example.test",
+                    "acme",
+                    &wrong_company,
+                    &WorkspaceQuery::default(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(mismatched.code, "CUSTOMER_FOLLOWUP_REQUEST_INVALID");
+            let unknown_assignment = headers(&[
+                ("x-erpx-context-company", "company"),
+                ("x-erpx-context-assignment", "assignment-ghost"),
+            ]);
+            let stale = disabled
+                .read(
+                    "acme.example.test",
+                    "acme",
+                    &unknown_assignment,
+                    &WorkspaceQuery::default(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(stale.code, "FOLLOWUP_ACCESS_CHANGED");
         })
         .await;
     }

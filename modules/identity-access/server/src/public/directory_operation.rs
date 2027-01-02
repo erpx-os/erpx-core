@@ -6,8 +6,9 @@ pub use crate::adapters::directory_operation_http::{
 };
 pub use crate::adapters::directory_operation_postgres::{
     Connection, DirectoryDirectFreshness, DirectoryOperationConnector, DirectoryOperationFuture,
-    apply_operation_review, cancel_operation, configure_automation, directory_automation_data,
-    drain_operations, preview_change, refresh_inventory, retry_operation, submit_change,
+    SubmitChangeInput, apply_operation_review, cancel_operation, configure_automation,
+    directory_automation_data, drain_operations, preview_change, refresh_inventory,
+    retry_operation, submit_change,
 };
 pub use crate::domain::directory_operation::{
     APPLY_PERMISSION, AutomationConfiguration, ConnectorMapping, DirectoryAction,

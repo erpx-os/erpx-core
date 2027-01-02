@@ -131,6 +131,7 @@ async function readMeasuredEvidence(
       : row.request_status === "failed" ? "excluded_failed" as const
       : row.funding_source === "simulation" ? "simulation" as const
       : row.funding_source === "byok" ? "byok" as const
+      : row.funding_source === "local" ? "local" as const
       : row.funding_source === "erpx" && validSuccess && reconciled
         ? "verified_cost" as const : "price_unavailable" as const;
     if (row.funding_source === "unknown") unknown++;
@@ -414,12 +415,13 @@ export async function calculateTargetBillingPeriod(
       missingOnce(missing, `ai_gateway_attribution_missing:${sourceKey}`);
     const excluded = status === "failed" || meter.funding_source === "simulation" || status === "simulation";
     const byok = meter.funding_source === "byok";
-    let amountSatang: number | null = excluded || byok ? 0 : null;
+    const local = meter.funding_source === "local";
+    let amountSatang: number | null = excluded || byok || local ? 0 : null;
     let verifiedCost: number | null = null;
     let evidenceId: string | null = null;
     let statementId: string | null = null;
-    let reconciliationStatus: TargetRatedLine["reconciliationStatus"] = excluded || byok ? "not_required" : "missing";
-    if (!excluded && !byok) {
+    let reconciliationStatus: TargetRatedLine["reconciliationStatus"] = excluded || byok || local ? "not_required" : "missing";
+    if (!excluded && !byok && !local) {
       if (status !== "succeeded" || meter.funding_source !== "erpx")
         missingOnce(missing, `ai_attribution_missing:${sourceKey}`);
       else {
@@ -445,7 +447,7 @@ export async function calculateTargetBillingPeriod(
       }
     }
     lines.push({
-      kind: "ai", description: excluded ? "AI request excluded" : byok ? "Customer-paid AI (BYOK)" : "Platform-paid AI usage",
+      kind: "ai", description: excluded ? "AI request excluded" : byok ? "Customer-paid AI (BYOK)" : local ? "Local AI (customer machine)" : "Platform-paid AI usage",
       amountSatang, sourceKey,
       measuredQuantity: `${meter.input_tokens}+${meter.output_tokens} tokens`,
       verifiedProviderCostSatang: verifiedCost, evidenceId, statementId,

@@ -10,6 +10,50 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/account/device-return": {
+      "get": {
+        "tags": [],
+        "operationId": "device_return",
+        "parameters": [
+          {
+            "name": "app",
+            "in": "query",
+            "description": "Closed product key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "next",
+            "in": "query",
+            "description": "Cleaned product-relative return",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "holding",
+            "in": "query",
+            "description": "Configured Holding slug",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Account login or exact product/Holding SSO start redirect"
+          },
+          "400": {
+            "description": "Invalid account return"
+          },
+          "404": {}
+        }
+      }
+    },
     "/api/auth/change-password": {
       "post": {
         "tags": [],
@@ -329,7 +373,7 @@
           }
         ],
         "responses": {
-          "303": {
+          "302": {
             "description": "Private redirect to the reset form; proof is not consumed"
           },
           "400": {

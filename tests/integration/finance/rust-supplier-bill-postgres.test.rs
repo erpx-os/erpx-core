@@ -25,7 +25,9 @@ use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransaction
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, HoldingId, UserId,
 };
-use erpx_procurement_server::public::finance_supplier_bill_match::stage_procurement_supplier_bill_match_post;
+use erpx_procurement_server::public::finance_supplier_bill_match::{
+    SupplierBillMatchPost, stage_procurement_supplier_bill_match_post,
+};
 use facts::{Prepared, account, setup};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -496,6 +498,33 @@ async fn supplier_bill_create_edit_post_and_readback_retain_ap_evidence() {
         assert_eq!(edit.data.version, 2);
 
         let post_key = "supplier-bill-post-0001";
+        sqlx::query("UPDATE finance_parties SET version=version+1 WHERE company_id='company' AND id='bill-supplier'")
+            .execute(pool.raw()).await.unwrap();
+        assert_business(
+            service(&p)
+                .post_supplier_bill(
+                    "acme.example.test",
+                    p.reviewer.clone(),
+                    owned_reviewer(&p),
+                    CommandKey::new(post_key).unwrap(),
+                    create.data.id.clone(),
+                    post_input(),
+                )
+                .await,
+            "INVOICE_LINES_CHANGED",
+        );
+        let effects: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id=$1), \
+             (SELECT count(*) FROM finance_journals WHERE company_id='company' AND source_id=$2)",
+        )
+        .bind(post_key)
+        .bind(&create.data.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(effects, (0, 0));
+        sqlx::query("UPDATE finance_parties SET version=version-1 WHERE company_id='company' AND id='bill-supplier'")
+            .execute(pool.raw()).await.unwrap();
         let posted = service(&p)
             .post_supplier_bill(
                 "acme.example.test",
@@ -603,16 +632,16 @@ async fn supplier_bill_create_edit_post_and_readback_retain_ap_evidence() {
         assert_eq!(lines[0].try_get::<i64, _>("credit_minor").unwrap(), 0);
         assert_eq!(
             lines[1].try_get::<String, _>("account_id").unwrap(),
-            "bill-ap"
-        );
-        assert_eq!(lines[1].try_get::<i64, _>("debit_minor").unwrap(), 0);
-        assert_eq!(lines[1].try_get::<i64, _>("credit_minor").unwrap(), 32_100);
-        assert_eq!(
-            lines[2].try_get::<String, _>("account_id").unwrap(),
             "bill-vat-in"
         );
-        assert_eq!(lines[2].try_get::<i64, _>("debit_minor").unwrap(), 2_100);
-        assert_eq!(lines[2].try_get::<i64, _>("credit_minor").unwrap(), 0);
+        assert_eq!(lines[1].try_get::<i64, _>("debit_minor").unwrap(), 2_100);
+        assert_eq!(lines[1].try_get::<i64, _>("credit_minor").unwrap(), 0);
+        assert_eq!(
+            lines[2].try_get::<String, _>("account_id").unwrap(),
+            "bill-ap"
+        );
+        assert_eq!(lines[2].try_get::<i64, _>("debit_minor").unwrap(), 0);
+        assert_eq!(lines[2].try_get::<i64, _>("credit_minor").unwrap(), 32_100);
 
         let line_versions: Vec<(i64, String, i64)> = sqlx::query_as(
             "SELECT source_version,origin_kind,COUNT(*) FROM finance_invoice_line_versions \
@@ -3043,38 +3072,44 @@ async fn procurement_match_post_rejects_a_stale_version() {
         let mut connection = pool.raw().acquire().await.unwrap();
         let stale = stage_procurement_supplier_bill_match_post(
             &mut connection,
-            "company",
-            "bill-match-cas",
-            2,
-            invoice,
-            "fixture-a",
-            "cas-stale",
-            0,
+            &SupplierBillMatchPost {
+                company_id: "company",
+                match_id: "bill-match-cas",
+                expected_version: 2,
+                invoice_id: invoice,
+                actor_id: "fixture-a",
+                command_id: "cas-stale",
+                now: 0,
+            },
         )
         .await
         .unwrap_err();
         assert_eq!(stale.code, "PROCUREMENT_SUPPLIER_BILL_MATCH_CHANGED");
         stage_procurement_supplier_bill_match_post(
             &mut connection,
-            "company",
-            "bill-match-cas",
-            1,
-            invoice,
-            "fixture-a",
-            "cas-ok",
-            0,
+            &SupplierBillMatchPost {
+                company_id: "company",
+                match_id: "bill-match-cas",
+                expected_version: 1,
+                invoice_id: invoice,
+                actor_id: "fixture-a",
+                command_id: "cas-ok",
+                now: 0,
+            },
         )
         .await
         .unwrap();
         let replay = stage_procurement_supplier_bill_match_post(
             &mut connection,
-            "company",
-            "bill-match-cas",
-            1,
-            invoice,
-            "fixture-a",
-            "cas-replay",
-            0,
+            &SupplierBillMatchPost {
+                company_id: "company",
+                match_id: "bill-match-cas",
+                expected_version: 1,
+                invoice_id: invoice,
+                actor_id: "fixture-a",
+                command_id: "cas-replay",
+                now: 0,
+            },
         )
         .await
         .unwrap_err();
@@ -3783,9 +3818,11 @@ async fn supplier_bill_posted_void_posts_an_exact_reversal_with_an_independent_a
         assert_eq!(
             lines,
             vec![
-                ("bill-expense".into(), 0, 25_000),
+                ("bill-expense".into(), 0, 20_000),
+                ("bill-vat-in".into(), 0, 1_400),
+                ("bill-expense".into(), 0, 5_000),
+                ("bill-vat-in".into(), 0, 350),
                 ("bill-ap".into(), 26_750, 0),
-                ("bill-vat-in".into(), 0, 1_750),
             ]
         );
         let selection = third_selection;

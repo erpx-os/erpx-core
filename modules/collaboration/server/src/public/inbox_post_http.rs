@@ -11,7 +11,8 @@ pub use crate::adapters::inbox_write::{
     InboxAudienceDelegate, PgInboxWriteRepository, UnavailableInboxAudience,
 };
 pub use crate::application::inbox_write::{
-    CandidateFacts, InboxFieldStatePort, InboxVisibilityPort, InboxWriteError,
+    CandidateFacts, CommitNotice, InboxFieldStatePort, InboxVisibilityPort, InboxWriteError,
+    InsertEvent, InsertNotice, StateChange,
     InboxWriteRepository, InboxWriteResult, NOTICE_SEND_OPERATION, change_inbox_state,
     send_notice as send_notice_for_actor,
 };

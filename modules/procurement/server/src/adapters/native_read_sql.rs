@@ -113,6 +113,19 @@ const READ_REQUEST_ALLOCATIONS: NativeReadStatement = NativeReadStatement {
     scope: "holding",
 };
 
+/// Tenant-scoped request-allocation read for new Rust consumers. Same rows as
+/// `RD_REQUEST_ALLOCATIONS` plus the `company_id` filter and the
+/// `request_item_ordinal IS NOT NULL` exclusion; `[companyId, requestId]` binds.
+pub const RD_REQUEST_ALLOCATIONS_SCOPED: &str = "procurement_rd_request_allocations_scoped";
+const SQL_REQUEST_ALLOCATIONS_SCOPED: &str =
+    "SELECT l.request_item_ordinal ordinal,COALESCE(sum(l.request_quantity_milli),0) allocated_milli FROM procurement_rfq_lines l JOIN procurement_rfqs r ON r.id=l.rfq_id WHERE r.company_id=? AND r.request_id=? AND l.request_item_ordinal IS NOT NULL AND r.status<>'cancelled' GROUP BY l.request_item_ordinal";
+const READ_REQUEST_ALLOCATIONS_SCOPED: NativeReadStatement = NativeReadStatement {
+    kind: RD_REQUEST_ALLOCATIONS_SCOPED,
+    sql: SQL_REQUEST_ALLOCATIONS_SCOPED,
+    bind_count: 2,
+    scope: "holding",
+};
+
 /// Native successor of the two TypeScript request-order link literals in
 /// `records-employee-requests-owned-facts` (linked-order check and handoff
 /// existing-link check). The owner plans this literal; the caller executes it
@@ -284,6 +297,16 @@ const READ_PROGRESS_REQUEST_RFQS: NativeReadStatement = NativeReadStatement {
     kind: RD_PROGRESS_REQUEST_RFQS,
     sql: SQL_PROGRESS_REQUEST_RFQS,
     bind_count: 2,
+    scope: "holding",
+};
+
+pub const RD_PROGRESS_REQUEST: &str = "procurement_rd_progress_request";
+const SQL_PROGRESS_REQUEST: &str =
+    "SELECT id,kind,state,blocked_reason,approval_json::text approval_json,items_json::text items_json,purchase_order_id FROM employee_requests WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?) AND (?::text IS NULL OR department_id=?)";
+const READ_PROGRESS_REQUEST: NativeReadStatement = NativeReadStatement {
+    kind: RD_PROGRESS_REQUEST,
+    sql: SQL_PROGRESS_REQUEST,
+    bind_count: 6,
     scope: "holding",
 };
 
@@ -988,14 +1011,14 @@ const SQL_PROGRESS_BILLS: &str =
     r#"SELECT COUNT(*) bill_count,
              COUNT(*) FILTER (WHERE m.status='posted') posted_count,
              COUNT(m.invoice_id) invoice_count,
-             COUNT(*) FILTER (WHERE i.status='paid' OR COALESCE(i.outstanding_minor,0)=0) paid_count,
+             COUNT(*) FILTER (WHERE i.status='paid') paid_count,
              (SELECT COUNT(DISTINCT br.fulfillment_id)
                 FROM procurement_bill_match_receipts br
                 JOIN procurement_bill_matches covered ON covered.id=br.match_id
                JOIN (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) covered_order ON covered_order.id=covered.order_id
                WHERE covered.company_id=? AND (covered_order.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=covered_order.id)) AND covered.status<>'returned' AND br.active=TRUE) matched_receipt_count
            FROM procurement_bill_matches m
-           LEFT JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=m.invoice_id
+           LEFT JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=m.invoice_id AND i.company_id=m.company_id
            JOIN (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) matched_order ON matched_order.id=m.order_id
            WHERE m.company_id=? AND (matched_order.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=matched_order.id)) AND m.status<>'returned'"#;
 const READ_PROGRESS_BILLS: NativeReadStatement = NativeReadStatement {
@@ -1012,8 +1035,8 @@ const SQL_PROGRESS_PAYMENTS: &str =
              COUNT(*) FILTER (WHERE s.status='confirmed') confirmed_count,
              MIN(s.batch_id) batch_id
            FROM (SELECT "id","batch_id","invoice_id","invoice_version","amount_minor","beneficiary_name","beneficiary_account","status","evidence","resolved_by","bank_reference","payment_id","bank_transaction_id","version","created_at","updated_at" FROM finance_supplier_instructions) s
-           JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=s.invoice_id
-           JOIN procurement_bill_matches m ON m.invoice_id=i.id
+           JOIN procurement_bill_matches m ON m.invoice_id=s.invoice_id
+           JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=m.invoice_id AND i.company_id=m.company_id
            JOIN (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) paid_order ON paid_order.id=m.order_id
            WHERE m.company_id=? AND (paid_order.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=paid_order.id)) AND s.status<>'cancelled'"#;
 const READ_PROGRESS_PAYMENTS: NativeReadStatement = NativeReadStatement {
@@ -1786,6 +1809,7 @@ const READS: &[NativeReadStatement] = &[
     READ_BILL_MATCH_RECEIPTS,
     READ_ACTIVE_QUOTATION_COUNT,
     READ_REQUEST_ALLOCATIONS,
+    READ_REQUEST_ALLOCATIONS_SCOPED,
     READ_REQUEST_ORDER_LINK,
     READ_BILL_MATCH_RECEIPT_HISTORY,
     READ_INVOICE_POLICY_MATCHING_REQUIRED,
@@ -1799,6 +1823,7 @@ const READS: &[NativeReadStatement] = &[
     READ_EMPLOYEE_REQUEST_ORDERED_QUOTATION,
     READ_HANDOFF_APPROVED_QUOTATION,
     READ_PROGRESS_REQUEST_RFQS,
+    READ_PROGRESS_REQUEST,
     READ_RFQ_BY_ORDER,
     READ_BILL_BY_INVOICE,
     READ_LATEST_BILL_BY_FULFILLMENT,
@@ -2808,6 +2833,7 @@ mod tests {
         assert!(is_read(RD_BILL_MATCH_RECEIPTS));
         assert!(is_read(RD_ACTIVE_QUOTATION_COUNT));
         assert!(is_read(RD_REQUEST_ALLOCATIONS));
+        assert!(is_read(RD_REQUEST_ALLOCATIONS_SCOPED));
         assert!(is_read(RD_REQUEST_ORDER_LINK));
         assert!(is_read(RD_BILL_MATCH_RECEIPT_HISTORY));
         assert!(is_read(RD_INVOICE_POLICY_MATCHING_REQUIRED));
@@ -2919,6 +2945,11 @@ mod tests {
             (
                 RD_REQUEST_ALLOCATIONS,
                 1usize,
+                "procurement_rfq_lines",
+            ),
+            (
+                RD_REQUEST_ALLOCATIONS_SCOPED,
+                2usize,
                 "procurement_rfq_lines",
             ),
             (
@@ -3050,6 +3081,24 @@ mod tests {
     }
 
     #[test]
+    fn progress_bills_paid_count_requires_linked_paid_invoice() {
+        let sql = read_statement(RD_PROGRESS_BILLS).expect("read kind").sql;
+        assert!(sql.contains("COUNT(*) FILTER (WHERE i.status='paid') paid_count"));
+        assert!(!sql.contains("OR COALESCE(i.outstanding_minor,0)=0"));
+        assert!(sql.contains("ON i.id=m.invoice_id AND i.company_id=m.company_id"));
+        assert!(sql.contains("COUNT(m.invoice_id) invoice_count"));
+    }
+
+    #[test]
+    fn progress_payments_requires_same_company_invoice() {
+        let sql = read_statement(RD_PROGRESS_PAYMENTS).expect("read kind").sql;
+        assert!(sql.contains("ON i.id=m.invoice_id AND i.company_id=m.company_id"));
+        assert!(sql.contains("COUNT(*) instruction_count"));
+        assert!(sql.contains("COUNT(*) FILTER (WHERE s.status='confirmed') confirmed_count"));
+        assert!(sql.contains("WHERE m.company_id=?"));
+    }
+
+    #[test]
     fn operational_attachment_bill_match_plan_matches_retired_typescript_literal() {
         let read = read_statement(RD_OPERATIONAL_ATTACHMENT_BILL_MATCH).expect("read kind");
         assert_eq!(
@@ -3102,6 +3151,15 @@ mod tests {
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_REQUEST_ALLOCATIONS));
         assert!(!is_read("procurement_stmt_1"));
+        let scoped = read_statement(RD_REQUEST_ALLOCATIONS_SCOPED).expect("read kind");
+        assert_eq!(
+            scoped.sql,
+            "SELECT l.request_item_ordinal ordinal,COALESCE(sum(l.request_quantity_milli),0) allocated_milli FROM procurement_rfq_lines l JOIN procurement_rfqs r ON r.id=l.rfq_id WHERE r.company_id=? AND r.request_id=? AND l.request_item_ordinal IS NOT NULL AND r.status<>'cancelled' GROUP BY l.request_item_ordinal"
+        );
+        assert_eq!(scoped.bind_count, 2);
+        assert_eq!(scoped.sql.matches('?').count(), 2);
+        assert_eq!(scoped.scope, "holding");
+        assert!(is_read(RD_REQUEST_ALLOCATIONS_SCOPED));
     }
 
     #[test]
@@ -3345,6 +3403,20 @@ mod tests {
         assert_eq!(read.sql.matches('?').count(), 2);
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_PROGRESS_REQUEST_RFQS));
+        assert!(!is_read("procurement_stmt_1"));
+    }
+
+    #[test]
+    fn progress_request_plan_is_branch_and_department_scoped() {
+        let read = read_statement(RD_PROGRESS_REQUEST).expect("read kind");
+        assert_eq!(
+            read.sql,
+            "SELECT id,kind,state,blocked_reason,approval_json::text approval_json,items_json::text items_json,purchase_order_id FROM employee_requests WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?) AND (?::text IS NULL OR department_id=?)"
+        );
+        assert_eq!(read.bind_count, 6);
+        assert_eq!(read.sql.matches('?').count(), 6);
+        assert_eq!(read.scope, "holding");
+        assert!(is_read(RD_PROGRESS_REQUEST));
         assert!(!is_read("procurement_stmt_1"));
     }
 
@@ -3750,14 +3822,14 @@ mod tests {
                 r#"SELECT COUNT(*) bill_count,
              COUNT(*) FILTER (WHERE m.status='posted') posted_count,
              COUNT(m.invoice_id) invoice_count,
-             COUNT(*) FILTER (WHERE i.status='paid' OR COALESCE(i.outstanding_minor,0)=0) paid_count,
+             COUNT(*) FILTER (WHERE i.status='paid') paid_count,
              (SELECT COUNT(DISTINCT br.fulfillment_id)
                 FROM procurement_bill_match_receipts br
                 JOIN procurement_bill_matches covered ON covered.id=br.match_id
                JOIN (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) covered_order ON covered_order.id=covered.order_id
                WHERE covered.company_id=? AND (covered_order.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=covered_order.id)) AND covered.status<>'returned' AND br.active=TRUE) matched_receipt_count
            FROM procurement_bill_matches m
-           LEFT JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=m.invoice_id
+           LEFT JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=m.invoice_id AND i.company_id=m.company_id
            JOIN (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) matched_order ON matched_order.id=m.order_id
            WHERE m.company_id=? AND (matched_order.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=matched_order.id)) AND m.status<>'returned'"#,
             ),
@@ -3768,8 +3840,8 @@ mod tests {
              COUNT(*) FILTER (WHERE s.status='confirmed') confirmed_count,
              MIN(s.batch_id) batch_id
            FROM (SELECT "id","batch_id","invoice_id","invoice_version","amount_minor","beneficiary_name","beneficiary_account","status","evidence","resolved_by","bank_reference","payment_id","bank_transaction_id","version","created_at","updated_at" FROM finance_supplier_instructions) s
-           JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=s.invoice_id
-           JOIN procurement_bill_matches m ON m.invoice_id=i.id
+           JOIN procurement_bill_matches m ON m.invoice_id=s.invoice_id
+           JOIN (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i ON i.id=m.invoice_id AND i.company_id=m.company_id
            JOIN (SELECT "id","company_id","branch_id","department_id","kind","number","party_id","warehouse_id","currency","order_date","due_date","note","state","subtotal_minor","tax_minor","source_id","version","created_by","approved_by","created_at","updated_at","price_list_id","price_list_version","discount_reason","discount_approval_required","discount_approved_by","discount_approved_at" FROM commerce_orders) paid_order ON paid_order.id=m.order_id
            WHERE m.company_id=? AND (paid_order.id=? OR EXISTS(SELECT 1 FROM procurement_request_orders link WHERE link.request_id=? AND link.order_id=paid_order.id)) AND s.status<>'cancelled'"#,
             ),

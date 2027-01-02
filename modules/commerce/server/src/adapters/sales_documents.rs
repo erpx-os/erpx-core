@@ -140,7 +140,7 @@ fn base64url_encode(bytes: &[u8]) -> String {
 
 fn base64url_decode(value: &str) -> Option<Vec<u8>> {
     let trimmed = value.trim_end_matches('=');
-    if value.len() - trimmed.len() > 2 || trimmed.len() % 4 == 1 {
+    if value.chars().count() - trimmed.chars().count() > 2 || trimmed.chars().count() % 4 == 1 {
         return None;
     }
     let value_of = |byte: u8| -> Option<u32> {
@@ -172,7 +172,7 @@ fn base64url_decode(value: &str) -> Option<Vec<u8>> {
 }
 
 fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
-    if raw.is_empty() || raw.len() > 4096 {
+    if raw.is_empty() || raw.chars().count() > 4096 {
         return Err(invalid_cursor());
     }
     let bytes = base64url_decode(raw).ok_or_else(invalid_cursor)?;
@@ -191,7 +191,7 @@ fn decode_cursor(raw: &str) -> Result<Cursor, Error> {
         .and_then(Value::as_bool)
         .ok_or_else(invalid_cursor)?;
     let scope = text("scope")?;
-    if scope.len() > 200 {
+    if scope.chars().count() > 200 {
         return Err(invalid_cursor());
     }
     Ok(Cursor {
@@ -217,7 +217,7 @@ fn validate(query: &SalesDocumentsQuery) -> Result<(), Error> {
     if !matches!(query.view.as_str(), "quote" | "sales") {
         return Err(invalid("COMMERCE_SALES_DOCUMENTS_VIEW_INVALID"));
     }
-    if query.q.len() > 200 || query.status.len() > 40 {
+    if query.q.chars().count() > 200 || query.status.chars().count() > 40 {
         return Err(invalid("COMMERCE_SALES_DOCUMENTS_INVALID"));
     }
     if query
@@ -256,7 +256,7 @@ pub async fn read_sales_documents(
 ) -> Result<Value, Error> {
     serializable(c).await?;
     validate(query)?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let scope = scope_hash(company, branch, query)?;

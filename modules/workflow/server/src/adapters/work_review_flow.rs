@@ -85,21 +85,17 @@ pub async fn read_work_review_flow<
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
     use super::*;
     use crate::adapters::flow_resolution::{
-        PgExpenseFlowResolver, PgInventoryFlowResolver, PgInvoiceFlowResolver,
-        PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver, PgPayrollFlowResolver,
-        PgRequestFlowResolver,
+        PgCombinedFlowResolvers, PgExpenseFlowResolver, PgInventoryFlowResolver,
+        PgInvoiceFlowResolver, PgJournalFlowResolver, PgLeaveFlowResolver, PgOrderFlowResolver,
+        PgPayrollFlowResolver, PgRequestFlowResolver,
     };
+    use crate::application::flow_resolution::{ExpenseRouteInput, RequestSpendingStepInput};
     use crate::domain::flow_resolution::{
         ExpenseRouteFact, FlowResolutionActor, InvoiceRequestFact, MarkedCountKind, OrderFlowFacts,
-        PurchasedAccess, RequestRouteStepFact,
+        PurchasedAccess,
     };
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PgWorkFuture, load_migrations, migrate_database,
@@ -266,11 +262,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _a: &'a FlowResolutionActor,
-            _company: &'a str,
-            _owner: &'a str,
-            _excluded: &'a [&'a str],
-            _payment: bool,
-            _now: TimestampMillis,
+            _input: &'a ExpenseRouteInput<'a>,
         ) -> PgWorkFuture<'a, ExpenseRouteFact, BusinessError> {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
@@ -344,13 +336,7 @@ mod tests {
             &'a self,
             _c: &'a mut PgConnection,
             _a: &'a FlowResolutionActor,
-            _branch_id: Option<&'a str>,
-            _department_id: Option<&'a str>,
-            _owner: &'a str,
-            _preparers: &'a [&'a str],
-            _step: &'a RequestRouteStepFact,
-            _decisions: &'a [&'a str],
-            _now: TimestampMillis,
+            _input: &'a RequestSpendingStepInput<'a>,
         ) -> PgWorkFuture<'a, Vec<String>, BusinessError> {
             CALLS.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Ok(Vec::new()) })
@@ -373,16 +359,16 @@ mod tests {
     fn resolver()
     -> PgCombinedFlowResolver<Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub, Stub>
     {
-        PgCombinedFlowResolver::new(
-            PgInventoryFlowResolver::with_authority(Stub, Stub),
-            PgLeaveFlowResolver::new(Stub),
-            PgJournalFlowResolver::new(Stub),
-            PgOrderFlowResolver::new(Stub, Stub),
-            PgInvoiceFlowResolver::new(Stub, Stub),
-            PgExpenseFlowResolver::new(Stub, Stub),
-            PgPayrollFlowResolver::new(Stub),
-            PgRequestFlowResolver::new(Stub),
-        )
+        PgCombinedFlowResolver::new(PgCombinedFlowResolvers {
+            inventory: PgInventoryFlowResolver::with_authority(Stub, Stub),
+            leave: PgLeaveFlowResolver::new(Stub),
+            journal: PgJournalFlowResolver::new(Stub),
+            order: PgOrderFlowResolver::new(Stub, Stub),
+            invoice: PgInvoiceFlowResolver::new(Stub, Stub),
+            expense: PgExpenseFlowResolver::new(Stub, Stub),
+            payroll: PgPayrollFlowResolver::new(Stub),
+            request: PgRequestFlowResolver::new(Stub),
+        })
     }
 
     fn actor(company_id: &str) -> FlowResolutionActor {
@@ -419,12 +405,19 @@ mod tests {
             .await
             .unwrap();
         sqlx::raw_sql(
-            "INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+             ('*','owner','Owner',true,1,'active');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+             ('*','owner',1,'[\"organization.manage\"]','[]','[\"holding\",\"branch\",\"department\"]','system',0);\
+             INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
              ('p-creator','creator-user','company','Creator User','TH','active',1,'system',0,0),\
              ('p-assignee','assignee-user','company','Assignee User','TH','active',1,'system',0,0);\
              INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
              ('e-creator','p-creator','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0),\
              ('e-assignee','p-assignee','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',0,0);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+             ('a-creator','creator-user','owner','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+             ('a-assignee','assignee-user','owner','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL);\
              INSERT INTO staff_tasks(id,company_id,title,creator_user_id,assignee_user_id,due_at,state,blocked_reason,start_approvers_json,created_at,updated_at) VALUES \
              ('task-ready','company','Ready task','creator-user','assignee-user',1,'ready',NULL,'[]',1,1);",
         )
@@ -440,7 +433,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -473,6 +466,18 @@ mod tests {
                 Some("Start / complete assigned work")
             );
             assert_eq!(facts.next, None);
+
+            let replayed = read_work_review_flow(
+                &mut transaction,
+                &resolver,
+                &actor("company"),
+                "staff_task",
+                "task-ready",
+                now,
+            )
+            .await
+            .unwrap();
+            assert_eq!(replayed, facts);
 
             // Missing and foreign-company records stay FLOW_NOT_FOUND.
             for (company, id) in [("company", "task-missing"), ("other-company", "task-ready")] {

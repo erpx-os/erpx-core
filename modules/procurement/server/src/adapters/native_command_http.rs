@@ -82,6 +82,19 @@ pub trait NativeCommandHttpBackend: Send + Sync {
             ))
         })
     }
+
+    fn execute_planned<'a>(
+        &'a self,
+        _request: NativeCommandHttpRequest<'a>,
+    ) -> NativeCommandHttpFuture<'a> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "PROCUREMENT_NATIVE_PLANNED_WRITE_UNAVAILABLE",
+                "The native Procurement planned-write service is unavailable.",
+            ))
+        })
+    }
 }
 pub struct NativeCommandHttpTarget {
     pub host: String,
@@ -154,7 +167,7 @@ fn valid_origin(s: &str) -> bool {
 }
 fn valid_slug(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 128
+        && s.chars().count() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
@@ -182,7 +195,7 @@ fn target<'a>(
 fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
     let c: NativeCommand = serde_json::from_value(raw).map_err(|_| invalid())?;
     if c.kind.is_empty()
-        || c.kind.len() > 120
+        || c.kind.chars().count() > 120
         || c.values.len() > 64
         || !crate::adapters::native_command_sql::supported(&c.kind)
     {
@@ -282,7 +295,7 @@ fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
     // Empty values are admitted here for zero-bind fragment kinds; the exact
     // bind-count check against the resolved statement still fails closed for
     // every kind that declares binds, and unknown kinds resolve to nothing.
-    if c.kind.is_empty() || c.kind.len() > 120 || c.values.len() > 64 {
+    if c.kind.is_empty() || c.kind.chars().count() > 120 || c.values.len() > 64 {
         return Err(invalid());
     }
     Ok(c)
@@ -291,8 +304,6 @@ fn read_command(value: Value) -> Result<NativeCommand, BusinessError> {
 /// Browser-facing caller-unit read/write plan. The kind is resolved against
 /// the Procurement native read or planned-write registry; the exact SQL is
 /// returned for the caller to prepare and run on its own already-open unit.
-/// No SQL is accepted from the wire, no write ledger is touched and nothing
-/// is executed here.
 async fn plan_read(
     State(state): State<Arc<AppState>>,
     Path(slug): Path<String>,
@@ -300,7 +311,7 @@ async fn plan_read(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let _target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug)?;
         if request.uri().query().is_some() {
             return Err(invalid());
         }
@@ -313,14 +324,75 @@ async fn plan_read(
         if command.values.len() != bind_count {
             return Err(invalid());
         }
-        Ok(serde_json::json!({
+        let data = serde_json::json!({
             "statements": [{ "sql": sql, "values": command.values }]
-        }))
+        });
+        planned_with_rows(target, &headers, &command, data).await
     }
     .await;
     match result {
         Ok(data) => bounded(serde_json::json!({ "data": data })),
         Err(error) => error_response(error),
+    }
+}
+
+async fn planned_with_rows(
+    target: &NativeCommandHttpTarget,
+    headers: &HeaderMap,
+    command: &NativeCommand,
+    data: Value,
+) -> Result<Value, BusinessError> {
+    if crate::adapters::native_read_sql::is_read(&command.kind) {
+        return match target
+            .backend
+            .read(NativeCommandHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers,
+                command,
+                key: "",
+            })
+            .await
+        {
+            Ok(read) => {
+                let rows = read.get("rows").cloned().unwrap_or(read);
+                let mut data = data;
+                if let Value::Object(object) = &mut data {
+                    object.insert("rows".to_owned(), rows);
+                }
+                Ok(data)
+            }
+            Err(error) if matches!(error.kind, FailureKind::Unavailable) => Ok(data),
+            Err(error) => Err(error),
+        };
+    }
+    if crate::adapters::native_command_sql::planned_write_statement(&command.kind).is_none() {
+        return Ok(data);
+    }
+    match target
+        .backend
+        .execute_planned(NativeCommandHttpRequest {
+            host: &target.host,
+            holding_slug: &target.holding_slug,
+            headers,
+            command,
+            key: "",
+        })
+        .await
+    {
+        Ok(outcome) => {
+            let affected = outcome
+                .get("affected")
+                .cloned()
+                .unwrap_or_else(|| Value::from(0));
+            let mut data = data;
+            if let Value::Object(object) = &mut data {
+                object.insert("affected".to_owned(), affected);
+            }
+            Ok(data)
+        }
+        Err(error) if matches!(error.kind, FailureKind::Unavailable) => Ok(data),
+        Err(error) => Err(error),
     }
 }
 
@@ -550,5 +622,284 @@ mod tests {
         assert!(!crate::adapters::native_read_sql::is_read(
             "procurement_frag_source_visible_rfq"
         ));
+    }
+
+    struct FakeReadBackend {
+        mode: u8,
+    }
+
+    impl NativeCommandHttpBackend for FakeReadBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: NativeCommandHttpRequest<'a>,
+        ) -> NativeCommandHttpFuture<'a> {
+            Box::pin(async { Err(invalid()) })
+        }
+
+        fn read<'a>(
+            &'a self,
+            _request: NativeCommandHttpRequest<'a>,
+        ) -> NativeCommandHttpFuture<'a> {
+            Box::pin(async move {
+                match self.mode {
+                    0 => Ok(json!({"rows": [{"id": "match-1", "version": 3}]})),
+                    1 => Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "PROCUREMENT_NATIVE_READ_UNAVAILABLE",
+                        "The native Procurement read service is unavailable.",
+                    )),
+                    _ => Err(invalid()),
+                }
+            })
+        }
+    }
+
+    fn fake_target(mode: u8) -> NativeCommandHttpTarget {
+        NativeCommandHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(FakeReadBackend { mode }),
+        }
+    }
+
+    fn planned_data(sql: &str, values: &[Value]) -> Value {
+        json!({"statements": [{"sql": sql, "values": values}]})
+    }
+
+    #[tokio::test]
+    async fn planned_read_kind_executes_in_rust_with_full_payload() {
+        let target = fake_target(0);
+        let command = read_command(
+            json!({"kind": "procurement_rd_invoice_match_finance", "values": ["inv-1", "co-1"]}),
+        )
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let data = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await
+        .unwrap();
+        assert_eq!(data["rows"], json!([{"id": "match-1", "version": 3}]));
+        assert_eq!(data["statements"][0]["sql"], json!(sql));
+        assert_eq!(
+            data["statements"][0]["values"],
+            json!(["inv-1", "co-1"])
+        );
+    }
+
+    #[tokio::test]
+    async fn planned_fragment_and_write_kinds_stay_plan_only() {
+        let target = fake_target(0);
+        for (kind, values) in [
+            ("procurement_frag_source_visible_rfq", json!([])),
+            (
+                "procurement_write_attachment_version_rfq",
+                json!(["a", "b", 1]),
+            ),
+        ] {
+            let command =
+                read_command(json!({"kind": kind, "values": values})).unwrap();
+            let (sql, _) = planned_statement(kind).unwrap();
+            let data = planned_with_rows(
+                &target,
+                &HeaderMap::new(),
+                &command,
+                planned_data(sql, &command.values),
+            )
+            .await
+            .unwrap();
+            assert!(data.get("rows").is_none(), "kind {kind} must stay plan-only");
+            assert_eq!(data["statements"][0]["values"], values);
+        }
+    }
+
+    #[tokio::test]
+    async fn planned_read_unavailable_backend_keeps_plan_only_fallback() {
+        let target = fake_target(1);
+        let command = read_command(
+            json!({"kind": "procurement_rd_invoice_match_finance", "values": ["inv-1", "co-1"]}),
+        )
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let data = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await
+        .unwrap();
+        assert!(data.get("rows").is_none());
+        assert_eq!(
+            data["statements"][0]["values"],
+            json!(["inv-1", "co-1"])
+        );
+    }
+
+    #[tokio::test]
+    async fn planned_read_backend_error_propagates() {
+        let target = fake_target(2);
+        let command = read_command(
+            json!({"kind": "procurement_rd_invoice_match_finance", "values": ["inv-1", "co-1"]}),
+        )
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let result = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    struct FakePlannedBackend {
+        mode: u8,
+    }
+
+    impl NativeCommandHttpBackend for FakePlannedBackend {
+        fn execute<'a>(
+            &'a self,
+            _request: NativeCommandHttpRequest<'a>,
+        ) -> NativeCommandHttpFuture<'a> {
+            Box::pin(async { Err(invalid()) })
+        }
+
+        fn execute_planned<'a>(
+            &'a self,
+            _request: NativeCommandHttpRequest<'a>,
+        ) -> NativeCommandHttpFuture<'a> {
+            Box::pin(async move {
+                match self.mode {
+                    0 => Ok(json!({"affected": 1})),
+                    1 => Ok(json!({"affected": 0})),
+                    2 => Err(BusinessError::new(
+                        FailureKind::Unavailable,
+                        "PROCUREMENT_NATIVE_PLANNED_WRITE_UNAVAILABLE",
+                        "The native Procurement planned-write service is unavailable.",
+                    )),
+                    _ => Err(invalid()),
+                }
+            })
+        }
+    }
+
+    fn fake_planned_target(mode: u8) -> NativeCommandHttpTarget {
+        NativeCommandHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(FakePlannedBackend { mode }),
+        }
+    }
+
+    #[tokio::test]
+    async fn planned_write_kind_executes_with_full_payload() {
+        let target = fake_planned_target(0);
+        let command = read_command(json!({
+            "kind": "procurement_write_attachment_version_rfq",
+            "values": [99, "rfq-1", 3]
+        }))
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let data = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await
+        .unwrap();
+        assert_eq!(data["affected"], json!(1));
+        assert_eq!(data["statements"][0]["sql"], json!(sql));
+        assert_eq!(data["statements"][0]["values"], json!([99, "rfq-1", 3]));
+        assert!(data.get("rows").is_none());
+    }
+
+    #[tokio::test]
+    async fn planned_write_zero_affected_stays_a_value_not_an_error() {
+        let target = fake_planned_target(1);
+        let command = read_command(json!({
+            "kind": "procurement_write_attachment_version_bill",
+            "values": [99, "missing-bill", 3]
+        }))
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let data = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await
+        .unwrap();
+        assert_eq!(data["affected"], json!(0));
+    }
+
+    #[tokio::test]
+    async fn planned_write_unavailable_keeps_plan_only_fallback() {
+        let target = fake_planned_target(2);
+        let command = read_command(json!({
+            "kind": "procurement_write_attachment_version_rfq",
+            "values": [99, "rfq-1", 3]
+        }))
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let data = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await
+        .unwrap();
+        assert!(data.get("affected").is_none());
+        assert_eq!(data["statements"][0]["values"], json!([99, "rfq-1", 3]));
+    }
+
+    #[tokio::test]
+    async fn planned_write_backend_error_propagates() {
+        let target = fake_planned_target(3);
+        let command = read_command(json!({
+            "kind": "procurement_write_attachment_version_rfq",
+            "values": [99, "rfq-1", 3]
+        }))
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let result = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn planned_fragment_stays_plan_only_with_executing_backend() {
+        let target = fake_planned_target(0);
+        let command = read_command(json!({
+            "kind": "procurement_frag_source_visible_rfq",
+            "values": []
+        }))
+        .unwrap();
+        let (sql, _) = planned_statement(&command.kind).unwrap();
+        let data = planned_with_rows(
+            &target,
+            &HeaderMap::new(),
+            &command,
+            planned_data(sql, &command.values),
+        )
+        .await
+        .unwrap();
+        assert!(data.get("affected").is_none());
+        assert!(data.get("rows").is_none());
+        assert_eq!(data["statements"][0]["sql"], json!(sql));
     }
 }

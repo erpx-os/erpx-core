@@ -18,8 +18,8 @@ use crate::adapters::destruction_queued_authority::{
     CurrentLegalQueuedAuthority, read_legal_queued_authority,
 };
 use crate::adapters::postgres_destruction::{
-    LegalDestructionJournal, PgLegalDestructionBridge, execute_legal_destruction,
-    journal_legal_destruction, legal_destruction_require_review,
+    LegalDestructionJournal, PgLegalDestructionBridge, RetirementRecord,
+    execute_legal_destruction, journal_legal_destruction, legal_destruction_require_review,
 };
 use crate::application::destruction_sources::LegalDestructionManifest;
 
@@ -304,16 +304,9 @@ impl<B: PgLegalDestructionBridge> PgLegalDestructionBridge
     async fn record_retirement(
         &mut self,
         c: &mut PgConnection,
-        company: &str,
-        source: &str,
-        action: &str,
-        event_id: &str,
-        details: &str,
-        now: i64,
+        req: RetirementRecord<'_>,
     ) -> Result<(), Error> {
-        self.inner
-            .record_retirement(c, company, source, action, event_id, details, now)
-            .await
+        self.inner.record_retirement(c, req).await
     }
 }
 

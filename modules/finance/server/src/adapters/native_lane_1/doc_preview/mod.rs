@@ -10,7 +10,10 @@ pub use domain::{
     DocPreviewKind, DocPreviewProjection, PreviewAccountRow, PreviewJournalLineRow,
     PreviewStockConfigurationRow,
 };
-pub use http::{router, router_for_holdings, router_with_reader};
+pub use http::{
+    router, router_for_holdings, router_for_holdings_with_actor, router_with_actor,
+    router_with_reader, router_with_reader_and_actor,
+};
 pub use postgres::{
     PgDocPreviewReader, SQL_DOC_ACCOUNTS, SQL_DOC_JOURNAL_LINES, SQL_DOC_JOURNAL_LINES_ORIGINAL,
     SQL_DOC_STOCK_CONFIGURATION, SQLX_DOC_ACCOUNTS, SQLX_DOC_JOURNAL_LINES,

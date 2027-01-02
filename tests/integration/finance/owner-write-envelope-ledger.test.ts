@@ -20,7 +20,7 @@ describe("Finance owner-write receipt envelope ledger", () => {
   it("carries bounded operation/recordId/requestHash/result/authority end to end", () => {
     for (const field of ["operation", "record_id", "request_hash", "result", "authority"])
       expect(domain).toContain(`pub ${field}:`);
-    expect(domain).toContain("hash.len() != 64");
+    expect(domain).toContain("hash.chars().count() != 64");
     expect(domain).toContain("16 * 1024");
     expect(domain).toContain("64 * 1024");
     expect(http).toContain("pub operation: Option<String>");

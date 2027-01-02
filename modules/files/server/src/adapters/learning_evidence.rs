@@ -95,6 +95,8 @@ pub fn learning_business_request(
         command_id: request.command_id.clone(),
         binding_type: ASSIGNMENT_EVIDENCE_BINDING_TYPE.to_owned(),
         binding_id: request.binding_id.clone(),
+        linked_transit_id: None,
+        linked_transit_version: None,
     })
 }
 

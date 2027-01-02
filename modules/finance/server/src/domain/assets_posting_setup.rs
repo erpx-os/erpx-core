@@ -53,7 +53,7 @@ fn require_currency(value: &str) -> Result<String, BusinessError> {
 }
 
 fn valid_context_key(value: &str) -> bool {
-    value.len() == 64
+    value.chars().count() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -169,6 +169,12 @@ fn normalize_period(mut input: PeriodInput) -> Result<serde_json::Value, Busines
     if !valid_date(&input.start_date) || !valid_date(&input.end_date) {
         return Err(invalid());
     }
+    if input.end_date < input.start_date {
+        return Err(BusinessError::invalid(
+            "INVALID_PERIOD",
+            "Period end must be on or after its start.",
+        ));
+    }
     serde_json::to_value(input).map_err(|_| invalid())
 }
 
@@ -178,12 +184,12 @@ fn valid_rate_quote(value: &str) -> bool {
         Some((whole, fraction)) => (whole, Some(fraction)),
         None => (value, None),
     };
-    (1..=20).contains(&whole.len())
+    (1..=20).contains(&whole.chars().count())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && match fraction {
             None => true,
             Some(fraction) => {
-                (1..=18).contains(&fraction.len())
+                (1..=18).contains(&fraction.chars().count())
                     && fraction.bytes().all(|byte| byte.is_ascii_digit())
             }
         }
@@ -192,7 +198,7 @@ fn valid_rate_quote(value: &str) -> bool {
 fn normalize_rate(mut input: RateInput) -> Result<serde_json::Value, BusinessError> {
     // `code` schema: /^[A-Z]{3}$/ plus a known ISO currency; the ISO-known
     // check belongs to the currency-rules owner port used at persistence.
-    if input.currency.len() != 3
+    if input.currency.chars().count() != 3
         || !input
             .currency
             .bytes()
@@ -346,5 +352,26 @@ mod tests {
             &wrap(json!({"name":"P","startDate":"2026-13-01","endDate":"2026-01-31"}))
         )
         .is_err());
+    }
+
+    #[test]
+    fn backwards_period_is_invalid_and_single_day_period_is_valid() {
+        let backwards = validate_setup_request(
+            AssetPostingSetupKind::Period,
+            &wrap(json!({"name":"P","startDate":"2026-02-01","endDate":"2026-01-01"})),
+        )
+        .unwrap_err();
+        assert_eq!(backwards.code, "INVALID_PERIOD");
+        assert_eq!(
+            backwards.message,
+            "Period end must be on or after its start."
+        );
+        let single = validate_setup_request(
+            AssetPostingSetupKind::Period,
+            &wrap(json!({"name":"P","startDate":"2026-01-01","endDate":"2026-01-01"})),
+        )
+        .unwrap();
+        assert_eq!(single.input["startDate"], json!("2026-01-01"));
+        assert_eq!(single.input["endDate"], json!("2026-01-01"));
     }
 }

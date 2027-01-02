@@ -40,13 +40,15 @@ use crate::adapters::evidence_transfer_http::{
 use crate::adapters::evidence_transfer_postgres::PgBillingEvidenceTransfer;
 use crate::application::BillingFuture;
 use crate::application::evidence_transfer::{
-    EvidenceByteStore, EvidenceIntakePorts, FailClosedEvidenceIntake, UnavailableEvidenceByteStore,
-    download_evidence, upload_evidence,
+    DownloadOutcome, DownloadPreparation, EvidenceByteStore, EvidenceIntakePorts,
+    FailClosedEvidenceIntake, UnavailableEvidenceByteStore, UploadPreparation, fetch_download,
+    finish_download, prepare_download, prepare_upload, retain_upload, store_upload,
 };
 use crate::domain::actor::BillingActor;
 use crate::domain::command::request_invalid;
 use crate::domain::evidence_transfer::evidence_store_unavailable;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
+use erpx_platform_runtime_server::public::malware_scan::{ClamScan, MalwareScanPort};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -80,6 +82,19 @@ fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
         PgTransactionError::Persistence(_) => backend_unavailable(),
+    }
+}
+
+fn download_response(
+    outcome: DownloadOutcome,
+) -> Result<BillingEvidenceDownloadHttpResponse, BusinessError> {
+    match outcome {
+        DownloadOutcome::Allowed(payload) => Ok(BillingEvidenceDownloadHttpResponse {
+            bytes: payload.bytes,
+            mime: payload.mime,
+            filename: payload.filename,
+        }),
+        DownloadOutcome::Denied(error) => Err(error),
     }
 }
 
@@ -160,13 +175,13 @@ impl BillingEvidenceSessionPort for HeaderBillingEvidenceSessionPort {
     ) -> BillingEvidenceTransferHttpFuture<'a, BillingActor> {
         let resolved = (|| -> Result<BillingActor, BusinessError> {
             let user = unique_header(headers, CONTEXT_USER)?
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(sign_in_required)?;
             let assignment = unique_header(headers, CONTEXT_ASSIGNMENT)?
-                .filter(|value| !value.is_empty() && value.len() <= 200)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
                 .ok_or_else(sign_in_required)?;
             let role = unique_header(headers, PLATFORM_ROLE)?
-                .filter(|value| !value.is_empty() && value.len() <= 64)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 64)
                 .ok_or_else(sign_in_required)?;
             let expires_at = match unique_header(headers, CONTEXT_EXPIRES_AT)? {
                 Some(value) => Some(value.parse::<i64>().map_err(|_| request_invalid())?),
@@ -208,6 +223,20 @@ fn clamd_configuration() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "CLAMD_CONFIGURATION",
+        "The private malware scanner is unavailable.",
+    )
+}
+
+pub(crate) fn malware_scan_failure(code: &'static str) -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        match code {
+            "CLAMAV_DEFINITIONS_MISSING" | "CLAMAV_DEFINITIONS_STALE"
+            | "CLAMAV_DEFINITIONS_INVALID" => code,
+            "CLAMSCAN_CONFIGURATION" => "CLAMD_CONFIGURATION",
+            "CLAMSCAN_SCAN_RESPONSE" => "CLAMD_SCAN_RESPONSE",
+            _ => "CLAMD_UNAVAILABLE",
+        },
         "The private malware scanner is unavailable.",
     )
 }
@@ -362,6 +391,31 @@ impl BillingEvidenceScannerPort for ClamdBillingEvidenceScanner {
     }
 }
 
+pub struct ClamScanBillingEvidenceScanner<P = ClamScan> {
+    inner: P,
+}
+
+impl<P: MalwareScanPort> ClamScanBillingEvidenceScanner<P> {
+    pub fn new(inner: P) -> Self {
+        Self { inner }
+    }
+}
+
+impl ClamScanBillingEvidenceScanner<ClamScan> {
+    pub fn from_env() -> Result<Self, BusinessError> {
+        Ok(Self::new(
+            ClamScan::from_env().map_err(malware_scan_failure)?,
+        ))
+    }
+}
+
+impl<P: MalwareScanPort> BillingEvidenceScannerPort for ClamScanBillingEvidenceScanner<P> {
+    fn ready<'a>(&'a self) -> BillingFuture<'a, bool, BusinessError> {
+        let now = now_millis().get();
+        Box::pin(async move { Ok(self.inner.readiness(now).await.is_ok()) })
+    }
+}
+
 #[cfg(unix)]
 fn clamd_command(socket: &Path, command: &str, timeout: Duration) -> Option<String> {
     use std::io::{Read, Write};
@@ -481,12 +535,14 @@ fn read_only_gate(v2_enabled: bool, read_only_env: bool) -> bool {
 
 /// `EvidenceIntakePorts` assembled from the bound scanner port, the
 /// read-only/freeze switches, and one content-detection function.
+pub type EvidenceDetect = Arc<dyn Fn(&[u8], &str) -> Option<String> + Send + Sync>;
+
 pub struct BillingEvidenceIntake {
     scanner: Arc<dyn BillingEvidenceScannerPort>,
     read_only: bool,
     uploads_frozen: bool,
     live_env: bool,
-    detect: Arc<dyn Fn(&[u8], &str) -> Option<String> + Send + Sync>,
+    detect: EvidenceDetect,
 }
 
 impl BillingEvidenceIntake {
@@ -494,7 +550,7 @@ impl BillingEvidenceIntake {
         scanner: Arc<dyn BillingEvidenceScannerPort>,
         read_only: bool,
         uploads_frozen: bool,
-        detect: Arc<dyn Fn(&[u8], &str) -> Option<String> + Send + Sync>,
+        detect: EvidenceDetect,
     ) -> Self {
         Self {
             scanner,
@@ -881,18 +937,21 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
             let command = request.command;
             let now = (self.clock)();
             let actor_for_unit = actor.clone();
-            let outcome = unit
+            let store_after = store.clone();
+            let intake_after = intake.clone();
+            let holding_after = holding.clone();
+            let actor_after = actor_for_unit.clone();
+            let command_after = command.clone();
+            let prepared = unit
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let store = store.clone();
                     let intake = intake.clone();
                     let holding = holding.clone();
                     let actor = actor_for_unit.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         let mut repository = PgBillingEvidenceTransfer::new(connection);
-                        upload_evidence(
+                        prepare_upload(
                             &mut repository,
-                            store.as_ref(),
                             intake.as_ref(),
                             &actor,
                             &holding,
@@ -904,6 +963,45 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
                 })
                 .await
                 .map_err(persistence)?;
+            let outcome = match prepared {
+                UploadPreparation::Replay(outcome) => outcome,
+                UploadPreparation::Ready(prepared) => {
+                    store_upload(
+                        store_after.as_ref(),
+                        intake_after.as_ref(),
+                        &prepared,
+                        &command_after,
+                    )
+                    .await?;
+                    let holding = holding_after.clone();
+                    let actor = actor_after.clone();
+                    let command = command_after.clone();
+                    unit.run_once::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let holding = holding.clone();
+                            let actor = actor.clone();
+                            let command = command.clone();
+                            let prepared = prepared.clone();
+                            Box::pin(async move {
+                                let mut repository =
+                                    PgBillingEvidenceTransfer::new(connection);
+                                retain_upload(
+                                    &mut repository,
+                                    &actor,
+                                    &holding,
+                                    &prepared,
+                                    &command,
+                                    now,
+                                )
+                                .await
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(persistence)?
+                }
+            };
             let context = serde_json::to_value(actor.context(&self.holding_id))
                 .map_err(|_| backend_unavailable())?;
             Ok(BillingEvidenceUploadHttpResponse {
@@ -930,18 +1028,20 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
             let command = request.command;
             let now = (self.clock)();
             let event_id = access_event_id(&command.evidence_id, now);
-            let downloaded = unit
+            let store_after = store.clone();
+            let holding_after = holding.clone();
+            let actor_after = actor.clone();
+            let event_id_after = event_id.clone();
+            let prepared = unit
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let store = store.clone();
                     let holding = holding.clone();
                     let actor = actor.clone();
                     let command = command.clone();
                     let event_id = event_id.clone();
                     Box::pin(async move {
                         let mut repository = PgBillingEvidenceTransfer::new(connection);
-                        download_evidence(
+                        prepare_download(
                             &mut repository,
-                            store.as_ref(),
                             &actor,
                             &holding,
                             &command,
@@ -953,11 +1053,40 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
                 })
                 .await
                 .map_err(persistence)?;
-            Ok(BillingEvidenceDownloadHttpResponse {
-                bytes: downloaded.bytes,
-                mime: downloaded.mime,
-                filename: downloaded.filename,
-            })
+            let downloaded = match prepared {
+                DownloadPreparation::Denied(outcome) => outcome,
+                DownloadPreparation::Ready(row) => {
+                    let bytes = fetch_download(store_after.as_ref(), &row).await?;
+                    let holding = holding_after.clone();
+                    let actor = actor_after.clone();
+                    let event_id = event_id_after.clone();
+                    unit.run_once::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let holding = holding.clone();
+                            let actor = actor.clone();
+                            let event_id = event_id.clone();
+                            Box::pin(async move {
+                                let mut repository =
+                                    PgBillingEvidenceTransfer::new(connection);
+                                finish_download(
+                                    &mut repository,
+                                    &actor,
+                                    &holding,
+                                    &row,
+                                    bytes,
+                                    &event_id,
+                                    now,
+                                )
+                                .await
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(persistence)?
+                }
+            };
+            download_response(downloaded)
         })
     }
 }
@@ -1330,5 +1459,23 @@ mod tests {
             assert!(block_on(store.put_if_absent(bad, &[1], "application/pdf", "z")).is_err());
         }
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn download_response_maps_allowed_and_rejects_denied_without_bytes() {
+        use crate::application::evidence_transfer::DownloadedEvidence;
+        use crate::domain::evidence_transfer::evidence_not_available;
+        let allowed = download_response(DownloadOutcome::Allowed(DownloadedEvidence {
+            bytes: vec![9],
+            mime: "application/pdf".into(),
+            filename: "a.pdf".into(),
+        }))
+        .unwrap();
+        assert_eq!(allowed.bytes, vec![9]);
+        assert_eq!(allowed.mime, "application/pdf");
+        assert_eq!(allowed.filename, "a.pdf");
+        let denied = download_response(DownloadOutcome::Denied(evidence_not_available()))
+            .unwrap_err();
+        assert_eq!(denied, evidence_not_available());
     }
 }

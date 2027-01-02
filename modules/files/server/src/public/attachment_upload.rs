@@ -5,7 +5,8 @@
 //! authority by itself, and deferred owners stay on the retained TS
 //! handler until their slices land.
 pub use crate::adapters::generic_attachment_upload::{
-    CompleteGenericUploadOutcome, complete_generic_upload_in_unit,
+    CompleteGenericUploadOutcome, GenericUploadHttpBackend, GenericUploadHttpContext,
+    GenericUploadHttpContextFacts, complete_generic_upload_in_unit,
 };
 pub use crate::adapters::upload_peel_off::{
     UploadPeelOff, classify_upload_peel_off, field_files_native_required,

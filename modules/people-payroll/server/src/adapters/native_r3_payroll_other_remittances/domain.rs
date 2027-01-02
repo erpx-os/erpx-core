@@ -23,9 +23,9 @@ pub const IGNORE_PROOF: &str = "__payrollOtherLiabilityBankIgnore";
 /// Retained `payrollOtherDescriptions` (kind -> journal line
 /// description), in object order.
 pub const OTHER_DESCRIPTIONS: [(&str, &str); 3] = [
-    ("benefit", "Payroll benefit contributions payable"),
-    ("deduction_other", "Other payroll deductions payable"),
-    ("employer_other", "Employer other payroll costs payable"),
+    ("benefit", "Payroll benefit"),
+    ("deduction_other", "Payroll deduction other"),
+    ("employer_other", "Payroll employer other"),
 ];
 
 /// Retained statutory `descriptions` map.
@@ -1382,11 +1382,11 @@ pub fn references_unchanged(
         let mut accounts = refs.accounts.clone();
         if let Some(bank) = bank {
             for row in accounts.iter_mut() {
-                if text_field(row, "id") == bank {
-                    if let Value::Object(map) = row {
-                        for field in ["control_kind", "is_control", "version", "updated_at"] {
-                            map.remove(field);
-                        }
+                if text_field(row, "id") == bank
+                    && let Value::Object(map) = row
+                {
+                    for field in ["control_kind", "is_control", "version", "updated_at"] {
+                        map.remove(field);
                     }
                 }
             }
@@ -1546,7 +1546,7 @@ mod tests {
         let state = FinanceState {
             header: json!({}),
             lines: vec![
-                json!({"account_id":"acc-1","credit_minor":1000,"debit_minor":200,"description":"Payroll benefit contributions payable"}),
+                json!({"account_id":"acc-1","credit_minor":1000,"debit_minor":200,"description":"Payroll benefit"}),
             ],
             references: References::default(),
             remittances: vec![

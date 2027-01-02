@@ -105,7 +105,7 @@ fn require_scope(
     now: i64,
 ) -> Result<(), Error> {
     if company_id.is_empty()
-        || company_id.len() > 200
+        || company_id.chars().count() > 200
         || package_id != LEGAL_PACKAGE_OBLIGATION_PACKAGE
         || package_version != LEGAL_PACKAGE_OBLIGATION_VERSION
         || module_id != LEGAL_PACKAGE_OBLIGATION_MODULE

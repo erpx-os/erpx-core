@@ -82,6 +82,14 @@ it('copies source while excluding private environment and generated state in nes
     await expect(readFile(join(output, 'apps/finance/.cache/state'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(join(output, 'target/debug/runtime'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(join(output, 'modules/finance/server/target/release/worker'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const singleOutput = join(root, 'single');
+    await mkdir(join(source, 'docs/community'), { recursive: true });
+    await writeFile(join(source, 'docs/community/LICENSING.md'), 'license');
+    await symlink('LICENSING.md', join(source, 'docs/community/current.md'));
+    await copyWorkspaceSnapshot(join(source, 'docs/community/LICENSING.md'), join(singleOutput, 'docs/community/LICENSING.md'), path => workspaceCopyInput(source, path));
+    await copyWorkspaceSnapshot(join(source, 'docs/community/current.md'), join(singleOutput, 'docs/community/current.md'), path => workspaceCopyInput(source, path));
+    expect(await readFile(join(singleOutput, 'docs/community/LICENSING.md'), 'utf8')).toBe('license');
+    expect(await readlink(join(singleOutput, 'docs/community/current.md'))).toBe('LICENSING.md');
     expect(workspaceCopyInput(source, join(root, 'outside.ts'))).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

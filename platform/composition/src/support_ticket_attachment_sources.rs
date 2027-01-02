@@ -1,7 +1,7 @@
 //! The complete pre/post source witness for a Support Ticket file read.
 
 use crate::messaging_attachment_leases::lock_private_file_authority_sources;
-use erpx_assets_server::public::native_read::{
+use erpx_assets_server::public::read::{
     FieldServiceAssetAttachmentSource, lock_field_service_asset_attachment_source,
     read_field_service_asset_attachment_source,
 };

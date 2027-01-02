@@ -39,7 +39,7 @@ function repository(write: SqlDatabase): PmsRolloutRepository {
         replay: (actor, key, commandId, input) => replayCommand(write, actor, key, 'feature.rollout.change', commandId, input),
         commit: async (actor, key, input, commandId, nextVersion, now, release, scope) => {
             return nativePmsExecuteCommand(write, actor, key, 'feature.rollout.change', input, commandId, nextVersion, { id: input.moduleId, state: input.state, version: nextVersion }, [
-                nativePmsOwnerWrite(actor.companyId, 'pms_w001', [actor.companyId, input.moduleId, input.state, nextVersion, input.reason, actor.userId, now]),
+                nativePmsOwnerWrite(actor.companyId, 'pms_w001', [actor.companyId, input.moduleId, input.state, nextVersion, input.reason, actor.userId, now], undefined, undefined, undefined, { userId: actor.userId, assignmentId: actor.assignmentId, authority: { revision: actor.authority?.revision ?? 0, assignmentVersion: actor.authority?.assignmentVersion ?? 0 } }),
                 authorityGuard(write, key, actor, 'organization.manage'),
                 ...pmsRolloutReleaseGuards(write, key, actor, release, scope),
                 nativePmsGuard('pms_guard_rollout_version', key, 'feature-rollout-version', [actor.companyId, input.moduleId, input.expectedVersion]),

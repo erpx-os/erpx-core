@@ -24,7 +24,7 @@ fn invalid() -> BusinessError {
 pub struct JsString(Vec<u16>);
 
 impl JsString {
-    pub fn from_str(value: &str) -> Self {
+    pub fn from_text(value: &str) -> Self {
         Self(value.encode_utf16().collect())
     }
     pub fn from_units(units: Vec<u16>) -> Self {
@@ -96,11 +96,11 @@ impl RawJson {
             Value::Null => Self::Null,
             Value::Bool(b) => Self::Bool(*b),
             Value::Number(n) => Self::Num(n.as_f64().unwrap_or(0.0)),
-            Value::String(s) => Self::Str(JsString::from_str(s)),
+            Value::String(s) => Self::Str(JsString::from_text(s)),
             Value::Array(items) => Self::Arr(items.iter().map(Self::from_value).collect()),
             Value::Object(map) => Self::Obj(
                 map.iter()
-                    .map(|(k, v)| (JsString::from_str(k), Self::from_value(v)))
+                    .map(|(k, v)| (JsString::from_text(k), Self::from_value(v)))
                     .collect(),
             ),
         }
@@ -501,7 +501,7 @@ mod tests {
     fn lossy_view_collapses_lone_units_but_units_stay_distinct() {
         let high = JsString::from_units(vec![0xD800]);
         let other = JsString::from_units(vec![0xD801]);
-        let literal = JsString::from_str("\u{FFFD}");
+        let literal = JsString::from_text("\u{FFFD}");
         assert_eq!(high.lossy(), "\u{FFFD}");
         assert_eq!(high.lossy(), other.lossy());
         assert_eq!(high.lossy(), literal.lossy());
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(JsString::from_units(vec![0xD83D, 0xDE00]).len(), 2);
         assert_eq!(high.len(), 1);
         assert!(!high.eq_str("\u{FFFD}"));
-        assert!(JsString::from_str("subscribe").eq_str("subscribe"));
+        assert!(JsString::from_text("subscribe").eq_str("subscribe"));
     }
 
     #[test]

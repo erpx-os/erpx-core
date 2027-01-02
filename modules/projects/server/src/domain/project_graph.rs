@@ -174,7 +174,7 @@ fn valid_journal_state(value: &str) -> bool {
 }
 
 fn valid_currency(value: &str) -> bool {
-    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+    value.chars().count() == 3 && value.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 pub(crate) fn validate_tasks(

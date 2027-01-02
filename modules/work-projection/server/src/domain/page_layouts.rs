@@ -131,7 +131,7 @@ pub fn parse_page_layout_input(value: &Value) -> Result<PageLayoutInput, Busines
             let mut widgets = Vec::with_capacity(layout.widgets.len());
             for widget in layout.widgets {
                 if widget.id.is_empty()
-                    || widget.id.len() > 160
+                    || widget.id.chars().count() > 160
                     || !(3..=12).contains(&widget.columns)
                     || widget
                         .height

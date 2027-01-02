@@ -9,15 +9,12 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
-};
-use erpx_marketing_server::public::campaign_attribution::{
-    MarketingCampaignEntitlement, MarketingCampaignEntitlementPort, MarketingCampaignFuture,
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_marketing_server::public::campaign_attribution_http::{
     MarketingCampaignHttpBackend, MarketingCampaignHttpFuture, MarketingCampaignHttpReadRequest,
@@ -28,8 +25,14 @@ use erpx_marketing_server::public::lead_candidate::{
     MarketingCommandReceipt, MarketingLeadActionInput, MarketingLeadActor,
     MarketingLeadCandidateInput, PgMarketingLead, asset_profiles,
     create_asset as create_marketing_asset, create_campaign as create_marketing_campaign,
-    create_candidate as create_marketing_candidate, lead_detail,
+    create_candidate as create_marketing_candidate, handoff_candidate_on_connection, lead_detail,
     record_engagement as record_marketing_engagement, review_asset as review_marketing_asset,
+};
+use erpx_marketing_server::public::feature_engagement::{
+    EngagementTimelineHttpBackend, EngagementTimelineHttpFuture, EngagementTimelineHttpRequest,
+    EngagementTimelineHttpResponse, EngagementTimelineQuery, RecordEngagementHttpFuture,
+    RecordEngagementHttpRequest, RecordEngagementHttpResponse,
+    engagement_timeline as read_engagement_timeline,
 };
 use erpx_marketing_server::public::lead_candidate_command_http::{
     MarketingAssetReviewHttpRequest, MarketingCommandHttpRequest, MarketingLeadCommandHttpBackend,
@@ -39,16 +42,31 @@ use erpx_marketing_server::public::lead_candidate_http::{
     MarketingLeadHttpBackend, MarketingLeadHttpFuture, MarketingLeadHttpReadRequest,
     MarketingLeadHttpResponse,
 };
+use erpx_marketing_server::public::link_cost::{
+    LINK_COST_OPERATION, CampaignCostLink, PgMarketingFinanceLinkGuard,
+    campaign_cost_link_command, link_campaign_cost_on_connection,
+};
+use erpx_marketing_server::public::native_commit_postgres::PgMarketingCostLinkCommitPort;
+use erpx_marketing_server::public::marketing_route_http::{
+    MarketingWorkspaceHttpBackend, MarketingWorkspaceHttpFuture, MarketingWorkspaceHttpRequest,
+    MarketingWorkspaceHttpResponse,
+};
+use erpx_marketing_server::public::marketing_workspace::{
+    MarketingPurchaseEnvelope, MarketingWorkspacePorts, workspace as read_marketing_workspace,
+};
+use erpx_marketing_server::public::native_r3_marketing::{
+    NativeR3WorkspacePorts, crm_actor_from_marketing_actor, link_cost_envelope,
+};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
-    TimestampMillis,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -94,35 +112,77 @@ impl HoldingWorkSourcePreparation for MarketingSources {
     }
 }
 
-struct MarketingEntitlementImpl;
-
-impl MarketingCampaignEntitlementPort for MarketingEntitlementImpl {
-    type Error = BusinessError;
-
-    fn entitlement<'a>(
-        &'a mut self,
-        _company_id: &'a str,
-    ) -> MarketingCampaignFuture<'a, MarketingCampaignEntitlement, Self::Error> {
-        // The selected composition has not yet bound trusted Commercial
-        // enforcement and purchase facts. Do not treat their absence as the
-        // disabled mode: that could expose data while enforcement is active.
-        Box::pin(async { Err(unavailable()) })
-    }
-}
-
 #[derive(Clone)]
 pub struct MarketingConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl MarketingConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            companies: Arc::new(BTreeSet::from([company])),
+        }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
+    }
+
+    fn resolve_command(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let request = CapturedHoldingMutation::capture(headers, branch, department).resolve()?;
+        if !self.allows(self.holding(), &request.company_id) {
+            return Err(scope());
+        }
+        Ok(request)
     }
 }
 
@@ -407,6 +467,30 @@ impl erpx_marketing_server::public::public_presentation::Backend
     }
 }
 
+const CANDIDATE_SOURCE_WITNESS_SQL: &str = "SELECT (to_jsonb(candidate) - 'status' - 'crm_lead_id' - 'reviewed_by' - 'version' - 'updated_at')::text \
+     FROM marketing_lead_candidates candidate \
+     WHERE candidate.id=$1 AND candidate.company_id=$2 \
+     AND ($3::text IS NULL OR candidate.branch_id=$3) \
+     AND ($4::text IS NULL OR candidate.department_id=$4)";
+
+fn store_witness(
+    slot: &std::sync::Mutex<Option<PurchaseWitness>>,
+    witness: &PurchaseWitness,
+) -> Result<(), BusinessError> {
+    *slot.lock().map_err(|_| unavailable())? = Some(witness.clone());
+    Ok(())
+}
+
+fn take_witness(
+    slot: &std::sync::Mutex<Option<PurchaseWitness>>,
+) -> Result<Option<PurchaseWitness>, BusinessError> {
+    Ok(slot.lock().map_err(|_| unavailable())?.take())
+}
+
+fn sealed_permission(actor: &MarketingLeadActor, permission: &str) -> bool {
+    actor.permissions.iter().any(|value| value == permission)
+}
+
 async fn candidate_source_witness(
     connection: &mut PgConnection,
     actor: &MarketingLeadActor,
@@ -414,13 +498,7 @@ async fn candidate_source_witness(
 ) -> Result<String, Error> {
     let branch = actor.branch_id.as_ref().map(|value| value.as_str());
     let department = actor.department_id.as_ref().map(|value| value.as_str());
-    sqlx::query_scalar(
-        "SELECT (to_jsonb(candidate) - 'status' - 'crm_lead_id' - 'reviewed_by' - 'version' - 'updated_at')::text \
-         FROM marketing_lead_candidates candidate \
-         WHERE candidate.id=$1 AND candidate.company_id=$2 \
-         AND ($3::text IS NULL OR candidate.branch_id IS NULL OR candidate.branch_id=$3) \
-         AND ($4::text IS NULL OR candidate.department_id IS NULL OR candidate.department_id=$4)",
-    )
+    sqlx::query_scalar(CANDIDATE_SOURCE_WITNESS_SQL)
     .bind(candidate_id)
     .bind(&actor.company_id)
     .bind(branch)
@@ -458,6 +536,38 @@ fn purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
         ));
     }
     Ok(mode)
+}
+
+fn finance_permission_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_FINANCE_PERMISSION_REQUIRED",
+        "Your selected role does not grant Marketing finance access.",
+    )
+}
+
+async fn campaign_source_witness(
+    connection: &mut PgConnection,
+    actor: &MarketingLeadActor,
+    campaign_id: &str,
+) -> Result<String, Error> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(campaign)::text FROM marketing_campaigns campaign \
+         WHERE campaign.id=$1 AND campaign.company_id=$2",
+    )
+    .bind(campaign_id)
+    .bind(&actor.company_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| source_not_found().into())
+}
+
+fn handoff_not_eligible() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_HANDOFF_NOT_ELIGIBLE",
+        "This candidate cannot be handed off from the current workspace.",
+    )
 }
 
 fn package_required() -> BusinessError {
@@ -520,6 +630,176 @@ async fn capability_flags(
         settle: allowed(&settle),
         revision: history.revision.clone(),
     })
+}
+
+fn renumbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Composition finance/purchase delegate for the Marketing workspace
+/// ports. `purchase_envelope` mirrors the retained route: disabled
+/// enforcement yields no envelope fields, otherwise the Marketing
+/// history flag gates the read and `costHistory` is the Finance
+/// accounting history for a currently finance-authorized actor. The
+/// history witness is retained for same-unit revalidation after the
+/// owner workspace read. `cost_sources` runs the approved Finance
+/// read plan on the caller's connection for the actor's Company, and
+/// stays empty without Finance history, as the retained route does.
+struct MarketingWorkspaceFinancePort {
+    holding: HoldingId,
+    company: CompanyId,
+    now: TimestampMillis,
+    witness: Arc<std::sync::Mutex<Option<PurchaseWitness>>>,
+    finance_witness: Arc<std::sync::Mutex<Option<PurchaseWitness>>>,
+}
+
+impl MarketingWorkspacePorts for MarketingWorkspaceFinancePort {
+    fn purchase_envelope<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Option<MarketingPurchaseEnvelope>, BusinessError> {
+        Box::pin(async move {
+            let mode = purchase_mode()?;
+            if mode == PackageEnforcementMode::Disabled {
+                return Ok(None);
+            }
+            let flags = capability_flags(
+                c,
+                &self.holding,
+                &self.company,
+                "sales.marketing",
+                mode,
+                self.now,
+            )
+            .await?;
+            if !flags.history {
+                return Err(package_required().into());
+            }
+            store_witness(&self.witness, &flags.witness)?;
+            let has = |permission: &str| sealed_permission(actor, permission);
+            let cost_history = if has("finance.read")
+                && handoff_assignment_allowed(c, actor, "finance.read")
+                    .await
+                    .map_err(business)?
+            {
+                let finance = capability_flags(
+                    c,
+                    &self.holding,
+                    &self.company,
+                    "finance.accounting",
+                    mode,
+                    self.now,
+                )
+                .await?;
+                store_witness(&self.finance_witness, &finance.witness)?;
+                finance.history
+            } else {
+                false
+            };
+            Ok(Some(MarketingPurchaseEnvelope {
+                purchase: serde_json::json!({
+                    "newWork": flags.new_work,
+                    "settleExisting": flags.settle,
+                    "history": flags.history,
+                    "revision": flags.revision,
+                }),
+                can_write: has("records.write"),
+                cost_history: serde_json::json!(cost_history),
+            }))
+        })
+    }
+
+    fn cost_sources<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Vec<Value>, BusinessError> {
+        Box::pin(async move {
+            if !sealed_permission(actor, "finance.read")
+                || !handoff_assignment_allowed(c, actor, "finance.read")
+                    .await
+                    .map_err(business)?
+            {
+                return Ok(Vec::new());
+            }
+            let mode = purchase_mode()?;
+            if mode != PackageEnforcementMode::Disabled {
+                let finance = capability_flags(
+                    c,
+                    &self.holding,
+                    &self.company,
+                    "finance.accounting",
+                    mode,
+                    self.now,
+                )
+                .await?;
+                store_witness(&self.finance_witness, &finance.witness)?;
+                if !finance.history {
+                    return Ok(Vec::new());
+                }
+            }
+            let statement = erpx_finance_server::public::native_finance_read::read_statement(
+                "finance_rd_marketing_expense_sources",
+            )
+            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+            let sql = format!(
+                "SELECT to_jsonb(source) FROM ({}) source",
+                renumbered(statement.sql)
+            );
+            let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&actor.company_id)
+                .fetch_all(&mut *c)
+                .await
+                .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+            Ok(rows)
+        })
+    }
+
+    fn publications<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        asset_id: &'a str,
+    ) -> PgWorkFuture<'a, Vec<Value>, BusinessError> {
+        Box::pin(async move {
+            let rows = sqlx::query_scalar::<_, Value>(
+                "SELECT to_jsonb(publication) FROM (\
+                 SELECT id,source_link_id,target_type,target_id,derivative_media_type,\
+                 derivative_checksum_sha256,derivative_bytes,alt_text,ordinal,revision,state,\
+                 created_by,created_at,approved_by,approved_at,revoked_by,revoked_at,\
+                 revocation_reason FROM attachment_publications publication \
+                 WHERE company_id=$1 AND target_type='marketing_asset' AND target_id=$2 \
+                 AND state='approved' \
+                 AND EXISTS(SELECT 1 FROM attachment_links link \
+                 JOIN attachment_sets set_row ON set_row.id=link.set_id \
+                 WHERE link.id=publication.source_link_id \
+                 AND set_row.company_id=publication.company_id)) publication \
+                 ORDER BY publication.ordinal,publication.revision,publication.id",
+            )
+            .bind(&actor.company_id)
+            .bind(asset_id)
+            .fetch_all(&mut *c)
+            .await
+            .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+            Ok(rows)
+        })
+    }
+
+    fn publications_readable(&self) -> bool {
+        erpx_files_server::public::attachment_features::attachments_v2_readable()
+    }
 }
 
 /// Same-unit handoff assignment guard, mirroring the TS read-plan SQL
@@ -702,7 +982,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
     }
 
@@ -722,10 +1002,10 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !configuration.allows(configuration.holding(), &request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -749,10 +1029,10 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !configuration.allows(configuration.holding(), &request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -777,7 +1057,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -788,15 +1068,14 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let candidate_id = candidate_id.clone();
                     let key = key.clone();
                     let action = action.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -873,6 +1152,289 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
             .await
     }
 
+    pub async fn handoff_candidate<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        candidate_id: String,
+        key: CommandKey,
+        action: MarketingLeadActionInput,
+    ) -> Result<MarketingCommandReceipt, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::write_access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let candidate_id = candidate_id.clone();
+                    let key = key.clone();
+                    let action = action.clone();
+                    Box::pin(async move {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let actor = marketing_actor(current)?;
+                        let now = clock.now();
+                        let catalogue = current_package_catalogue()?;
+                        let replayed = command_replayed(
+                            connection,
+                            &key,
+                            &actor,
+                            "marketing.candidate.handoff",
+                            &candidate_id,
+                        )
+                        .await?;
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let witness = {
+                            let mut purchases = PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            );
+                            let inspection = purchases
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: vec![
+                                            "sales.marketing".into(),
+                                            "sales.crm".into(),
+                                        ],
+                                        purpose,
+                                        mode: PackageEnforcementMode::Enforced,
+                                    },
+                                    now,
+                                )
+                                .await
+                                .map_err(business)?;
+                            let witness = inspection.witness.clone();
+                            inspection.require_allowed()?;
+                            witness
+                        };
+                        let has = |permission: &str| {
+                            actor.permissions.iter().any(|value| value == permission)
+                        };
+                        let sales = has("commerce.read")
+                            && has("commerce.sales")
+                            && handoff_assignment_allowed(
+                                connection,
+                                &actor,
+                                "commerce.read",
+                            )
+                            .await
+                            .map_err(business)?
+                            && handoff_assignment_allowed(
+                                connection,
+                                &actor,
+                                "commerce.sales",
+                            )
+                            .await
+                            .map_err(business)?;
+                        if !sales {
+                            return Err(handoff_not_eligible().into());
+                        }
+                        let before =
+                            candidate_source_witness(connection, &actor, &candidate_id).await?;
+                        let (crm_actor, department_id) = crm_actor_from_marketing_actor(&actor);
+                        let receipt = handoff_candidate_on_connection(
+                            &actor,
+                            &candidate_id,
+                            &action,
+                            key.as_str(),
+                            &mut PgMarketingLead,
+                            crm_actor,
+                            department_id,
+                            connection,
+                            now,
+                        )
+                        .await?;
+                        let after =
+                            candidate_source_witness(connection, &actor, &candidate_id).await?;
+                        if before != after {
+                            return Err(source_changed().into());
+                        }
+                        revalidate_marketing_purchase(
+                            connection, &holding, &company, &catalogue, &witness, now,
+                        )
+                        .await?;
+                        Ok(receipt)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn link_campaign_cost<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        key: CommandKey,
+        campaign_id: String,
+        journal_line_id: String,
+        evidence: String,
+    ) -> Result<Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::write_access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let campaign_id = campaign_id.clone();
+                    let journal_line_id = journal_line_id.clone();
+                    let evidence = evidence.clone();
+                    Box::pin(async move {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let actor = marketing_actor(current)?;
+                        if !actor
+                            .permissions
+                            .iter()
+                            .any(|value| value == "finance.read")
+                        {
+                            return Err(finance_permission_required().into());
+                        }
+                        let now = clock.now();
+                        let catalogue = current_package_catalogue()?;
+                        let authority: Value =
+                            serde_json::from_str(&actor.authority_json())
+                                .unwrap_or(serde_json::Value::Object(Default::default()));
+                        let link = CampaignCostLink {
+                            company_id: &actor.company_id,
+                            reviewer_id: &actor.user_id,
+                            campaign_id: &campaign_id,
+                            journal_line_id: &journal_line_id,
+                            evidence: &evidence,
+                            command_key: key.as_str(),
+                        };
+                        let request_hash =
+                            campaign_cost_link_command(&link, now.get(), authority.clone())
+                                .request_hash;
+                        let record_id = format!("campaign-cost-{}", key.as_str());
+                        let stored_hash: Option<String> = sqlx::query_scalar(
+                            "SELECT receipt.request_hash FROM command_receipts receipt \
+                             WHERE receipt.command_id=$1 AND receipt.operation=$2 \
+                             AND receipt.record_id=$3 AND receipt.actor_id=$4 \
+                             AND receipt.authority_json::jsonb->>'companyId'=$5",
+                        )
+                        .bind(key.as_str())
+                        .bind(LINK_COST_OPERATION)
+                        .bind(&record_id)
+                        .bind(&actor.user_id)
+                        .bind(&actor.company_id)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        if stored_hash.is_some()
+                            && stored_hash.as_deref() != Some(request_hash.as_str())
+                        {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "IDEMPOTENCY_CONFLICT",
+                                "This command key belongs to a different request.",
+                            )
+                            .into());
+                        }
+                        let replayed = stored_hash.is_some();
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let witness = marketing_purchase_witness(
+                            connection, &holding, &company, &catalogue, purpose, now,
+                        )
+                        .await?;
+                        let finance_witness = {
+                            let mut purchases = PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            );
+                            let inspection = purchases
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: vec!["finance.accounting".into()],
+                                        purpose: CapabilityPurpose::History,
+                                        mode: PackageEnforcementMode::Enforced,
+                                    },
+                                    now,
+                                )
+                                .await
+                                .map_err(business)?;
+                            let witness = inspection.witness.clone();
+                            inspection.require_allowed()?;
+                            witness
+                        };
+                        let before =
+                            campaign_source_witness(connection, &actor, &campaign_id).await?;
+                        let result = link_campaign_cost_on_connection(
+                            &actor,
+                            &link,
+                            &PgMarketingFinanceLinkGuard,
+                            &PgMarketingCostLinkCommitPort::new(),
+                            connection,
+                            now,
+                            authority,
+                        )
+                        .await?;
+                        let after =
+                            campaign_source_witness(connection, &actor, &campaign_id).await?;
+                        if before != after {
+                            return Err(source_changed().into());
+                        }
+                        revalidate_marketing_purchase(
+                            connection, &holding, &company, &catalogue, &witness, now,
+                        )
+                        .await?;
+                        revalidate_marketing_purchase(
+                            connection,
+                            &holding,
+                            &company,
+                            &catalogue,
+                            &finance_witness,
+                            now,
+                        )
+                        .await?;
+                        Ok(result)
+                    })
+                },
+            )
+            .await
+    }
+
     /// Create one native Marketing campaign. The current Account session,
     /// selected Company workspace, current IAM, same-unit new-work purchase
     /// admission, Company campaign witness, owner command and receipt stay in
@@ -889,7 +1451,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -900,14 +1462,13 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let campaign = campaign.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -974,7 +1535,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -985,14 +1546,13 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let candidate = candidate.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1070,7 +1630,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1081,14 +1641,13 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let asset = asset.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1156,7 +1715,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1167,15 +1726,14 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let asset_id = asset_id.clone();
                     let key = key.clone();
                     let review = review.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1238,8 +1796,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1248,18 +1805,125 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 Self::access(),
                 MarketingSources,
                 move |_connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
                         // No trusted Commerce mode or same-unit purchase
                         // witness has been bound to this composition yet.
                         Err(unavailable().into())
+                    })
+                },
+            )
+            .await
+    }
+
+    /// Authenticated bare `GET /marketing` workspace read: the current
+    /// Account session, selected Holding/Company and `records.read`
+    /// role are enforced by the authorizer unit, then the owner
+    /// workspace (assets, candidate list, branches, campaign
+    /// summary/ledger, cost sources, per-form readiness) runs on the
+    /// same connection behind the approved workspace ports, with the
+    /// purchase witness revalidated before commit. This is the
+    /// workspace branch of `marketing_route_http_router`; the `id=`
+    /// branch stays on `lead_read`.
+    pub async fn workspace_read<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+    ) -> Result<MarketingWorkspaceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let mode = purchase_mode()?;
+                        let actor = marketing_actor(current)?;
+                        let witness = Arc::new(std::sync::Mutex::new(None));
+                        let finance_witness = Arc::new(std::sync::Mutex::new(None));
+                        let finance = Arc::new(MarketingWorkspaceFinancePort {
+                            holding: holding.clone(),
+                            company: company.clone(),
+                            now,
+                            witness: witness.clone(),
+                            finance_witness: finance_witness.clone(),
+                        });
+                        let ports = NativeR3WorkspacePorts {
+                            campaign_summary_enforced: mode != PackageEnforcementMode::Disabled,
+                            cost_sources: Some(finance.clone()),
+                            form_readiness: None,
+                            publications: Some(finance.clone()),
+                            purchase_envelope: Some(finance),
+                        };
+                        let data = read_marketing_workspace(
+                            &actor,
+                            &mut PgMarketingLead,
+                            &ports,
+                            connection,
+                            now,
+                        )
+                        .await
+                        .map_err(business)?;
+                        let witness =
+                            take_witness(&witness).map_err(PgTransactionError::Business)?;
+                        let finance_witness = take_witness(&finance_witness)
+                            .map_err(PgTransactionError::Business)?;
+                        if mode != PackageEnforcementMode::Disabled && witness.is_none() {
+                            return Err(unavailable().into());
+                        }
+                        if let Some(witness) = witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
+                        if let Some(witness) = finance_witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
+                        Ok(MarketingWorkspaceHttpResponse {
+                            data,
+                            context: context(current),
+                        })
                     })
                 },
             )
@@ -1277,7 +1941,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1288,13 +1952,12 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let candidate = candidate.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -1449,6 +2112,145 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     }
 }
 
+impl<C> MarketingService<C>
+where
+    C: Clock + Send + Sync + 'static,
+{
+    pub async fn engagement_timeline_read<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        query: EngagementTimelineQuery,
+    ) -> Result<EngagementTimelineHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let query = query.clone();
+                    Box::pin(async move {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let mode = purchase_mode()?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        let actor = MarketingLeadActor {
+                            user_id: current.user_id().as_str().to_owned(),
+                            company_id: workspace.company_id.as_str().to_owned(),
+                            branch_id: workspace.branch_id.clone(),
+                            department_id: workspace.department_id.clone(),
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: Some(assignment.role.clone()),
+                            authority_revision: Some(selected.revision()),
+                            assignment_version: Some(assignment.version),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            modules: current.modules().to_vec(),
+                            expires_at: current.expires_at(),
+                        };
+                        let mut witness = None;
+                        let data = if mode == PackageEnforcementMode::Disabled {
+                            let page = read_engagement_timeline(
+                                &actor,
+                                &query,
+                                &mut PgMarketingLead,
+                                connection,
+                                now,
+                            )
+                            .await
+                            .map_err(business)?;
+                            serde_json::to_value(page).map_err(|_| unavailable())?
+                        } else {
+                            candidate_source_witness(connection, &actor, &query.candidate_id)
+                                .await
+                                .map_err(business)?;
+                            let flags = capability_flags(
+                                connection,
+                                &holding,
+                                &company,
+                                "sales.marketing",
+                                mode,
+                                now,
+                            )
+                            .await?;
+                            if !flags.history {
+                                return Err(package_required().into());
+                            }
+                            witness = Some(flags.witness.clone());
+                            let page = read_engagement_timeline(
+                                &actor,
+                                &query,
+                                &mut PgMarketingLead,
+                                connection,
+                                now,
+                            )
+                            .await
+                            .map_err(business)?;
+                            let mut data =
+                                serde_json::to_value(page).map_err(|_| unavailable())?;
+                            if let Some(object) = data.as_object_mut() {
+                                object.insert(
+                                    "purchase".into(),
+                                    serde_json::json!({
+                                        "newWork": flags.new_work,
+                                        "settleExisting": flags.settle,
+                                        "history": flags.history,
+                                        "revision": flags.revision,
+                                    }),
+                                );
+                                object.insert(
+                                    "canWrite".into(),
+                                    serde_json::json!(
+                                        actor
+                                            .permissions
+                                            .iter()
+                                            .any(|value| value == "records.write")
+                                    ),
+                                );
+                            }
+                            data
+                        };
+                        if let Some(witness) = witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
+                        Ok(EngagementTimelineHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+}
+
 pub struct MarketingBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
@@ -1479,13 +2281,9 @@ impl<C: Clock + Send + Sync + 'static> MarketingBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 
@@ -1498,67 +2296,11 @@ impl<C: Clock + Send + Sync + 'static> MarketingBackend<C> {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        let field = |name: &'static str| -> Result<&str, BusinessError> {
-            let mut values = headers.get_all(name).iter();
-            let first = values.next();
-            if values.next().is_some() {
-                return Err(BusinessError::invalid(
-                    "MARKETING_CONTEXT_REQUIRED",
-                    "Use one current work context.",
-                ));
-            }
-            first
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    BusinessError::invalid(
-                        "MARKETING_CONTEXT_REQUIRED",
-                        "Use the current work revision and assignment.",
-                    )
-                })
-        };
-        let revision = field("x-erpx-context-revision")?
-            .parse::<i64>()
-            .map_err(|_| {
-                BusinessError::invalid(
-                    "MARKETING_CONTEXT_REQUIRED",
-                    "Use the current work revision.",
-                )
-            })?;
-        if revision < 0 {
-            return Err(BusinessError::invalid(
-                "MARKETING_CONTEXT_REQUIRED",
-                "Use the current work revision.",
-            ));
-        }
-        let assignment_id = AssignmentId::new(field("x-erpx-context-assignment")?)?;
-        let assignment_version = field("x-erpx-context-assignment-version")?
-            .parse::<i64>()
-            .map_err(|_| {
-                BusinessError::invalid(
-                    "MARKETING_CONTEXT_REQUIRED",
-                    "Use the current assignment version.",
-                )
-            })?;
-        if assignment_version < 1 {
-            return Err(BusinessError::invalid(
-                "MARKETING_CONTEXT_REQUIRED",
-                "Use the current assignment version.",
-            ));
-        }
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: Some(ExpectedWorkSelection {
-                    revision,
-                    assignment_id,
-                    assignment_version,
-                }),
-                mutation: true,
-            },
+            self.service
+                .configuration
+                .resolve_command(headers, branch, department)?,
         ))
     }
 }
@@ -1598,6 +2340,64 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadHttpBackend for MarketingBac
     }
 }
 
+impl<C: Clock + Send + Sync + 'static> MarketingWorkspaceHttpBackend for MarketingBackend<C> {
+    fn read<'a>(
+        &'a self,
+        request: MarketingWorkspaceHttpRequest<'a>,
+    ) -> MarketingWorkspaceHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .workspace_read(request.host, proof, move || Ok(selection))
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> EngagementTimelineHttpBackend for MarketingBackend<C> {
+    fn timeline<'a>(
+        &'a self,
+        request: EngagementTimelineHttpRequest<'a>,
+    ) -> EngagementTimelineHttpFuture<'a, EngagementTimelineHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .engagement_timeline_read(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.query.clone(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn record_engagement<'a>(
+        &'a self,
+        request: RecordEngagementHttpRequest<'a>,
+    ) -> RecordEngagementHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let receipt = self
+                .service
+                .record_engagement(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.candidate_id,
+                    request.key,
+                    request.command.action_input(),
+                )
+                .await
+                .map_err(business)?;
+            let data = serde_json::to_value(receipt).map_err(|_| unavailable())?;
+            Ok(RecordEngagementHttpResponse { data })
+        })
+    }
+}
+
 impl<C: Clock + Send + Sync + 'static> MarketingLeadCommandHttpBackend for MarketingBackend<C> {
     fn record_engagement<'a>(
         &'a self,
@@ -1626,6 +2426,68 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadCommandHttpBackend for Marke
                 .await
                 .map_err(business)?;
             receipt_reply(receipt)
+        })
+    }
+
+    fn handoff_candidate<'a>(
+        &'a self,
+        request: MarketingLeadCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: MarketingLeadActionInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_body_invalid())?;
+            if input.action != "handoff" {
+                return Err(BusinessError::invalid(
+                    "MARKETING_COMMAND_NOT_NATIVE",
+                    "Only the native Marketing handoff command is available.",
+                ));
+            }
+            let receipt = self
+                .service
+                .handoff_candidate(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.candidate_id.to_owned(),
+                    request.key.clone(),
+                    input,
+                )
+                .await
+                .map_err(business)?;
+            receipt_reply(receipt)
+        })
+    }
+
+    fn link_campaign_cost<'a>(
+        &'a self,
+        request: MarketingCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct LinkCostBody {
+                campaign_id: String,
+                journal_line_id: String,
+                evidence: String,
+            }
+            let (proof, selection) = self.command_context(request.headers)?;
+            let body: LinkCostBody = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_body_invalid())?;
+            let result = self
+                .service
+                .link_campaign_cost(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.key.clone(),
+                    body.campaign_id,
+                    body.journal_line_id,
+                    body.evidence,
+                )
+                .await
+                .map_err(business)?;
+            link_cost_envelope(result)
         })
     }
 
@@ -1751,4 +2613,211 @@ fn _router(
     erpx_marketing_server::public::campaign_attribution_http::marketing_campaign_http_router(
         targets,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor(permissions: &[&str]) -> MarketingLeadActor {
+        MarketingLeadActor {
+            user_id: "user".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: "assignment".into(),
+            role: Some("role".into()),
+            authority_revision: Some(1),
+            assignment_version: Some(1),
+            permissions: permissions.iter().map(|value| value.to_string()).collect(),
+            modules: vec!["marketing".into()],
+            expires_at: 0,
+        }
+    }
+
+    fn poisoned() -> Arc<std::sync::Mutex<Option<PurchaseWitness>>> {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let held = slot.clone();
+        let thread = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            panic!("poison");
+        });
+        assert!(thread.join().is_err());
+        slot
+    }
+
+    #[test]
+    fn poisoned_witness_fails_closed() {
+        let slot = poisoned();
+        assert!(take_witness(&slot).is_err());
+    }
+
+    #[test]
+    fn sealed_finance_read_comes_from_actor_permissions() {
+        assert!(sealed_permission(&actor(&["finance.read"]), "finance.read"));
+        assert!(!sealed_permission(&actor(&["records.write"]), "finance.read"));
+        assert!(!sealed_permission(&actor(&[]), "finance.read"));
+    }
+
+    #[test]
+    fn candidate_witness_matches_owner_scoped_predicates() {
+        assert!(CANDIDATE_SOURCE_WITNESS_SQL.contains("($3::text IS NULL OR candidate.branch_id=$3)"));
+        assert!(CANDIDATE_SOURCE_WITNESS_SQL.contains("($4::text IS NULL OR candidate.department_id=$4)"));
+        assert!(!CANDIDATE_SOURCE_WITNESS_SQL.contains("candidate.branch_id IS NULL"));
+        assert!(!CANDIDATE_SOURCE_WITNESS_SQL.contains("candidate.department_id IS NULL"));
+    }
+
+    #[test]
+    fn renumbered_binds_in_order() {
+        assert_eq!(renumbered("a=? AND b=?"), "a=$1 AND b=$2");
+        assert_eq!(renumbered("none"), "none");
+    }
+
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn config_company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| config_company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding.clone(), many(257));
+        assert!(configuration.allows(&holding, &config_company("local-co-0")));
+        assert!(configuration.allows(&holding, &config_company("local-co-256")));
+        assert!(!configuration.allows(&holding, &config_company("local-co-257")));
+        assert!(!configuration.allows(&other, &config_company("local-co-0")));
+        assert_eq!(configuration.holding().as_str(), "h001");
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        let empty = MarketingConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert!(!empty.allows(&holding, &config_company("local-co-0")));
+        assert_eq!(empty.company(), None);
+        let sole = MarketingConfiguration::new(holding.clone(), config_company("local-co-0"));
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_actor_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "MARKETING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::new(holding, config_company("local-co-0"));
+        let request = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::new(holding, config_company("local-co-0"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn resolve_command_uses_selected_member_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_command(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(request.mutation);
+    }
+
+    #[test]
+    fn resolve_command_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration
+            .resolve_command(&headers, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_command_rejects_missing_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_command(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn resolve_command_rejects_duplicate_selection_header() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(2));
+        let mut headers = selected_headers("local-co-1");
+        headers.append(
+            "x-erpx-context-revision".parse::<HeaderName>().unwrap(),
+            "2".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_command(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
 }

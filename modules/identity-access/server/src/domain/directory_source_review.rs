@@ -121,7 +121,7 @@ impl StoredSourceProposal {
             || self.expires_at <= now
             || self.expires_at > self.created_at.saturating_add(DIRECTORY_SOURCE_REVIEW_MS)
             || self.reason.trim().is_empty()
-            || self.reason.len() > 4096
+            || self.reason.chars().count() > 4096
         {
             return Err(review_error("DIRECTORY_SOURCE_REVIEW_EXPIRED"));
         }

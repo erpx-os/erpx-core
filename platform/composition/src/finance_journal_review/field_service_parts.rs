@@ -23,7 +23,11 @@ pub(crate) struct FieldServicePartsSource {
     origin: PgRawRecordOrigin,
 }
 impl FieldServicePartsSource {
-    #[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
+    #[cfg(any(
+        feature = "existing-business",
+        feature = "field-service",
+        feature = "finance-field-write"
+    ))]
     pub(crate) fn journal_id(&self) -> &str {
         &self.target.facts().journal_id
     }

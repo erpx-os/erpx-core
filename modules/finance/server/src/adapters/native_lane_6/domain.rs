@@ -49,7 +49,7 @@ pub fn configuration_invalid() -> BusinessError {
 /// Company ids are opaque bounded identifiers used only as a SQL bind.
 pub fn valid_company_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -57,14 +57,14 @@ pub fn valid_company_id(value: &str) -> bool {
 
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn valid_host(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 512 && !value.chars().any(char::is_control)
 }
 
 /// Every TS `listCharts` row is an object of `finance_charts` columns. Reject
@@ -119,5 +119,11 @@ mod tests {
         assert!(!valid_slug("Acme"));
         assert!(valid_host("acme.jesadakorn.com"));
         assert!(!valid_host(""));
+    }
+
+    #[test]
+    fn native_lane_6_host_bound_counts_unicode_scalars() {
+        assert!(valid_host(&"\u{1F600}".repeat(512)));
+        assert!(!valid_host(&"\u{1F600}".repeat(513)));
     }
 }

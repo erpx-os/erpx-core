@@ -9,10 +9,11 @@ use crate::domain::talent_application::{
     ApplicationRow, CREATE_APPLICATION_OPERATION, CREATE_PROPOSAL_OPERATION, CandidateFact,
     CreateApplicationPlan, CreateProposalPlan, ProposalChange, ProposalChangePlan, ProposalReceipt,
     ProposalRequest, ProposalRow, RequisitionFact, TalentActor, access_changed,
-    application_change_identity, application_change_plan, application_changed, application_id,
+    application_change_identity, application_change_with_owner, application_changed, application_id,
     application_idempotency_conflict, application_not_found, application_readback_invalid,
     create_application_identity, create_application_plan, create_proposal_identity,
-    create_proposal_plan, independent_review_required, proposal_change_identity,
+    create_proposal_plan, independent_review_required, interview_conflict, interview_in_past,
+    proposal_change_identity,
     proposal_change_plan, proposal_id, proposal_idempotency_conflict, proposal_not_found,
     proposal_readback_invalid, proposal_required, require_current_candidate,
     require_open_requisition, require_owner_eligible,
@@ -52,15 +53,20 @@ fn receipt_value(
     {
         return Err(conflict());
     }
-    let authority: Value = serde_json::from_str(&receipt.authority_json).map_err(|_| readback())?;
+    let Some(authority_json) = receipt.authority_json.as_deref() else {
+        return Ok(None);
+    };
+    let authority: Value = serde_json::from_str(authority_json).map_err(|_| readback())?;
     if authority["companyId"].as_str() != Some(actor.company_id.as_str())
         || authority["assignmentId"].as_str() != Some(actor.assignment_id.as_str())
     {
         return Err(conflict());
     }
+    let Some(result_json) = receipt.result_json.as_deref() else {
+        return Ok(None);
+    };
     if proposal {
-        let parsed: ProposalReceipt =
-            serde_json::from_str(&receipt.result_json).map_err(|_| readback())?;
+        let parsed: ProposalReceipt = serde_json::from_str(result_json).map_err(|_| readback())?;
         if parsed.id != id
             || parsed.version < 1
             || !matches!(
@@ -73,7 +79,7 @@ fn receipt_value(
         Ok(Some(parsed.to_wire()))
     } else {
         let parsed: ApplicationReceipt =
-            serde_json::from_str(&receipt.result_json).map_err(|_| readback())?;
+            serde_json::from_str(result_json).map_err(|_| readback())?;
         if parsed.id != id
             || parsed.version < 1
             || !matches!(
@@ -123,10 +129,26 @@ pub trait TalentApplicationCommandRepository {
         owner_id: &'a str,
         now: i64,
     ) -> ApplicationFuture<'a, bool, Self::Error>;
+    fn reassignment_owner_eligible<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        row: &'a ApplicationRow,
+        owner: &'a str,
+        now: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error>;
+
     fn accepted_proposal<'a>(
         &'a mut self,
         actor: &'a TalentActor,
         application_id: &'a str,
+    ) -> ApplicationFuture<'a, bool, Self::Error>;
+    fn interview_conflict<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        candidate_id: &'a str,
+        exclude_application_id: &'a str,
+        starts_at: i64,
+        ends_at: i64,
     ) -> ApplicationFuture<'a, bool, Self::Error>;
     fn commit_application_create<'a>(
         &'a mut self,
@@ -181,7 +203,7 @@ async fn require_current<R: TalentApplicationCommandRepository>(
 }
 
 fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -272,12 +294,35 @@ pub async fn change_application<R: TalentApplicationCommandRepository>(
     if row.company_id != actor.company_id.as_str() {
         return Err(application_not_found().into());
     }
+    let mut current_owner_eligible = None;
     if input.action == crate::domain::talent_application::ApplicationAction::Reassign {
         let owner = input.owner_id.as_deref().unwrap_or("");
-        require_owner_eligible(repository.owner_eligible(actor, owner, now).await?)?;
+        require_owner_eligible(
+            repository
+                .reassignment_owner_eligible(actor, &row, owner, now)
+                .await?,
+        )?;
+        current_owner_eligible = Some(
+            repository
+                .reassignment_owner_eligible(actor, &row, &row.owner_id, now)
+                .await?,
+        );
     }
     if input.action.requires_current_candidate() {
         require_current_candidate(Some(row.candidate()), today)?;
+    }
+    if input.action.requires_window() {
+        let starts_at = input.interview_starts_at.unwrap_or(0);
+        let ends_at = input.interview_ends_at.unwrap_or(0);
+        if starts_at <= now {
+            return Err(interview_in_past().into());
+        }
+        if repository
+            .interview_conflict(actor, &row.candidate_id, id, starts_at, ends_at)
+            .await?
+        {
+            return Err(interview_conflict().into());
+        }
     }
     if input.action == crate::domain::talent_application::ApplicationAction::Select
         && !repository.accepted_proposal(actor, id).await?
@@ -289,7 +334,7 @@ pub async fn change_application<R: TalentApplicationCommandRepository>(
     {
         return Err(independent_review_required().into());
     }
-    let plan = application_change_plan(&row, &input, key.as_str(), now)?;
+    let plan = application_change_with_owner(&row, &input, key.as_str(), now, current_owner_eligible)?;
     repository
         .commit_application_change(actor, key.as_str(), &plan, &hash)
         .await

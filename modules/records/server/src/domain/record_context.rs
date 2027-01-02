@@ -371,7 +371,7 @@ fn history_wire(row: &HistoryRow) -> Value {
 
 pub(crate) fn valid_module(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_MODULE_ID
+        && value.chars().count() <= MAX_MODULE_ID
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
@@ -379,7 +379,7 @@ pub(crate) fn valid_module(value: &str) -> bool {
 
 pub(crate) fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_RECORD_ID
+        && value.chars().count() <= MAX_RECORD_ID
         && !value.contains('\0')
         && !value.contains('/')
         && !value.contains('\\')
@@ -387,7 +387,7 @@ pub(crate) fn valid_id(value: &str) -> bool {
 }
 
 pub(crate) fn valid_text(value: &str, maximum: usize) -> bool {
-    !value.is_empty() && value.len() <= maximum && !value.contains('\0')
+    !value.is_empty() && value.chars().count() <= maximum && !value.contains('\0')
 }
 
 pub fn validate_request(module_id: &str, id: &str) -> Result<(), BusinessError> {
@@ -398,7 +398,7 @@ pub fn validate_request(module_id: &str, id: &str) -> Result<(), BusinessError> 
 }
 
 fn validate_fields(fields_json: &str) -> Result<Value, BusinessError> {
-    if fields_json.len() > MAX_FIELDS_JSON {
+    if fields_json.chars().count() > MAX_FIELDS_JSON {
         return Err(source_invalid());
     }
     let fields: Value = serde_json::from_str(fields_json).map_err(|_| source_invalid())?;
@@ -442,7 +442,7 @@ fn validate_fields(fields_json: &str) -> Result<Value, BusinessError> {
                 || options.iter().any(|option| {
                     option
                         .as_str()
-                        .is_none_or(|value| value.len() > 120 || !valid_text(value, 120))
+                        .is_none_or(|value| !valid_text(value, 120))
                 })
             {
                 return Err(source_invalid());
@@ -474,7 +474,7 @@ pub fn validate_record(
         || !STATUSES.contains(&row.status.as_str())
         || !valid_text(&row.section_id, 128)
         || !valid_text(&row.title, MAX_TITLE)
-        || row.description.len() > MAX_DESCRIPTION
+        || row.description.chars().count() > MAX_DESCRIPTION
         || row.description.contains('\0')
         || !valid_text(&row.created_by, 200)
         || row.version <= 0
@@ -562,7 +562,7 @@ pub fn validate_mentions(rows: Vec<MentionRow>) -> Result<Vec<MentionRow>, Busin
 }
 
 fn valid_json(value: &str, expected: fn(&Value) -> bool) -> bool {
-    value.len() <= MAX_SUGGESTION_JSON
+    value.chars().count() <= MAX_SUGGESTION_JSON
         && serde_json::from_str::<Value>(value)
             .ok()
             .is_some_and(|value| expected(&value))
@@ -601,7 +601,7 @@ pub fn validate_history(rows: Vec<HistoryRow>) -> Result<Vec<HistoryRow>, Busine
                 row.action.as_str(),
                 "submit" | "approve" | "reject" | "complete" | "reopen"
             )
-            || row.note.len() > MAX_NOTE
+            || row.note.chars().count() > MAX_NOTE
             || row.note.contains('\0')
             || !valid_text(&row.actor_id, 200)
             || row.record_version <= 0
@@ -681,6 +681,71 @@ mod tests {
         assert!(scoped.permits_scope("company", Some("branch"), Some("dept")));
         assert!(!scoped.permits_scope("company", Some("other"), Some("dept")));
         assert!(!scoped.permits_scope("foreign", None, None));
+    }
+
+    fn row() -> RecordRow {
+        RecordRow {
+            module_id: "finance".into(),
+            id: "rec-1".into(),
+            section_id: "overview".into(),
+            title: "Desk".into(),
+            description: "Desk".into(),
+            status: "draft".into(),
+            fields_json: r#"[{"key":"amount","label":"Amount","type":"money","value":3}]"#.into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            version: 1,
+            created_by: "maker".into(),
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        let mut at_limit = row();
+        at_limit.title = "ก".repeat(MAX_TITLE);
+        at_limit.description = "😀".repeat(MAX_DESCRIPTION);
+        assert!(validate_record(&at_limit, &actor(), "finance", "rec-1").is_ok());
+        let mut long_title = row();
+        long_title.title = "😀".repeat(MAX_TITLE + 1);
+        assert!(validate_record(&long_title, &actor(), "finance", "rec-1").is_err());
+        let mut long_description = row();
+        long_description.description = "ก".repeat(MAX_DESCRIPTION + 1);
+        assert!(validate_record(&long_description, &actor(), "finance", "rec-1").is_err());
+        assert!(valid_id(&"ก".repeat(MAX_RECORD_ID)));
+        assert!(!valid_id(&"ก".repeat(MAX_RECORD_ID + 1)));
+        assert!(valid_text(&"😀".repeat(120), 120));
+        assert!(!valid_text(&"😀".repeat(121), 120));
+        let mut note = HistoryRow {
+            from_status: "draft".into(),
+            to_status: "in_review".into(),
+            action: "submit".into(),
+            note: "ก".repeat(MAX_NOTE),
+            actor_id: "maker".into(),
+            record_version: 1,
+            created_at: 1,
+        };
+        assert!(validate_history(vec![note.clone()]).is_ok());
+        note.note = "😀".repeat(MAX_NOTE + 1);
+        assert!(validate_history(vec![note]).is_err());
+    }
+
+    #[test]
+    fn json_bounds_count_unicode_scalars() {
+        let head = "[{\"key\":\"k\",\"label\":\"L\",\"type\":\"text\",\"value\":\"";
+        let tail = "\"}]";
+        let pad = MAX_FIELDS_JSON - head.chars().count() - tail.chars().count();
+        let at_bound = format!("{head}{}{tail}", "\u{00e9}".repeat(pad));
+        assert_eq!(at_bound.chars().count(), MAX_FIELDS_JSON);
+        assert!(validate_fields(&at_bound).is_ok());
+        let over_bound = format!("{head}{}{tail}", "\u{00e9}".repeat(pad + 1));
+        assert!(validate_fields(&over_bound).is_err());
+        let text_at_bound = format!("\"{}\"", "\u{1f600}".repeat(MAX_SUGGESTION_JSON - 2));
+        assert_eq!(text_at_bound.chars().count(), MAX_SUGGESTION_JSON);
+        assert!(valid_json(&text_at_bound, |value| value.is_string()));
+        let text_over_bound = format!("\"{}\"", "\u{1f600}".repeat(MAX_SUGGESTION_JSON - 1));
+        assert!(!valid_json(&text_over_bound, |value| value.is_string()));
     }
 
     #[test]

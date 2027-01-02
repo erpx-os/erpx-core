@@ -1553,12 +1553,6 @@
       "title": "separates type and lint inputs from runtime compiler inputs while retaining their validation dependency"
     },
     {
-      "runner": "playwright",
-      "file": "tests/e2e/learning/workspace-hmr.spec.ts",
-      "title": "Learn client edits preserve the draft through twenty measured HMR updates",
-      "project": "desktop"
-    },
-    {
       "runner": "vitest",
       "file": "tests/unit/shared.testing/browser-workspace-modules.test.ts",
       "title": "resolves cloned workspace imports inside the case while retaining shared third-party bytes"

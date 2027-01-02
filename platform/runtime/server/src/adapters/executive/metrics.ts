@@ -36,7 +36,7 @@ import { nativeSupportReadPlan } from "@erpx/support-server/public/native-suppor
 import { supportTicketSourceIdSets } from "@erpx/support-server/public/ticket-source-read-policy";
 import { nativeMetricSources } from './native-reads';
 import { readExecutiveMetricProjection as owner13 } from '@erpx/assets-server/public/executive-metric-projections';
-import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/adapters/executive-metric-projections';
+import { readExecutiveMetricProjection as owner14 } from '@erpx/maintenance-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner15 } from '@erpx/quality-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner16 } from '@erpx/crm-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner17 } from '@erpx/brand-server/public/executive-metric-projections';
@@ -44,14 +44,14 @@ import { readExecutiveMetricProjection as owner18 } from '@erpx/identity-access-
 import { readExecutiveMetricProjection as owner19 } from '@erpx/organization-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner20 } from '@erpx/marketing-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner21 } from '@erpx/manufacturing-server/public/executive-metric-projections';
-import { readExecutiveMetricProjection as owner22 } from '@erpx/planning-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner23 } from '@erpx/ecommerce-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as owner24 } from '@erpx/benefits-server/public/executive-metric-projections';
 import { readExecutiveMetricProjection as readLearningExecutiveMetric, learningMetricHistoryAccess } from '@erpx/learning-server/public/executive-metric-projections';
 import { headers } from 'next/headers';
 import { randomUUID } from 'node:crypto';
 import { nativeRequest } from '@erpx/platform-runtime-server/public/native-http';
-import { talentPackageEnforcementMode } from '@erpx/commercial-server/adapters/development-package-enforcement';
+import { manufacturingPackageEnforcementMode, talentPackageEnforcementMode } from '@erpx/commercial-server/public/development-package-enforcement';
+import { requireManufacturingPurchasedRead } from '@erpx/manufacturing-server/public/purchases';
 import { hasModuleAccess } from '@erpx/platform-catalogue/module-access';
 import { hasPermission } from '@erpx/identity-access-ui/lib/permissions';
 import { nativeFieldExecutiveRequest, type NativeFieldExecutiveQuery } from '@erpx/platform-native-sdk/field-service-parts';
@@ -108,7 +108,7 @@ export async function readSupportExecutiveMetricProjection(sourceDb: SqlDatabase
     const overdue = id === "overdue-support-sla" ? 1 : 0;
     let plan: { values: readonly unknown[]; results: RawMetricRow[] };
     if (ticket) {
-        const source = await supportTicketSourceIdSets(a, sourceDb);
+        const source = await supportTicketSourceIdSets(a, sourceDb, headers);
         plan = await nativeSupportReadPlan<RawMetricRow>("support_rd_exec_ticket_metric", [label, label, label, overdue, a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role, JSON.stringify(source.posSale), JSON.stringify(source.asset), JSON.stringify(source.pmsRecord), overdue], sourceDb);
     } else {
         plan = await nativeSupportReadPlan<RawMetricRow>("support_rd_exec_incident_metric", [label, label, label, label, a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role], sourceDb);
@@ -281,7 +281,114 @@ async function readTalentExecutiveMetricProjection(sourceDb: SqlDatabase, a: Wor
     const referenceAtOverride: number | null = null;
     return { raw, referenceAtOverride, source: async (group, reported) => { const history = await talentMetricHistoryAccessFromNative(sourceDb, a); if (!history[id as keyof typeof talentMetrics]) throw new ApiError(403, "METRIC_SOURCE_UNAVAILABLE", "Recruitment history and current reviewer authority are required."); return nativeMetricSources(a, { metric: id, owner: "talent", kind: kind, values: values, selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported }); }, watermarks: async () => [] };
 }
-const readers = { 'billing': owner0, 'finance': owner1, 'commerce': owner2, 'procurement': owner3, 'people_payroll': owner4, 'operations': owner5, 'inventory': owner6, 'pos': owner7, 'pms': owner8, 'projects': owner9, 'collaboration': owner10, 'customer_authority': owner11, 'support': readSupportExecutiveMetricProjection, 'assets': owner13, 'maintenance': owner14, 'quality': owner15, 'crm': owner16, 'brand': owner17, 'identity_access': owner18, 'organization': owner19, 'marketing': owner20, 'manufacturing': owner21, 'planning': owner22, 'ecommerce': owner23, 'benefits': owner24, 'learning': readLearningExecutiveMetric, 'talent': readTalentExecutiveMetricProjection, 'field_service': readFieldExecutiveMetric, 'agent': owner28, 'legal': owner29 };
+type PlanningExecHolding = Readonly<{ origin: string; host: string; holdingId: string; holdingSlug: string }>;
+type PlanningExecConfiguration = Readonly<{ privateBaseUrl: string; timeoutMs: number; holdings: readonly PlanningExecHolding[] }>;
+const planningExecFail = (code = "NATIVE_PLANNING_LANE36_UNAVAILABLE", status = 503, message = "The native Planning scoped read is unavailable."): never => {
+    throw new ApiError(status, code, message);
+};
+function planningExecConfiguration(actor: WorkContext): { config: PlanningExecConfiguration; holding: PlanningExecHolding } {
+    const raw = process.env.ERPX_NATIVE_PLANNING_LANE36_CONFIG;
+    if (raw === undefined) return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_REQUIRED");
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID"); }
+    if (!talentRecord(value) || typeof value.privateBaseUrl !== "string" || [...value.privateBaseUrl].length > 512 ||
+        typeof value.timeoutMs !== "number" || !Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 250 || value.timeoutMs > 30_000 ||
+        !Array.isArray(value.holdings) || value.holdings.length < 1 || value.holdings.length > 64)
+        return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID");
+    let base: URL;
+    try { base = new URL(value.privateBaseUrl); } catch { return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID"); }
+    const port = Number(base.port);
+    if (base.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(base.hostname) || !base.port ||
+        talentExecReserved.has(port) || (port >= 3200 && port <= 3299) || base.username || base.password || base.origin !== value.privateBaseUrl)
+        return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID");
+    const holdings: PlanningExecHolding[] = [];
+    const hosts = new Set<string>();
+    const ids = new Set<string>();
+    for (const item of value.holdings) {
+        if (!talentRecord(item) || typeof item.origin !== "string" || [...item.origin].length > 512 ||
+            typeof item.host !== "string" || [...item.host].length > 512 || [...item.host].length < 1 ||
+            typeof item.holdingId !== "string" || [...item.holdingId].length < 1 || [...item.holdingId].length > 200 ||
+            typeof item.holdingSlug !== "string" || !/^[a-z0-9_-]+$/.test(item.holdingSlug) || item.holdingSlug.length > 128)
+            return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID");
+        let origin: URL;
+        try { origin = new URL(item.origin); } catch { return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID"); }
+        if (origin.protocol !== "https:" || origin.origin !== item.origin || origin.username || origin.password ||
+            origin.host !== item.host || hosts.has(item.host) || ids.has(item.holdingId))
+            return planningExecFail("NATIVE_PLANNING_LANE36_CONFIG_INVALID");
+        hosts.add(item.host);
+        ids.add(item.holdingId);
+        holdings.push({ origin: origin.origin, host: item.host, holdingId: item.holdingId, holdingSlug: item.holdingSlug });
+    }
+    const holding = holdings.find(item => item.holdingId === actor.holdingId && item.holdingSlug === actor.holdingSlug);
+    if (!holding) return planningExecFail("WORK_CONTEXT_CHANGED", 409, "The work context has changed.");
+    return { config: { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs, holdings }, holding };
+}
+function execMetricKind(id: MetricId, breakdown: Breakdown, enforced: boolean): string | null {
+    const shape = breakdown === "status" ? "STATUS" : breakdown === "branch" ? "BRANCH" : "MONTH";
+    if (id === "planning-shortage-scenarios") return enforced
+        ? shape === "STATUS" ? "executive-metrics.planning-shortage-scenarios.enforced.status" : shape === "BRANCH" ? "executive-metrics.planning-shortage-scenarios.enforced.branch" : "executive-metrics.planning-shortage-scenarios.enforced.month"
+        : shape === "STATUS" ? "executive-metrics.planning-shortage-scenarios.open.status" : shape === "BRANCH" ? "executive-metrics.planning-shortage-scenarios.open.branch" : "executive-metrics.planning-shortage-scenarios.open.month";
+    if (id === "proposed-planning-recommendations") return enforced
+        ? shape === "STATUS" ? "executive-metrics.proposed-planning-recommendations.enforced.status" : shape === "BRANCH" ? "executive-metrics.proposed-planning-recommendations.enforced.branch" : "executive-metrics.proposed-planning-recommendations.enforced.month"
+        : shape === "STATUS" ? "executive-metrics.proposed-planning-recommendations.open.status" : shape === "BRANCH" ? "executive-metrics.proposed-planning-recommendations.open.branch" : "executive-metrics.proposed-planning-recommendations.open.month";
+    if (id === "capacity-feasible-recommendations") return enforced
+        ? shape === "STATUS" ? "executive-metrics.capacity-feasible-recommendations.enforced.status" : shape === "BRANCH" ? "executive-metrics.capacity-feasible-recommendations.enforced.branch" : "executive-metrics.capacity-feasible-recommendations.enforced.month"
+        : shape === "STATUS" ? "executive-metrics.capacity-feasible-recommendations.open.status" : shape === "BRANCH" ? "executive-metrics.capacity-feasible-recommendations.open.branch" : "executive-metrics.capacity-feasible-recommendations.open.month";
+    return null;
+}
+async function planningMetricRows(actor: WorkContext, input: Readonly<{ metric: string; shape: string; enforced: boolean; from: string; to: string }>): Promise<Record<string, unknown>[]> {
+    const { config, holding } = planningExecConfiguration(actor);
+    const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/planning/lane-36/executive-metric`, config.privateBaseUrl);
+    if (actor.branchId !== null) url.searchParams.set("branch", actor.branchId);
+    url.searchParams.set("metric", input.metric);
+    url.searchParams.set("shape", input.shape);
+    if (input.enforced) {
+        url.searchParams.set("enforced", "true");
+        if (actor.departmentId !== null) url.searchParams.set("department", actor.departmentId);
+        url.searchParams.set("assignment", actor.assignmentId);
+        url.searchParams.set("userId", actor.userId);
+        url.searchParams.set("role", actor.role);
+    }
+    url.searchParams.set("from", input.from);
+    url.searchParams.set("to", input.to);
+    let response: Response;
+    try {
+        response = await nativeRequest(url, { method: "GET", headers: { host: holding.host, accept: "application/json", "cache-control": "no-cache", "x-erpx-context-company": actor.companyId } }, config.timeoutMs);
+    } catch { return planningExecFail(); }
+    if (response.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") return planningExecFail();
+    let parsed: unknown;
+    try { parsed = JSON.parse(await response.text()); } catch { return planningExecFail("NATIVE_PLANNING_LANE36_RESPONSE_INVALID", 502); }
+    if (!talentRecord(parsed)) return planningExecFail("NATIVE_PLANNING_LANE36_RESPONSE_INVALID", 502);
+    if (talentRecord(parsed.error)) {
+        const code = parsed.error.code;
+        const message = parsed.error.message;
+        return planningExecFail(
+            typeof code === "string" && [...code].length <= 100 ? code : undefined,
+            response.status >= 400 && response.status < 500 ? response.status : 503,
+            typeof message === "string" && [...message].length <= 300 ? message : undefined,
+        );
+    }
+    if (!response.ok) return planningExecFail();
+    if (parsed.kind !== "executive-metric" || parsed.companyId !== actor.companyId || parsed.branchId !== actor.branchId)
+        return planningExecFail("NATIVE_PLANNING_LANE36_RESPONSE_INVALID", 502);
+    const data = parsed.data;
+    if (!Array.isArray(data) || data.length > 500 || !data.every(row => talentRecord(row) && typeof row.label === "string" && [...row.label].length <= 3000 && typeof row.value === "string" && [...row.value].length <= 4096))
+        return planningExecFail("NATIVE_PLANNING_LANE36_RESPONSE_INVALID", 502);
+    return data;
+}
+async function readPlanningExecutiveMetricProjection(sourceDb: SqlDatabase, a: WorkContext, id: MetricId, f: Filters, breakdown: Breakdown): Promise<MetricSnapshot> {
+    await requireManufacturingPurchasedRead(sourceDb, a, { module: "planning", capabilities: ["planning.basic"] });
+    const enforced = await manufacturingPackageEnforcementMode() === "enforced";
+    const spec = specs[id];
+    const kind = execMetricKind(id, breakdown, enforced);
+    if (!kind) throw new ApiError(422, "PLANNING_READ_PLAN_INVALID", "Review the Planning owner read plan.");
+    const shape = breakdown === "status" ? "status" : breakdown === "branch" ? "branch" : "month";
+    const values: unknown[] = [...(enforced ? [a.departmentId, a.assignmentId, a.userId, a.role] : []), a.companyId, a.branchId, a.branchId, f.from, f.to];
+    const rows = await planningMetricRows(a, { metric: id, shape, enforced, from: f.from, to: f.to });
+    const raw = rows as unknown as RawMetricRow[];
+    return { raw, referenceAtOverride: null, source: async (group, reported) => { await requireManufacturingPurchasedRead(sourceDb, a, { module: "planning", capabilities: ["planning.basic"] }); return nativeMetricSources(a, { metric: id, owner: "planning", kind: kind, values: [...values], selection: group, raw: raw, description: `${spec.dateBasis} · ${f.from} to ${f.to} · ${f.currency}`, reported: reported }); }, watermarks: async () => [] };
+}
+const readers = { 'billing': owner0, 'finance': owner1, 'commerce': owner2, 'procurement': owner3, 'people_payroll': owner4, 'operations': owner5, 'inventory': owner6, 'pos': owner7, 'pms': owner8, 'projects': owner9, 'collaboration': owner10, 'customer_authority': owner11, 'support': readSupportExecutiveMetricProjection, 'assets': owner13, 'maintenance': owner14, 'quality': owner15, 'crm': owner16, 'brand': owner17, 'identity_access': owner18, 'organization': owner19, 'marketing': owner20, 'manufacturing': owner21, 'planning': readPlanningExecutiveMetricProjection, 'ecommerce': owner23, 'benefits': owner24, 'learning': readLearningExecutiveMetric, 'talent': readTalentExecutiveMetricProjection, 'field_service': readFieldExecutiveMetric, 'agent': owner28, 'legal': owner29 };
 const metricOwner: Record<MetricId, keyof typeof readers> = { "legal-records": "legal", "legal-contract-value": "legal", "legal-exposure": "legal", "active-legal-obligations": "legal", "active-legal-holds": "legal", "active-subscriptions": "billing", "overdue-invoices": "billing", "receivables": "finance", "payables": "finance", "invoiced-sales": "finance", "cash-receipts": "finance", "close-blockers": "finance", "sales-orders": "commerce", "sales-fulfillment-rate": "commerce", "sales-cancellations": "commerce", "sales-cancellation-value": "commerce", "purchase-orders": "commerce", "open-po-receipts": "commerce", "invoice-match-exceptions": "procurement", "headcount": "people_payroll", "approved-leave-duration": "people_payroll", "authorized-overtime-duration": "people_payroll", "payroll-summary": "people_payroll", "my-tasks": "operations", "open-operations-exceptions": "operations", "exception-resolution-time": "operations", "operations-escalations": "operations", "collaboration-thread-activity": "collaboration", "inventory": "inventory", "available-stock": "inventory", "inventory-shortages": "inventory", "inventory-movements": "inventory", "pos-sales": "pos", "net-pos-sales": "pos", "pos-payment-mix": "pos", "hotel-rooms": "pms", "hotel-occupancy": "pms", "hotel-adr": "pms", "hotel-revpar": "pms", "hotel-guest-account-balance": "pms", "hotel-night-audit-blockers": "pms", "projects": "projects", "overdue-project-milestones": "projects", "project-dependency-blockers": "projects", "project-actual-hours": "projects", "project-posted-cost": "projects", "routines": "operations", "active-customers": "finance", "recent-customer-activity": "commerce", "duplicate-reviews-pending": "customer_authority", "identity-change-events": "customer_authority", "open-support-tickets": "support", "overdue-support-sla": "support", "active-support-incidents": "support", "active-assets": "assets", "asset-condition-location": "assets", "asset-retirements": "assets", "open-work-orders": "maintenance", "blocked-maintenance": "maintenance", "asset-downtime": "maintenance", "quality-holds": "quality", "quality-releases": "quality", "inspection-pass-rate": "quality", "opportunity-pipeline": "crm", "overdue-followups": "crm", "brand-profiles": "brand", "brand-profile-updates": "brand", "active-assignments": "identity_access", "pending-access-reviews": "identity_access", "active-organization-nodes": "organization", "pending-structure-changes": "organization", "marketing-lead-candidates": "marketing", "marketing-engagement-events": "marketing", "completed-manufacturing-orders": "manufacturing", "manufacturing-orders-with-scrap": "manufacturing", "production-cost": "manufacturing", "planning-shortage-scenarios": "planning", "proposed-planning-recommendations": "planning", "capacity-feasible-recommendations": "planning", "open-ecommerce-carts": "ecommerce", "completed-ecommerce-checkouts": "ecommerce", "ecommerce-return-links": "ecommerce", "ecommerce-fulfillment-links": "ecommerce", "active-benefit-elections": "benefits", "published-benefit-plans": "benefits", "learning-completions": "learning", "overdue-required-learning": "learning", "open-requisitions": "talent", "application-stage-counts": "talent", "open-service-orders": "field_service", "service-billing-releases": "field_service", "field-visit-completion": "field_service", "approved-agent-versions": "agent", "agent-invocation-outcomes": "agent" };
 /** Validated native Field report transport (runtime-local successor of the
  * retired field-service `native-executive` port, mirroring the Talent

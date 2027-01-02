@@ -3,7 +3,8 @@
 use super::postgres_attachment_scan::CurrentAttachmentScanSource;
 use crate::{
     application::attachment_scan::{
-        AttachmentScanClaim, AttachmentScanSettlement, PreparedAttachmentScan,
+        AttachmentScanClaim, AttachmentScanInputIdentity, AttachmentScanSettlement,
+        PreparedAttachmentScan,
     },
     domain::attachment_scan::{DRAFT_EXTENSION_MILLIS, changed},
 };
@@ -85,6 +86,15 @@ impl CurrentAttachmentScanSettlement {
         self.intended.require_after(c, clock).await
     }
 }
+fn require_same_identity(
+    source: &AttachmentScanInputIdentity,
+    prepared: &AttachmentScanInputIdentity,
+) -> Result<(), Error> {
+    if source != prepared {
+        return Err(changed().into());
+    }
+    Ok(())
+}
 impl IntendedAttachmentScanSettlement {
     pub(super) fn write(&self) -> &SettlementWrite {
         &self.write
@@ -96,6 +106,7 @@ impl IntendedAttachmentScanSettlement {
         write: SettlementWrite,
         clock: &impl Clock,
     ) -> Result<Self, Error> {
+        require_same_identity(source.identity(), prepared.identity())?;
         source.require_current(c, prepared.claim(), clock).await?;
         let claim = prepared.claim().copy_binding_data();
         let header = header_plan(c, &claim, &write).await?;
@@ -319,4 +330,30 @@ async fn retry_digest(
 ) -> Result<String, Error> {
     Ok(sqlx::query_scalar("SELECT encode(sha256(convert_to(jsonb_build_object('id',$1::text,'attachment_id',$2::text,'attempt',$3::bigint,'state','pending','scanner_engine','clamd','scanner_signature',NULL,'scanner_definition_at',NULL,'claimed_at',NULL,'claim_until',NULL,'lease_token',NULL,'result_code',NULL,'error_code',NULL,'created_at',$4::bigint,'completed_at',NULL)::text,'UTF8')),'hex')")
   .bind(&r.id).bind(&claim.source_id).bind(r.attempt).bind(r.due).fetch_one(c).await?)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn require_same_identity_rejects_mismatched_prepared_scan_identity() {
+        let source = AttachmentScanInputIdentity {
+            source_sha256: "source".into(),
+            checksum_sha256: "checksum".into(),
+            media_type: "text/csv".into(),
+            bytes: 3,
+        };
+        assert!(require_same_identity(&source, &source.clone()).is_ok());
+        let mut replay = source.clone();
+        replay.source_sha256 = "stale".into();
+        assert!(require_same_identity(&source, &replay).is_err());
+        let mut replay = source.clone();
+        replay.checksum_sha256 = "stale".into();
+        assert!(require_same_identity(&source, &replay).is_err());
+        let mut replay = source.clone();
+        replay.media_type = "image/png".into();
+        assert!(require_same_identity(&source, &replay).is_err());
+        let mut replay = source.clone();
+        replay.bytes = 4;
+        assert!(require_same_identity(&source, &replay).is_err());
+    }
 }

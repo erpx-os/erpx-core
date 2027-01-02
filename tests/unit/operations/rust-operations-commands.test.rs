@@ -825,3 +825,44 @@ fn operations_open_and_policy_commands_count_unicode_codepoints() {
     let mut change=change_input("resolve",1);change.reason="😀".repeat(4000);change.resolution=Some("😀".repeat(4000));assert!(change.validate().is_ok());
     change.resolution=Some("😀".repeat(4001));assert!(change.validate().is_err());
 }
+
+#[tokio::test]
+async fn exception_creator_cannot_approve_or_reject_own_exception_but_independent_reviewer_can() {
+    let mut review = row("awaiting_review");
+    review.owner_id = "someone-else".into();
+    review.resolved_by = Some("resolver".into());
+    review.created_by = "maker".into();
+    for action in ["approve", "reject"] {
+        let mut repo = Repo::new(review.clone(), policy("[\"staff_task\"]"));
+        let mut sources = Sources::new(source(SourceKind::StaffTask), &["maker"]);
+        assert_eq!(
+            change_operations_exception(
+                &actor(),
+                &mut repo,
+                &mut sources,
+                &change_input(action, 1),
+                "command-key-01",
+                10,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "OPERATIONS_INDEPENDENT_REVIEW"
+        );
+        assert!(repo.calls.is_empty());
+    }
+    let mut repo = Repo::new(review, policy("[\"staff_task\"]"));
+    let mut sources = Sources::new(source(SourceKind::StaffTask), &[]);
+    let receipt = change_operations_exception(
+        &actor(),
+        &mut repo,
+        &mut sources,
+        &change_input("approve", 1),
+        "command-key-02",
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt, CommandReceipt::new("exception-open", "resolved", 2));
+    assert_eq!(repo.calls, ["change:command-key-02"]);
+}

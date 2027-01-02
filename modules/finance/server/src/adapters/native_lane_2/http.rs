@@ -5,11 +5,14 @@
 //! Company identity are isolated per request, and every failure maps to the
 //! owner's explicit error envelope so the TypeScript client fails closed.
 
+use crate::adapters::finance_actor_context::{
+    FinanceActorContextPort, deny_actor, require_company_header, resolve_actor,
+};
 use crate::adapters::native_lane_2::{
     application::{InvoiceReadQuery, OverviewCountsQuery, load, load_aging, load_page},
     domain::{
         AgingRequest, InvoicePageRequest, configuration_invalid, invalid_request, missing,
-        unavailable, valid_company_id, valid_slug,
+        unavailable, valid_slug,
     },
     postgres::{PgInvoiceReadQuery, PgOverviewCountsQuery},
 };
@@ -37,6 +40,7 @@ pub struct LaneTarget {
 struct LaneState {
     overview: BTreeMap<(String, String), Arc<dyn OverviewCountsQuery>>,
     invoices: BTreeMap<(String, String), Arc<dyn InvoiceReadQuery>>,
+    actor: Arc<dyn FinanceActorContextPort>,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -84,19 +88,27 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
 }
 
 fn valid_host(host: &str) -> bool {
-    !host.is_empty() && host.len() <= 512 && !host.chars().any(|c| c.is_control())
+    !host.is_empty() && host.chars().count() <= 512 && !host.chars().any(|c| c.is_control())
 }
 
 /// Resolve the exact Host and Company headers. HeaderMap is a parts extractor
 /// and is Sync, so the borrows stay valid across the owner read future.
-fn request_scope(headers: &HeaderMap) -> Result<(&str, &str), BusinessError> {
-    let host = unique_header(headers, header::HOST)?
+fn request_host(headers: &HeaderMap) -> Result<String, BusinessError> {
+    Ok(unique_header(headers, header::HOST)?
         .filter(|host| valid_host(host))
-        .ok_or_else(missing)?;
-    let company = unique_header(headers, CONTEXT_COMPANY)?
-        .filter(|value| valid_company_id(value))
-        .ok_or_else(invalid_request)?;
-    Ok((host, company))
+        .ok_or_else(missing)?
+        .to_owned())
+}
+
+async fn actor_company(
+    state: &LaneState,
+    headers: &HeaderMap,
+    host: &str,
+    slug: &str,
+) -> Result<String, BusinessError> {
+    let actor = resolve_actor(state.actor.as_ref(), host, slug, headers, "finance.read").await?;
+    require_company_header(&actor, headers)?;
+    Ok(actor.company_id)
 }
 
 /// Validate the exact, distinct registered targets without touching the pool.
@@ -121,6 +133,7 @@ fn validate_targets(targets: &[LaneTarget]) -> Result<(), BusinessError> {
 fn state_for_readers(
     overview: Vec<(LaneTarget, Arc<dyn OverviewCountsQuery>)>,
     invoices: Vec<(LaneTarget, Arc<dyn InvoiceReadQuery>)>,
+    actor: Arc<dyn FinanceActorContextPort>,
 ) -> Result<Arc<LaneState>, BusinessError> {
     let targets: Vec<LaneTarget> = overview.iter().map(|(target, _)| target.clone()).collect();
     validate_targets(&targets)?;
@@ -136,6 +149,7 @@ fn state_for_readers(
     Ok(Arc::new(LaneState {
         overview: overview_map,
         invoices: invoice_map,
+        actor,
     }))
 }
 
@@ -162,12 +176,21 @@ pub fn router_with_reader(
     reader: Arc<dyn OverviewCountsQuery>,
     targets: Vec<LaneTarget>,
 ) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(reader, targets, deny_actor())
+}
+
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn OverviewCountsQuery>,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let state = state_for_readers(
         targets
             .into_iter()
             .map(|target| (target, reader.clone()))
             .collect(),
         Vec::new(),
+        actor,
     )?;
     Ok(mounted(state))
 }
@@ -175,6 +198,14 @@ pub fn router_with_reader(
 /// Build the native read router from a single pool. The lead mounts it on the
 /// private native API; no composition or public module is edited by the lane.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
+    router_with_actor(pool, targets, deny_actor())
+}
+
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let overview: Arc<dyn OverviewCountsQuery> = Arc::new(PgOverviewCountsQuery::new(pool.clone()));
     let invoices: Arc<dyn InvoiceReadQuery> = Arc::new(PgInvoiceReadQuery::new(pool));
     let state = state_for_readers(
@@ -187,6 +218,7 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
             .into_iter()
             .map(|target| (target, invoices.clone()))
             .collect(),
+        actor,
     )?;
     Ok(mounted(state))
 }
@@ -198,6 +230,13 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
+    router_for_holdings_with_actor(targets, deny_actor())
+}
+
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn FinanceActorContextPort>,
+) -> Result<Router, BusinessError> {
     let mut overview = Vec::with_capacity(targets.len());
     let mut invoices = Vec::with_capacity(targets.len());
     for (target, pool) in targets {
@@ -207,7 +246,7 @@ pub fn router_for_holdings(
         overview.push((target.clone(), counts));
         invoices.push((target, invoice));
     }
-    let state = state_for_readers(overview, invoices)?;
+    let state = state_for_readers(overview, invoices, actor)?;
     Ok(mounted(state))
 }
 
@@ -219,17 +258,13 @@ async fn counts(
     // `HeaderMap` is a parts extractor and is Sync, unlike `&Request<Body>`;
     // borrowing it across the owner read keeps the handler future Send.
     let result = async {
-        let host = unique_header(&headers, header::HOST)?
-            .filter(|host| valid_host(host))
-            .ok_or_else(missing)?;
+        let host = request_host(&headers)?;
         let reader = state
             .overview
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(&headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_company_id(value))
-            .ok_or_else(invalid_request)?;
-        let data = load(reader.as_ref(), company).await?;
+        let company = actor_company(&state, &headers, &host, &slug).await?;
+        let data = load(reader.as_ref(), &company).await?;
         Ok::<_, BusinessError>(json!({"data": data}))
     }
     .await;
@@ -246,12 +281,13 @@ async fn invoices_page(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
-        let (host, company) = request_scope(&headers)?;
+        let host = request_host(&headers)?;
         let reader = state
             .invoices
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(unavailable)?;
-        let data = load_page(reader.as_ref(), company, &request).await?;
+        let company = actor_company(&state, &headers, &host, &slug).await?;
+        let data = load_page(reader.as_ref(), &company, &request).await?;
         Ok::<_, BusinessError>(json!({"data": data}))
     }
     .await;
@@ -268,12 +304,13 @@ async fn aging(
     headers: HeaderMap,
 ) -> Response {
     let result = async {
-        let (host, company) = request_scope(&headers)?;
+        let host = request_host(&headers)?;
         let reader = state
             .invoices
-            .get(&(host.to_owned(), slug.clone()))
+            .get(&(host.clone(), slug.clone()))
             .ok_or_else(unavailable)?;
-        let data = load_aging(reader.as_ref(), company, &request).await?;
+        let company = actor_company(&state, &headers, &host, &slug).await?;
+        let data = load_aging(reader.as_ref(), &company, &request).await?;
         Ok::<_, BusinessError>(json!({"data": data}))
     }
     .await;
@@ -352,6 +389,12 @@ mod tests {
                 ),
             ],
             Vec::new(),
+            crate::adapters::finance_actor_context::static_actor(
+                "acme:co",
+                None,
+                None,
+                &["finance.read"],
+            ),
         )
         .expect("two-target state");
 
@@ -468,6 +511,12 @@ mod tests {
                     b,
                 ),
             ],
+            crate::adapters::finance_actor_context::static_actor(
+                "acme:co",
+                None,
+                None,
+                &["finance.read"],
+            ),
         )
         .expect("invoice state");
 

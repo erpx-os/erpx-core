@@ -18,14 +18,19 @@
 //! brand-publication compatibility binds plan the compat-bind outcome the
 //! executor hands to composition.
 use crate::domain::attachment_legacy_policy::{
-    LegacyAttachmentPolicy, is_brand_publication, is_generic_upload_starter,
-    legacy_attachment_policy, legacy_context_matches,
+    LegacyAttachmentPolicy, is_generic_upload_starter, legacy_attachment_policy,
+    legacy_context_matches,
 };
 use crate::domain::attachment_read::AttachmentTargetScope;
 use crate::domain::field_visit_upload::{FIELD_UPLOAD_MAX_BYTES, validate_field_upload_bytes};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::PgConnection;
 use std::{future::Future, pin::Pin};
+
+#[path = "commands/attachment_upload/brand.rs"]
+mod brand;
+#[path = "commands/attachment_upload/project.rs"]
+mod project;
 
 pub type GenericUploadFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -192,37 +197,11 @@ pub enum GenericUploadPlan {
 pub fn plan_generic_upload(
     reservation: &GenericUploadReservation<'_>,
 ) -> Result<GenericUploadPlan, BusinessError> {
-    if reservation.owner_type == "project" {
-        return Err(unavailable(
-            "NATIVE_PROJECT_FILES_REQUIRED",
-            "Project files are served by the native project file service.",
-        ));
+    if let Some(plan) = project::plan_project_upload(reservation) {
+        return plan;
     }
-    // Brand-publication compatibility reservations are the one starter
-    // carve-out: the legacy mapping is evaluated before the starter
-    // refusal (a missing/drifted mapping is the 409 context refusal),
-    // and only a `bind_immediately` mapping plans the compat-bind.
-    // Non-compatibility brand publications and every other deferred
-    // owner stay refused below.
-    if reservation.compatibility_adapter
-        && is_brand_publication(reservation.owner_type, reservation.component_kind)
-    {
-        let mapped = legacy_attachment_policy(reservation.owner_type, reservation.purpose)
-            .filter(|mapped| {
-                legacy_context_matches(
-                    mapped,
-                    reservation.owner_type,
-                    reservation.purpose_key,
-                    reservation.component_kind,
-                    reservation.component_ref,
-                )
-            })
-            .ok_or_else(compatibility_context_changed)?;
-        if mapped.completion
-            == crate::domain::attachment_legacy_policy::LegacyCompletion::BindImmediately
-        {
-            return Ok(GenericUploadPlan::CompatibilityBind { policy: mapped });
-        }
+    if let Some(plan) = brand::plan_brand_upload(reservation) {
+        return plan;
     }
     if !is_generic_upload_starter(reservation.owner_type, reservation.component_kind) {
         return Err(upload_stage_pending());

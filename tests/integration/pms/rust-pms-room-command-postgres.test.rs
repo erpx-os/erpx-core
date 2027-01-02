@@ -707,6 +707,13 @@ async fn save_creates_room_and_retains_receipt_audit_outbox_then_replays() {
             .await
             .unwrap_err();
         assert_eq!(business(error).code, "IDEMPOTENCY_CONFLICT");
+        let changed_identity =
+            save(Some(result.id.as_str()), "107", "property-1-type-1", true, 1);
+        let error = execute(&mut replay_tx, &key, &changed_identity, 9_002)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "IDEMPOTENCY_CONFLICT");
+        assert_eq!(property_version(&mut replay_tx, "property-1").await, 2);
         replay_tx.rollback().await.unwrap();
     })
     .await;

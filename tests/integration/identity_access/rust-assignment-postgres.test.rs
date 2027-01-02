@@ -626,3 +626,135 @@ async fn transaction_and_serializable_guards_fail_closed_for_read_and_write() {
     })
     .await;
 }
+
+async fn workspace_with(
+    pool: &DatabasePool,
+    actor_value: &AssignmentActor,
+) -> Result<Value, PgTransactionError<BusinessError>> {
+    let mut tx = pool
+        .raw()
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        .await
+        .unwrap();
+    let mut repository = PgIdentityAssignments::new(&mut tx);
+    let result = assignment_workspace(&mut repository, actor_value, NOW).await;
+    match result {
+        Ok(value) => {
+            tx.commit().await.unwrap();
+            Ok(value)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+#[tokio::test]
+async fn memberless_assignment_passes_current_authority_while_suspended_stale_and_version_mismatch_fail()
+{
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::query("DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let principal_active: bool =
+            sqlx::query_scalar("SELECT iam_principal_active('actor','company',$1)")
+                .bind(NOW)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let assignment_active: bool =
+            sqlx::query_scalar("SELECT iam_assignment_active('assignment-actor',$1)")
+                .bind(NOW)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let role_allows: bool =
+            sqlx::query_scalar("SELECT iam_role_allows('it_admin','company','iam.read')")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let session_row: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM active_work_contexts WHERE session_id='session-1' \
+             AND company_id='company' AND assignment_id='assignment-actor' \
+             AND assignment_version=1 AND revision=9)",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let member_status_active: bool = sqlx::query_scalar(
+            "SELECT COALESCE(m.status,'active')='active' FROM assignments a \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             WHERE a.id='assignment-actor'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let identity_version_matches: bool = sqlx::query_scalar(
+            "SELECT (m.version=0) IS TRUE FROM assignments a \
+             LEFT JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id \
+             WHERE a.id='assignment-actor'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(
+            principal_active
+                && assignment_active
+                && role_allows
+                && session_row
+                && member_status_active
+        );
+        assert!(!identity_version_matches);
+        let memberless = AssignmentActor {
+            identity_version: Some(0),
+            ..actor("session-1")
+        };
+        let data = workspace_with(&pool, &memberless).await.unwrap();
+        assert_eq!(data["currentAssignmentId"], "assignment-actor");
+        let rows = data["assignments"].as_array().unwrap();
+        assert!(rows.iter().any(|row| row["id"] == "assignment-actor"));
+        sqlx::query(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+             VALUES('company','actor','local:actor','suspended','local',0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert!(matches!(
+            workspace_with(&pool, &memberless).await.unwrap_err(),
+            PgTransactionError::Business(ref error) if error.code == "IAM_ACCESS_CHANGED"
+        ));
+        sqlx::query("DELETE FROM iam_members WHERE company_id='company' AND user_id='actor'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let stale_session = AssignmentActor {
+            authority_revision: Some(8),
+            identity_version: Some(0),
+            ..actor("session-1")
+        };
+        assert!(matches!(
+            workspace_with(&pool, &stale_session).await.unwrap_err(),
+            PgTransactionError::Business(ref error) if error.code == "IAM_ACCESS_CHANGED"
+        ));
+        sqlx::query(
+            "INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) \
+             VALUES('company','actor','local:actor','active','local',2)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let version_mismatch = AssignmentActor {
+            identity_version: Some(9),
+            ..actor("session-1")
+        };
+        assert!(matches!(
+            workspace_with(&pool, &version_mismatch).await.unwrap_err(),
+            PgTransactionError::Business(ref error) if error.code == "IAM_ACCESS_CHANGED"
+        ));
+    })
+    .await;
+}

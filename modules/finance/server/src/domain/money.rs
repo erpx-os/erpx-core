@@ -1,7 +1,7 @@
 use std::fmt;
 
 use num_bigint::BigInt;
-use num_traits::{Signed, Zero};
+use num_traits::{Signed, ToPrimitive, Zero};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinancePolicyError(pub String);
@@ -53,7 +53,7 @@ pub(crate) fn decimal_units_with_max(
     {
         return Err("Money must be a decimal string.".into());
     }
-    if fraction.len() > usize::from(scale)
+    if fraction.chars().count() > usize::from(scale)
         && fraction.as_bytes()[usize::from(scale)..]
             .iter()
             .any(|byte| *byte != b'0')
@@ -106,4 +106,20 @@ pub fn half_away(numerator: &BigInt, denominator: &BigInt) -> Result<BigInt, Fin
     } else {
         rounded
     })
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum FxUsdError {
+    RateRequired,
+    Overflow,
+}
+
+pub(crate) fn fx_usd_units(amount_minor: i64, rate: &str) -> Result<i128, FxUsdError> {
+    let source = decimal_units_with_max(rate, 18, 18).map_err(|_| FxUsdError::RateRequired)?;
+    if source.is_zero() || source.is_negative() {
+        return Err(FxUsdError::RateRequired);
+    }
+    let numerator = BigInt::from(amount_minor) * BigInt::from(10_u8).pow(18);
+    let usd = half_away(&numerator, &source).map_err(|_| FxUsdError::RateRequired)?;
+    usd.to_i128().ok_or(FxUsdError::Overflow)
 }

@@ -262,6 +262,7 @@ async fn intake_prepares_fail_closed_and_lead_create_retains_image() {
         sqlx::raw_sql(
             "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
              ('company','company','company','Company',NULL,'company',NULL,'active',1),\
+             ('other-company','company','other-company','Other Company',NULL,'other-company',NULL,'active',1),\
              ('branch','branch','branch','Branch','company','company',NULL,'active',1);\
              INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES ('family-campaign','company','launch','Launch','owner',1);\
              INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES ('family-reservation','family-property','reservation','{\"guestId\":\"family-guest\",\"state\":\"confirmed\"}',1,1);",
@@ -305,6 +306,11 @@ async fn intake_prepares_fail_closed_and_lead_create_retains_image() {
                 .await
                 .unwrap_err();
             assert_eq!(business_code(missing), "CRM_SOURCE_NOT_FOUND");
+            let switched = repo
+                .prepare_contact("other-company", "owner", Some("branch"), None, &contact_plan)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(switched), "CRM_SOURCE_NOT_FOUND");
         }
         {
             let mut repo = PgCrmIdentityFamily::new(&mut tx);
@@ -342,6 +348,11 @@ async fn intake_prepares_fail_closed_and_lead_create_retains_image() {
                 .await
                 .unwrap_err();
             assert_eq!(business_code(denied), "CRM_SOURCE_NOT_FOUND");
+            let switched = repo
+                .prepare_guest_link("other-company", "owner", Some("branch"), None, &guest_plan)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(switched), "CRM_SOURCE_NOT_FOUND");
             link_guest(
                 "owner",
                 "company",
@@ -375,6 +386,11 @@ async fn intake_prepares_fail_closed_and_lead_create_retains_image() {
                 .await
                 .unwrap_err();
             assert_eq!(business_code(denied), "CRM_SOURCE_NOT_FOUND");
+            let switched = repo
+                .prepare_guest_sharing("other-company", "owner", Some("branch"), None, &sharing_plan)
+                .await
+                .unwrap_err();
+            assert_eq!(business_code(switched), "CRM_SOURCE_NOT_FOUND");
         }
 
         // --- lead-create prepares: selected scope and reference probes ---

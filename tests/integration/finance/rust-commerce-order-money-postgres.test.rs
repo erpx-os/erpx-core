@@ -438,3 +438,79 @@ async fn prepared_order_money_uses_complete_unique_key_and_defers_duplicate_to_a
         tx.rollback().await.unwrap();
     }).await;
 }
+
+#[tokio::test]
+async fn reused_order_money_source_with_mismatched_amount_is_rejected() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping order-money: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    use erpx_finance_server::public::commerce_order_money::prepare_commerce_order_revision_money;
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let mut tx = pool.raw().begin().await.unwrap();
+        serial(&mut tx).await;
+        lock_commerce_order_money_sources(&mut tx).await.unwrap();
+        let original = input("mismatch-order", 1, "2026-07-15", "THB");
+        let rows = snapshot_commerce_order_revision(
+            &mut tx,
+            &company(),
+            &original,
+            TimestampMillis::new(NOW),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 7);
+        let mut mismatched_total = input("mismatch-order", 1, "2026-07-15", "THB");
+        mismatched_total.total = 9999;
+        denied(
+            snapshot_commerce_order_revision(
+                &mut tx,
+                &company(),
+                &mismatched_total,
+                TimestampMillis::new(NOW + 1),
+            )
+            .await,
+            "CONFLICT",
+        );
+        let mut mismatched_line = input("mismatch-order", 1, "2026-07-15", "THB");
+        mismatched_line.lines[0].tax = 99;
+        denied(
+            snapshot_commerce_order_revision(
+                &mut tx,
+                &company(),
+                &mismatched_line,
+                TimestampMillis::new(NOW + 2),
+            )
+            .await,
+            "CONFLICT",
+        );
+        let prepared = prepare_commerce_order_revision_money(
+            &mut tx,
+            &company(),
+            &mismatched_total,
+            TimestampMillis::new(NOW + 3),
+        )
+        .await
+        .unwrap();
+        denied(prepared.apply(&mut tx).await, "CONFLICT");
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM public.money_transaction_snapshots \
+             WHERE source_id LIKE 'mismatch-order%'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(count, 7);
+        let stored: String = sqlx::query_scalar(
+            "SELECT amount_units::text FROM public.money_transaction_snapshots \
+             WHERE source_id='mismatch-order:1' AND amount_kind='total'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(stored, "1120");
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}

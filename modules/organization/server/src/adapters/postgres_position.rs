@@ -114,6 +114,35 @@ fn aggregate(operation: &str) -> String {
     operation.split('.').take(2).collect::<Vec<_>>().join("_")
 }
 
+#[allow(clippy::too_many_arguments)]
+fn receipt_matches(
+    saved_hash: &str,
+    hash: &str,
+    saved_operation: &str,
+    operation: &str,
+    saved_actor: &str,
+    actor_id: &str,
+    saved_record: &str,
+    record_id: &str,
+    saved_authority: Option<&str>,
+    authority: &str,
+) -> bool {
+    if saved_hash != hash
+        || saved_operation != operation
+        || saved_actor != actor_id
+        || saved_record != record_id
+    {
+        return false;
+    }
+    match (
+        saved_authority.and_then(|value| serde_json::from_str::<Value>(value).ok()),
+        serde_json::from_str::<Value>(authority).ok(),
+    ) {
+        (Some(saved), Some(expected)) => saved == expected,
+        _ => false,
+    }
+}
+
 pub struct PgOrganizationPosition<'c> {
     connection: &'c mut PgConnection,
 }
@@ -159,16 +188,40 @@ impl<'c> PgOrganizationPosition<'c> {
         Ok(())
     }
 
-    async fn receipt(&mut self, key: &str, hash: &str) -> Result<Option<Value>, Error> {
+    async fn receipt(
+        &mut self,
+        actor: &OrganizationCommandActor,
+        key: &str,
+        operation: &str,
+        record_id: &str,
+        hash: &str,
+    ) -> Result<Option<Value>, Error> {
+        let authority = command_actor(actor)?.receipt_authority()?;
         let row = sqlx::query(
-            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+            "SELECT request_hash,operation,actor_id,record_id,authority_json,result_json \
+             FROM command_receipts WHERE command_id=$1 FOR UPDATE",
         )
         .bind(key)
         .fetch_optional(&mut *self.connection)
         .await?;
         let Some(row) = row else { return Ok(None) };
         let saved: String = row.try_get("request_hash")?;
-        if saved != hash {
+        let saved_operation: Option<String> = row.try_get("operation")?;
+        let saved_actor: Option<String> = row.try_get("actor_id")?;
+        let saved_record: Option<String> = row.try_get("record_id")?;
+        let saved_authority: Option<String> = row.try_get("authority_json")?;
+        if !receipt_matches(
+            &saved,
+            hash,
+            saved_operation.as_deref().unwrap_or_default(),
+            operation,
+            saved_actor.as_deref().unwrap_or_default(),
+            actor.command.user_id.as_str(),
+            saved_record.as_deref().unwrap_or_default(),
+            record_id,
+            saved_authority.as_deref(),
+            authority.as_str(),
+        ) {
             return Err(conflict_code(
                 "IDEMPOTENCY_CONFLICT",
                 "This command key belongs to a different request.",
@@ -412,7 +465,7 @@ impl OrganizationPositionRepository for PgOrganizationPosition<'_> {
         Box::pin(async move {
             self.transaction()?;
             let hash = fingerprint(actor, operation, record_id, input)?;
-            self.receipt(key, &hash).await
+            self.receipt(actor, key, operation, record_id, &hash).await
         })
     }
 
@@ -595,5 +648,130 @@ impl OrganizationPositionRepository for PgOrganizationPosition<'_> {
             .await?;
             Ok(result)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::organization_nodes::OrganizationCommand;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+
+    fn actor(user: &str, iam: &str, scope: &str, node: Option<&str>) -> OrganizationCommandActor {
+        OrganizationCommandActor {
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            command: OrganizationCommand {
+                user_id: UserId::new(user).unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+                role: "holding_owner".into(),
+                company_id: CompanyId::new("company-1").unwrap(),
+                branch_id: None,
+                department_id: None,
+                authority: None,
+                iam_json: iam.into(),
+                assignment_scope_kind: scope.into(),
+                assignment_scope_node_id: node.map(Into::into),
+            },
+            modules: Vec::new(),
+            permissions: Vec::new(),
+        }
+    }
+
+    fn input() -> PositionInput {
+        PositionInput {
+            requirements: String::new(),
+            title: "Manager".into(),
+            branch_id: None,
+            department_id: None,
+            level_id: "level-1".into(),
+            reports_to_position_id: None,
+            is_ceo: false,
+            roster_required: None,
+            active: true,
+            expected_version: 0,
+            reason: String::new(),
+        }
+    }
+
+    #[test]
+    fn replay_is_bound_to_persisted_actor_operation_and_authority() {
+        let operation = "organization.position.save";
+        let record = "position-key-1";
+        let saved = actor("user-1", "{}", "holding", None);
+        let narrowed = actor(
+            "user-1",
+            "{\"scope\":\"branch\"}",
+            "branch",
+            Some("branch-1"),
+        );
+        let saved_hash = fingerprint(&saved, operation, record, &input()).unwrap();
+        let narrowed_hash = fingerprint(&narrowed, operation, record, &input()).unwrap();
+        assert_eq!(saved_hash, narrowed_hash);
+        let saved_authority = command_actor(&saved).unwrap().receipt_authority().unwrap();
+        let narrowed_authority = command_actor(&narrowed)
+            .unwrap()
+            .receipt_authority()
+            .unwrap();
+        assert_ne!(saved_authority.as_str(), narrowed_authority.as_str());
+        assert!(!receipt_matches(
+            &saved_hash,
+            &narrowed_hash,
+            operation,
+            operation,
+            "user-1",
+            "user-1",
+            record,
+            record,
+            Some(saved_authority.as_str()),
+            narrowed_authority.as_str(),
+        ));
+        assert!(!receipt_matches(
+            &saved_hash,
+            &saved_hash,
+            operation,
+            operation,
+            "user-1",
+            "user-2",
+            record,
+            record,
+            Some(saved_authority.as_str()),
+            saved_authority.as_str(),
+        ));
+        assert!(!receipt_matches(
+            &saved_hash,
+            &saved_hash,
+            operation,
+            "organization.position.move",
+            "user-1",
+            "user-1",
+            record,
+            record,
+            Some(saved_authority.as_str()),
+            saved_authority.as_str(),
+        ));
+        assert!(!receipt_matches(
+            &saved_hash,
+            &saved_hash,
+            operation,
+            operation,
+            "user-1",
+            "user-1",
+            record,
+            record,
+            None,
+            saved_authority.as_str(),
+        ));
+        assert!(receipt_matches(
+            &saved_hash,
+            &saved_hash,
+            operation,
+            operation,
+            "user-1",
+            "user-1",
+            record,
+            record,
+            Some(saved_authority.as_str()),
+            saved_authority.as_str(),
+        ));
     }
 }

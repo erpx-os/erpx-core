@@ -137,10 +137,7 @@ impl HoldingWorkSourcePreparation for InboxSources {
                 lock_inbox_remaining_sources(preparation.connection()).await?;
                 preparation.bind().await
             } else {
-                drop(
-                    erpx_commercial_server::public::purchases::lock_purchase_read_sources(c)
-                        .await?,
-                );
+                erpx_commercial_server::public::purchases::lock_purchase_read_sources(c).await?;
                 lock_inbox_remaining_sources(c).await
             }
         })

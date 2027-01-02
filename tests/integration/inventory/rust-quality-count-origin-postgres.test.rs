@@ -1,7 +1,8 @@
 //! Actual service join over native-seeded Inventory/Quality owner rows and the
 //! original Workflow receipt. This source does not grant IAM or purchases.
-#[path = "../../support/rust-postgres.rs"]
-mod fixture;
+#[allow(dead_code)]
+#[path = "../../support/finance/review-composition.rs"]
+pub(crate) mod review;
 
 use erpx_inventory_server::public::counts::{
     lock_count_sources, lock_count_transition_guard_sources,
@@ -90,7 +91,7 @@ async fn lock_all(c: &mut PgConnection) {
 }
 #[tokio::test]
 async fn actual_quality_origin_receipt_join_retains_scoped_owner_evidence() {
-    fixture::with_database(3,|pool|async move {
+    review::account::database::with_database(3,|pool|async move {
         setup(&pool).await;
         for (key,variant) in [("good","good"),("missing","missing"),("company","company"),("actor","actor"),("hold","hold"),("count","count"),("command","command"),("operation","operation")] {seed(&pool,key,variant).await;}
         let company=CompanyId::new("company").unwrap();let branch=RecordId::new("branch").unwrap();let other_branch=RecordId::new("other-branch").unwrap();let count=RecordId::new("quality-scrap-good").unwrap();
@@ -267,7 +268,7 @@ async fn finalized_return_count(
 #[tokio::test]
 async fn actual_customer_return_origins_and_finalized_count_actions() {
     use erpx_platform_composition::quality_count_origin::inspect_quality_count_customer_return;
-    fixture::with_database(3,|pool|async move {
+    review::account::database::with_database(3,|pool|async move {
         setup(&pool).await; seed_customer_return(&pool).await;
         seed_return_count(&pool,"plain","quality-return-approval-key-0","plain-product",None).await;
         seed_return_count(&pool,"lot","quality-return-approval-key-1-0-remaining-ancestor","product",Some("lot-existing")).await;
@@ -336,7 +337,7 @@ async fn actual_customer_return_origins_and_finalized_count_actions() {
 
 #[tokio::test]
 async fn quality_return_fences_block_concurrent_allocation_phantoms() {
-    fixture::with_database(3,|pool|async move {
+    review::account::database::with_database(3,|pool|async move {
         setup(&pool).await;seed_customer_return(&pool).await;
         for mutation in [
             "INSERT INTO commerce_return_lot_allocations(id,return_line_id,fulfillment_allocation_id,lot_id,quantity_milli,value_minor,snapshot_quantity_milli,snapshot_value_minor,snapshot_version) VALUES('race-return','lot-return-line','sold-allocation','lot-existing',1,1,1000,1000,1)",
@@ -361,7 +362,7 @@ async fn posted_quality_count_witness_requires_and_retains_all_owner_fences() {
         QualityDispositionCountRequest, inspect_quality_disposition_count,
         lock_quality_disposition_count_sources,
     };
-    fixture::with_database(2, |pool| async move {
+    review::account::database::with_database(2, |pool| async move {
         setup(&pool).await;
         seed(&pool, "fenced", "good").await;
         sqlx::query("UPDATE inventory_counts SET status='posted' WHERE id='quality-scrap-fenced'")
@@ -454,7 +455,7 @@ async fn posted_quality_count_witness_requires_and_retains_all_owner_fences() {
 #[tokio::test]
 async fn direct_quality_origin_retains_large_unicode_image_exactly() {
     use erpx_inventory_server::public::counts::inspect_direct_quality_count_origin;
-    fixture::with_database(3, |pool| async move {
+    review::account::database::with_database(3, |pool| async move {
         setup(&pool).await;
         seed(&pool, "large", "good").await;
         // One field alone exceeds the old synthetic 2 MiB cap; the multibyte

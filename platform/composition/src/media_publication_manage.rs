@@ -196,35 +196,27 @@ struct ProbeContext<'a, E, P> {
 #[cfg(feature = "existing-business")]
 async fn probe<E, P>(
     connection: &mut PgConnection,
-    enrichment: &E,
-    ports: &P,
-    catalogue: &[&str],
-    actor: &PublicationActor,
-    target_type: &str,
-    purpose: &str,
-    target_id: &str,
-    operation: QualityHoldOperation,
-    now: i64,
+    x: &ProbeContext<'_, E, P>,
 ) -> Result<bool, PgTransactionError<BusinessError>>
 where
     E: PublicationDispatchActorPort,
     P: AttachmentDispatcherPorts,
 {
-    let dispatch_actor = enrichment.dispatch_actor(connection, actor, now).await?;
+    let dispatch_actor = x.enrichment.dispatch_actor(connection, x.actor, x.now).await?;
     let result = authorize_attachment_target(
         connection,
-        ports,
+        x.ports,
         &dispatch_actor,
-        target_type,
-        purpose,
-        target_id,
-        operation,
-        now,
-        catalogue,
-        &actor.modules,
+        x.target_type,
+        x.purpose,
+        x.target_id,
+        x.operation,
+        x.now,
+        &x.catalogue,
+        &x.actor.modules,
     )
     .await;
-    map_result(result).map_err(|error| PgTransactionError::Business(error))
+    map_result(result).map_err(PgTransactionError::Business)
 }
 
 /// Read pre-check: holding scope and registry purpose only. Unlike the
@@ -280,19 +272,7 @@ where
             &mut context,
             |connection, context| {
                 Box::pin(async move {
-                    probe(
-                        connection,
-                        context.enrichment,
-                        context.ports,
-                        &context.catalogue,
-                        context.actor,
-                        context.target_type,
-                        context.purpose,
-                        context.target_id,
-                        context.operation,
-                        context.now,
-                    )
-                    .await
+                    probe(connection, context).await
                 })
             },
         )

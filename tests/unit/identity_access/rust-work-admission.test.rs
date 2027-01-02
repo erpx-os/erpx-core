@@ -136,6 +136,15 @@ fn catalogs_and_non_route_destinations_fail_closed() {
 }
 
 #[test]
+fn beta_pos_api_destination_is_admitted_like_sibling_roots() {
+    assert!(beta_destination_allowed("pos", true));
+    assert!(beta_destination_allowed("pos/register", true));
+    assert!(!beta_destination_allowed("pos", false));
+    assert!(!beta_destination_allowed("posx", true));
+    assert!(!beta_destination_allowed("positions", true));
+}
+
+#[test]
 fn route_permission_alternatives_preserve_exact_and_empty_denial() {
     use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
     use std::collections::BTreeSet;
@@ -150,4 +159,167 @@ fn route_permission_alternatives_preserve_exact_and_empty_denial() {
     assert!(!WorkPermissionRequirement::AnyOf(vec![]).is_satisfied_by(&support));
     assert!(!WorkPermissionRequirement::from("records.read").is_satisfied_by(&support));
     assert!(WorkPermissionRequirement::from("records.read").is_satisfied_by(&records));
+}
+
+#[test]
+fn sales_manager_customer_authority_needs_explicit_assignment() {
+    let catalog = work_module_catalog().unwrap();
+    let granted: Vec<&str> = catalog
+        .definitions()
+        .iter()
+        .filter(|d| d.modules.iter().any(|m| m == "customer_authority"))
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(granted, ["sales_manager"]);
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_manager",
+            &[
+                "sales".to_owned(),
+                "customer_authority".to_owned(),
+                "finance".to_owned()
+            ],
+            &[],
+            false,
+        ),
+        ["sales", "customer_authority"]
+    );
+    assert!(!catalog
+        .effective_modules(
+            "sales_manager",
+            &["sales".to_owned()],
+            &["module.customer_authority.read".to_owned()],
+            false,
+        )
+        .iter()
+        .any(|m| m == "customer_authority"));
+    assert!(!catalog
+        .effective_modules(
+            "sales_manager",
+            &[],
+            &["customer_authority.read".to_owned()],
+            false,
+        )
+        .iter()
+        .any(|m| m == "customer_authority"));
+    assert!(!catalog
+        .effective_modules(
+            "sales_operator",
+            &["customer_authority".to_owned()],
+            &[],
+            false,
+        )
+        .iter()
+        .any(|m| m == "customer_authority"));
+    assert!(catalog
+        .effective_modules(
+            "sales_manager",
+            &["customer_authority".to_owned()],
+            &[],
+            true,
+        )
+        .is_empty());
+}
+#[test]
+fn sales_roles_only_ecommerce_via_real_catalog_assigned_intersection() {
+    let catalog = work_module_catalog().unwrap();
+    let granted: Vec<&str> = catalog
+        .definitions()
+        .iter()
+        .filter(|d| d.modules.iter().any(|m| m == "ecommerce"))
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(granted, ["sales_operator", "sales_manager"]);
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_operator",
+            &[
+                "sales".to_owned(),
+                "ecommerce".to_owned(),
+                "finance".to_owned(),
+                "customer_authority".to_owned()
+            ],
+            &["commerce.read".to_owned(), "commerce.sales".to_owned()],
+            false,
+        ),
+        ["sales", "ecommerce"]
+    );
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_manager",
+            &[
+                "ecommerce".to_owned(),
+                "marketing".to_owned(),
+                "finance".to_owned()
+            ],
+            &["commerce.read".to_owned()],
+            false,
+        ),
+        ["ecommerce", "marketing"]
+    );
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_operator",
+            &["sales".to_owned()],
+            &[
+                "commerce.read".to_owned(),
+                "module.ecommerce.read".to_owned()
+            ],
+            false,
+        ),
+        ["sales"]
+    );
+    assert!(catalog
+        .effective_modules(
+            "sales_manager",
+            &[],
+            &[
+                "commerce.read".to_owned(),
+                "module.ecommerce.read".to_owned()
+            ],
+            false,
+        )
+        .is_empty());
+    assert_eq!(
+        catalog.effective_modules(
+            "finance_preparer",
+            &["ecommerce".to_owned(), "finance".to_owned()],
+            &["finance.read".to_owned()],
+            false,
+        ),
+        ["finance"]
+    );
+    assert_eq!(
+        catalog.effective_modules(
+            "purchasing_operator",
+            &["ecommerce".to_owned(), "procurement".to_owned()],
+            &["commerce.read".to_owned()],
+            false,
+        ),
+        ["procurement"]
+    );
+    assert!(catalog
+        .effective_modules(
+            "warehouse_manager",
+            &["ecommerce".to_owned()],
+            &["commerce.read".to_owned()],
+            false,
+        )
+        .is_empty());
+    assert!(catalog
+        .effective_modules(
+            "sales_operator",
+            &["ecommerce".to_owned()],
+            &["commerce.read".to_owned()],
+            true,
+        )
+        .is_empty());
+    assert!(catalog
+        .effective_modules(
+            "sales_manager",
+            &["ecommerce".to_owned()],
+            &["commerce.read".to_owned()],
+            true,
+        )
+        .is_empty());
 }

@@ -32,27 +32,26 @@ use std::{
 // domain: pure types and invariants
 // ---------------------------------------------------------------------------
 
-/// Byte-for-byte the `billingMonth` and route month validation.
 pub fn valid_month(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 7
-        && bytes[0].is_ascii_digit()
-        && bytes[1].is_ascii_digit()
-        && bytes[2].is_ascii_digit()
-        && bytes[3].is_ascii_digit()
-        && bytes[4] == b'-'
-        && bytes[5].is_ascii_digit()
-        && bytes[6].is_ascii_digit()
-        && matches!(bytes[5], b'0' | b'1')
-        && (bytes[5] == b'0' && matches!(bytes[6], b'1'..=b'9')
-            || bytes[5] == b'1' && matches!(bytes[6], b'0'..=b'2'))
+    let chars: Vec<char> = value.chars().collect();
+    chars.len() == 7
+        && chars[0].is_ascii_digit()
+        && chars[1].is_ascii_digit()
+        && chars[2].is_ascii_digit()
+        && chars[3].is_ascii_digit()
+        && chars[4] == '-'
+        && chars[5].is_ascii_digit()
+        && chars[6].is_ascii_digit()
+        && matches!(chars[5], '0' | '1')
+        && (chars[5] == '0' && matches!(chars[6], '1'..='9')
+            || chars[5] == '1' && matches!(chars[6], '0'..='2'))
 }
 
 /// The ERPX management workspace is never a customer billing target.
 pub fn valid_customer_holding(value: &str) -> bool {
     !value.is_empty()
         && value != "h003"
-        && value.len() <= 64
+        && value.chars().count() <= 64
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
@@ -137,8 +136,7 @@ impl TargetPayload {
 // application: query port, no SQL
 // ---------------------------------------------------------------------------
 
-pub type TargetFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type TargetFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 /// Owner reader port. Composition injects the SQLx implementation; unit tests
 /// inject a deterministic probe. No caller SQL reaches this port.
@@ -158,11 +156,7 @@ pub struct ProbePlatformBillingTargetRead<F> {
 
 impl<F> ProbePlatformBillingTargetRead<F>
 where
-    F: for<'a> Fn(
-            &'a HoldingId,
-            &'a str,
-            TimestampMillis,
-        ) -> TargetFuture<'a, TargetPayload>
+    F: for<'a> Fn(&'a HoldingId, &'a str, TimestampMillis) -> TargetFuture<'a, TargetPayload>
         + Send
         + Sync,
 {
@@ -173,11 +167,7 @@ where
 
 impl<F> PlatformBillingTargetRead for ProbePlatformBillingTargetRead<F>
 where
-    F: for<'a> Fn(
-            &'a HoldingId,
-            &'a str,
-            TimestampMillis,
-        ) -> TargetFuture<'a, TargetPayload>
+    F: for<'a> Fn(&'a HoldingId, &'a str, TimestampMillis) -> TargetFuture<'a, TargetPayload>
         + Send
         + Sync,
 {
@@ -355,7 +345,7 @@ fn bounded(body: Value) -> Response {
     response
 }
 
-fn unique_header<'a>(headers: &'a HeaderMap, name: HeaderName) -> Result<Option<&'a str>, BusinessError> {
+fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -408,9 +398,7 @@ async fn target(
     let result = async {
         let host = unique_header(&headers, header::HOST)?
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
-            })?;
+            .ok_or_else(|| BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found."))?;
         if !state.hosts.contains(host) {
             return Err(BusinessError::new(
                 FailureKind::NotFound,
@@ -441,7 +429,9 @@ async fn target(
         let month = match values.get("month") {
             Some(month) if valid_month(month) => month.clone(),
             Some(_) => return Err(invalid_month()),
-            None => crate::domain::forecast_read::billing_month(now.get()).map_err(|_| unavailable())?,
+            None => {
+                crate::domain::forecast_read::billing_month(now.get()).map_err(|_| unavailable())?
+            }
         };
         let payload = state.reader.load(&holding, &month, now).await?;
         Ok::<_, BusinessError>(payload.wire())
@@ -505,16 +495,18 @@ mod tests {
     async fn serve_probe(
         seen: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     ) -> (u16, tokio::task::JoinHandle<()>) {
-        let reader = Arc::new(ProbePlatformBillingTargetRead::new(move |holding, month, _| {
-            let holding = holding.as_str().to_owned();
-            let month = month.to_owned();
-            let seen = seen.clone();
-            let answer = payload(true);
-            Box::pin(async move {
-                seen.lock().unwrap().push((holding, month));
-                Ok::<_, BusinessError>(answer)
-            })
-        }));
+        let reader = Arc::new(ProbePlatformBillingTargetRead::new(
+            move |holding, month, _| {
+                let holding = holding.as_str().to_owned();
+                let month = month.to_owned();
+                let seen = seen.clone();
+                let answer = payload(true);
+                Box::pin(async move {
+                    seen.lock().unwrap().push((holding, month));
+                    Ok::<_, BusinessError>(answer)
+                })
+            },
+        ));
         let router = router_with_reader(vec![HOST.to_owned()], reader);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -541,6 +533,9 @@ mod tests {
         assert!(!valid_month("2026-13"));
         assert!(!valid_month("2026-00"));
         assert!(!valid_month("202611"));
+        assert!(!valid_month("２０２６-１１"));
+        assert!(!valid_month("2026-1ก"));
+        assert!(!valid_month("😀026-11"));
         assert!(valid_customer_holding("h001"));
         assert!(!valid_customer_holding("h003"));
         assert!(!valid_customer_holding("H001"));
@@ -551,7 +546,10 @@ mod tests {
     #[test]
     fn envelope_always_carries_finance_projection() {
         let with = payload(true).wire();
-        assert_eq!(with["data"]["financeProjection"]["invoiceSatang"], json!(1000));
+        assert_eq!(
+            with["data"]["financeProjection"]["invoiceSatang"],
+            json!(1000)
+        );
         let without = payload(false).wire();
         assert!(without["data"]["financeProjection"].is_null());
     }
@@ -603,7 +601,11 @@ mod tests {
         assert_eq!(body["error"]["code"], "INVALID_MONTH");
         let (status, _, body) = http(
             addr,
-            request("holdingId=h001&month=2026-11", "platform_admin", "other.test"),
+            request(
+                "holdingId=h001&month=2026-11",
+                "platform_admin",
+                "other.test",
+            ),
         )
         .await;
         server.abort();

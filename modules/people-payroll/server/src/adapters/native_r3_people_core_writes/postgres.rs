@@ -279,10 +279,23 @@ fn resolve_rate(
         return Some((dated.id.clone(), dated.currency_per_usd.clone(), false));
     }
     let mut by_confirmed = matches.clone();
-    by_confirmed.sort_by(|a, b| b.confirmed_at.cmp(&a.confirmed_at));
+    by_confirmed.sort_by_key(|rate| std::cmp::Reverse(rate.confirmed_at));
     by_confirmed
         .first()
         .map(|rate| (rate.id.clone(), rate.currency_per_usd.clone(), true))
+}
+
+async fn pg_date(
+    connection: &mut PgConnection,
+    text: &str,
+) -> Result<sqlx::types::time::Date, BusinessError> {
+    let row = sqlx::query("SELECT $1::date AS d")
+        .bind(text)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| db_error())?;
+    row.try_get::<sqlx::types::time::Date, _>("d")
+        .map_err(|_| db_error())
 }
 
 fn scale_mismatch(currency: &str, configured: i64) -> BusinessError {
@@ -297,6 +310,17 @@ fn scale_mismatch(currency: &str, configured: i64) -> BusinessError {
 
 pub struct PgCoreWriteStore<'c> {
     connection: &'c mut PgConnection,
+}
+
+struct MoneySnapshot<'a> {
+    company_id: &'a str,
+    source_id: &'a str,
+    amount_kind: &'a str,
+    transaction_date: &'a str,
+    currency: &'a str,
+    required_scale: i64,
+    amount_units: i64,
+    now: i64,
 }
 
 impl<'c> PgCoreWriteStore<'c> {
@@ -327,15 +351,18 @@ impl<'c> PgCoreWriteStore<'c> {
 
     async fn snapshot_money_inner(
         &mut self,
-        company_id: &str,
-        source_id: &str,
-        amount_kind: &str,
-        transaction_date: &str,
-        currency: &str,
-        required_scale: i64,
-        amount_units: i64,
-        now: i64,
+        snapshot: MoneySnapshot<'_>,
     ) -> Result<(), BusinessError> {
+        let MoneySnapshot {
+            company_id,
+            source_id,
+            amount_kind,
+            transaction_date,
+            currency,
+            required_scale,
+            amount_units,
+            now,
+        } = snapshot;
         self.in_transaction()?;
         let company_scale: Option<i64> = sqlx::query(SQL_COMPANY_SCALE)
             .bind(company_id)
@@ -419,7 +446,7 @@ impl<'c> PgCoreWriteStore<'c> {
             .bind("hr_compensation_revision")
             .bind(source_id)
             .bind(amount_kind)
-            .bind(transaction_date)
+            .bind(pg_date(&mut *self.connection, transaction_date).await?)
             .bind(currency)
             .bind(configured as i32)
             .bind(amount_units)
@@ -466,7 +493,9 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
                 Ok(ReceiptRow {
                     record_id: row.try_get("record_id").map_err(|_| db_error())?,
                     request_hash: row.try_get("request_hash").map_err(|_| db_error())?,
-                    result_json: row.try_get("result_json").map_err(|_| db_error())?,
+                    result_json: row
+                        .try_get::<Option<String>, _>("result_json")
+                        .map_err(|_| db_error())?,
                 })
             })
             .transpose()
@@ -741,7 +770,7 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
         now: i64,
     ) -> CoreWriteFuture<'a, ()> {
         Box::pin(async move {
-            self.snapshot_money_inner(
+            self.snapshot_money_inner(MoneySnapshot {
                 company_id,
                 source_id,
                 amount_kind,
@@ -750,7 +779,7 @@ impl CoreWriteStore for PgCoreWriteStore<'_> {
                 required_scale,
                 amount_units,
                 now,
-            )
+            })
             .await
         })
     }
@@ -1573,7 +1602,7 @@ mod tests {
                 .unwrap();
             sqlx::raw_sql(
                 "INSERT INTO staff_levels(id,company_id,code,name,rank,active,version,created_at,updated_at,level_number) VALUES('lvl-1','company','staff','Staff',5,1,1,0,0,5),('lvl-2','company','mgr','Manager',2,1,1,0,0,2);\
-                 INSERT INTO organization_positions(id,company_id,title,level_id,is_ceo,roster_required,active,version,created_at,updated_at) VALUES('pos-1','company','Clerk','lvl-1',0,0,1,1,0,0),('pos-2','company','Manager','lvl-2',0,0,1,1,0,0);\
+                 INSERT INTO organization_positions(id,company_id,title,level_id,is_ceo,roster_required,active,version,created_by,created_at,updated_at) VALUES('pos-1','company','Clerk','lvl-1',0,0,1,1,'user',0,0),('pos-2','company','Manager','lvl-2',0,0,1,1,'user',0,0);\
                  INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,created_by,created_at,updated_at) VALUES('boss-person','boss-user','company','Boss','TH','user',0,0);\
                  INSERT INTO hr_engagements(id,person_id,company_id,position_id,level_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at) VALUES('boss-eng','boss-person','company','pos-2','lvl-2','employee','salaried','active','2026-01-01','Manager','USD','user',0,0);",
             )

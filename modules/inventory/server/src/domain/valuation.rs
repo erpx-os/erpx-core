@@ -176,11 +176,11 @@ pub fn reorder_point_milli(value: &str) -> Result<i64, BusinessError> {
     let whole = parts.next().unwrap_or_default();
     let fraction = parts.next();
     if whole.is_empty()
-        || whole.len() > 12
+        || whole.chars().count() > 12
         || !whole.bytes().all(|b| b.is_ascii_digit())
         || parts.next().is_some()
         || fraction
-            .is_some_and(|f| f.is_empty() || f.len() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|f| f.is_empty() || f.chars().count() > 3 || !f.bytes().all(|b| b.is_ascii_digit()))
     {
         return Err(invalid());
     }
@@ -189,7 +189,7 @@ pub fn reorder_point_milli(value: &str) -> Result<i64, BusinessError> {
     let fraction: i64 = if fraction.is_empty() {
         0
     } else {
-        fraction.parse::<i64>().map_err(|_| invalid())? * 10_i64.pow(3 - fraction.len() as u32)
+        fraction.parse::<i64>().map_err(|_| invalid())? * 10_i64.pow(3 - fraction.chars().count() as u32)
     };
     let quantity = whole * 1000 + fraction;
     if quantity <= 0 {

@@ -13,10 +13,12 @@ const featureRoute =
   'products/admin/ui/src/routes/api/v1/holdings/[holdingSlug]/feature-catalogue/route.ts';
 
 describe('PMS stripe-payments POST and feature-catalogue native owner routes', () => {
-  it('retains only the stripe-payments Next route; feature-catalogue is already native', () => {
-    expect(exists(stripeRoute), stripeRoute).toBe(true);
-    expect(read(stripeRoute)).toContain('createPmsStripePayment');
+  it('retires the stripe-payments Next route; feature-catalogue is already native', () => {
+    expect(exists(stripeRoute), stripeRoute).toBe(false);
     expect(exists(featureRoute), featureRoute).toBe(false);
+    expect(read('modules/pms/server/src/adapters/pms_http.rs')).toContain(
+      'PMS_STRIPE_PAYMENT_UNAVAILABLE',
+    );
   });
 
   it('keeps stripe-payments POST fail-closed until the composition create leg is wired', () => {
@@ -40,7 +42,7 @@ describe('PMS stripe-payments POST and feature-catalogue native owner routes', (
     expect(http).toContain('post(create_stripe_payment_command)');
     expect(http).toContain('parse_create_stripe_payment_command');
     expect(http).toContain('PMS_STRIPE_PAYMENT_UNAVAILABLE');
-    expect(http).toContain('"folio_id"');
+    expect(http).toContain('"guestAccountId"');
     const status = read('modules/pms/server/src/adapters/payment_status_http.rs');
     expect(status).toContain('get(payment_status)');
     expect(read('modules/pms/server/src/public/stripe_payment.rs')).toContain(

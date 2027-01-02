@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers({ host: 'acme.example.test', cookie: 'opaque' })) }));
+vi.mock('@erpx/identity-access-server/public/authorization', () => ({ currentSession: vi.fn(async () => ({ requestHeaders: new Headers({ host: 'acme.example.test', cookie: 'opaque' }) })) }));
 import {
 	createNativeFinanceBankHttpGet,
 	createNativeFinanceBankRead,

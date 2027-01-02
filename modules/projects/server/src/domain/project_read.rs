@@ -13,7 +13,6 @@ use serde::Serialize;
 
 /// One visible project row. The field set mirrors the retained `ProjectRow`
 /// projection consumed by the staff detail route: no extra schema column is
-/// accepted and no owner/member proof field is exposed on the wire.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectRow {
     pub id: String,
@@ -26,6 +25,8 @@ pub struct ProjectRow {
     pub lifecycle_status: String,
     pub version: i64,
     pub updated_at: i64,
+    pub is_owner: bool,
+    pub can_write: bool,
 }
 
 /// Company, user and project identity for one point or milestone read.
@@ -36,6 +37,7 @@ pub struct ProjectReadScope {
     pub company_id: CompanyId,
     pub user_id: String,
     pub project_id: RecordId,
+    pub can_write_records: bool,
 }
 
 impl ProjectReadScope {
@@ -47,8 +49,19 @@ impl ProjectReadScope {
                 .as_str()
                 .to_owned(),
             project_id: RecordId::new(project_id).map_err(|_| scope_invalid())?,
+            can_write_records: false,
         })
     }
+
+    pub fn with_can_write_records(mut self, can_write_records: bool) -> Self {
+        self.can_write_records = can_write_records;
+        self
+    }
+}
+
+pub fn viewer_proof(owner_user_id: &str, user_id: &str, can_write_records: bool) -> (bool, bool) {
+    let is_owner = owner_user_id == user_id;
+    (is_owner, is_owner && can_write_records)
 }
 
 pub fn scope_invalid() -> BusinessError {
@@ -99,8 +112,8 @@ pub fn validate_project_row(
         || !valid_identifier(&row.company_id)
         || !valid_identifier(&row.owner_user_id)
         || row.title.is_empty()
-        || row.title.len() > 200
-        || row.description.len() > 10_000
+        || row.title.chars().count() > 200
+        || row.description.chars().count() > 10_000
         || !matches!(
             row.lifecycle_status.as_str(),
             "active" | "handoff_pending" | "completed" | "cancelled"
@@ -137,6 +150,8 @@ mod tests {
             lifecycle_status: "active".into(),
             version: 1,
             updated_at: 10,
+            is_owner: false,
+            can_write: false,
         }
     }
 
@@ -175,8 +190,29 @@ mod tests {
     }
 
     #[test]
+    fn unicode_title_and_description_bounds_count_scalars() {
+        let company = CompanyId::new("company-1").unwrap();
+        let mut at_limit = row();
+        at_limit.title = "ก".repeat(200);
+        at_limit.description = "ก".repeat(10_000);
+        assert!(validate_project_row(&at_limit, &company, Some("project-1")).is_ok());
+        let mut long_title = row();
+        long_title.title = "ก".repeat(201);
+        assert!(validate_project_row(&long_title, &company, None).is_err());
+        let mut long_description = row();
+        long_description.description = "ก".repeat(10_001);
+        assert!(validate_project_row(&long_description, &company, None).is_err());
+        let mut emoji = row();
+        emoji.title = "😀".repeat(200);
+        assert!(validate_project_row(&emoji, &company, None).is_ok());
+    }
+
+    #[test]
     fn wire_shape_has_exact_project_keys() {
-        let value = serde_json::to_value(row()).unwrap();
+        let mut proof = row();
+        proof.is_owner = true;
+        proof.can_write = true;
+        let value = serde_json::to_value(proof).unwrap();
         assert_eq!(
             value,
             serde_json::json!({
@@ -190,7 +226,26 @@ mod tests {
                 "lifecycle_status": "active",
                 "version": 1,
                 "updated_at": 10,
+                "is_owner": true,
+                "can_write": true,
             })
+        );
+    }
+
+    #[test]
+    fn viewer_proof_follows_owner_and_write_fact() {
+        assert_eq!(viewer_proof("user-1", "user-1", true), (true, true));
+        assert_eq!(viewer_proof("user-1", "user-1", false), (true, false));
+        assert_eq!(viewer_proof("user-1", "user-2", true), (false, false));
+        assert_eq!(viewer_proof("user-1", "user-2", false), (false, false));
+        let scope = ProjectReadScope::new("company-1", "user-1", "project-1")
+            .unwrap()
+            .with_can_write_records(true);
+        assert!(scope.can_write_records);
+        assert!(
+            !ProjectReadScope::new("company-1", "user-1", "project-1")
+                .unwrap()
+                .can_write_records
         );
     }
 }

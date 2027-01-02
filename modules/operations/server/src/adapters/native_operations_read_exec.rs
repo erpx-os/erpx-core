@@ -236,12 +236,14 @@ where
 /// Map one row to a JSON object by column type, in column order. Unknown
 /// types decode as text; a decode failure fails the whole read closed
 /// instead of silently nulling the cell.
-fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+pub(crate) fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
     let mut object = Map::new();
     for (index, column) in row.columns().iter().enumerate() {
         let value = match column.type_info().name() {
             "BOOL" => cell::<bool>(row, index)?.map(Value::Bool),
-            "INT2" | "INT4" | "INT8" => cell::<i64>(row, index)?.map(|v| serde_json::json!(v)),
+            "INT2" => cell::<i16>(row, index)?.map(|v| serde_json::json!(i64::from(v))),
+            "INT4" => cell::<i32>(row, index)?.map(|v| serde_json::json!(i64::from(v))),
+            "INT8" => cell::<i64>(row, index)?.map(|v| serde_json::json!(v)),
             "FLOAT4" | "FLOAT8" | "NUMERIC" => {
                 cell::<f64>(row, index)?.map(|v| serde_json::json!(v))
             }
@@ -420,10 +422,10 @@ fn bounded(body: Value) -> Response {
     response
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -434,8 +436,8 @@ fn unique_header<'a>(
         .transpose()
 }
 
-fn target<'a>(
-    state: &'a OperationsReadExecState,
+fn target(
+    state: &OperationsReadExecState,
     headers: &HeaderMap,
     slug: &str,
 ) -> Result<Arc<dyn OperationsReadExec>, BusinessError> {

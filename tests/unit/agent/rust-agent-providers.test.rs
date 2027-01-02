@@ -51,6 +51,7 @@ struct FailClosed {
     selection: Option<AiSelection>,
     connections: Vec<AiConnection>,
     usage: Vec<AiUsage>,
+    revision_stamp: Option<i64>,
 }
 
 impl Default for FailClosed {
@@ -65,6 +66,7 @@ impl Default for FailClosed {
             selection: None,
             connections: Vec::new(),
             usage: Vec::new(),
+            revision_stamp: None,
         }
     }
 }
@@ -112,10 +114,20 @@ impl AiProviderPorts for FailClosed {
     }
     async fn revision(
         &mut self,
-        _connection: &AiConnection,
-        _active: bool,
+        connection: &AiConnection,
+        active: bool,
     ) -> Result<Option<AiRevision>, Self::Error> {
-        Ok(self.revision.clone())
+        let Some(mut value) = self.revision.clone() else {
+            return Ok(None);
+        };
+        value.revision = self.revision_stamp.unwrap_or_else(|| {
+            if active {
+                connection.active_revision.unwrap_or(value.revision)
+            } else {
+                connection.draft_revision
+            }
+        });
+        Ok(Some(value))
     }
     async fn selection(&mut self) -> Result<Option<AiSelection>, Self::Error> {
         Ok(self.selection.clone())
@@ -388,6 +400,29 @@ async fn select_custom_requires_tested_active_capability() {
     .unwrap();
     assert_eq!(result, json!({"version": 1}));
     assert_eq!(ports.commits, vec!["ai.settings.save"]);
+}
+
+#[tokio::test]
+async fn active_revision_mismatch_returns_unavailable() {
+    let mut ports = FailClosed {
+        connection: Some(connection()),
+        revision: Some(revision()),
+        revision_stamp: Some(99),
+        ..FailClosed::default()
+    };
+    let error = select_ai_providers(
+        &mut ports,
+        &json!({
+            "expectedVersion": 0,
+            "mode": "custom",
+            "textConnectionId": "ai-1",
+        }),
+        "select-key-mismatch",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "AI_REVISION_UNAVAILABLE");
+    assert!(ports.commits.is_empty());
 }
 
 #[tokio::test]

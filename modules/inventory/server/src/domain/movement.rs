@@ -25,6 +25,10 @@ pub struct MovementRow {
 pub const MAX_ROWS: usize = 50;
 pub const MAX_SAFE: i64 = 9_007_199_254_740_991;
 
+pub fn valid_company(value: &str) -> bool {
+    !value.is_empty() && value.chars().count() <= 200
+}
+
 pub fn validate_row(row: MovementRow) -> Result<MovementRow, BusinessError> {
     let bounded = |value: i64| (-MAX_SAFE..=MAX_SAFE).contains(&value);
     if row.id.is_empty()
@@ -44,6 +48,14 @@ pub fn validate_row(row: MovementRow) -> Result<MovementRow, BusinessError> {
     Ok(row)
 }
 
+pub fn not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "INVENTORY_MOVEMENT_NOT_FOUND",
+        "Inventory movement not found in this workspace.",
+    )
+}
+
 pub fn encode_cursor(created_at: i64, id: &str) -> String {
     format!("{created_at}:{id}")
 }
@@ -61,7 +73,7 @@ pub fn parse_cursor(value: &str) -> Result<(i64, String), BusinessError> {
             "Use the cursor from the current movement page.",
         )
     })?;
-    if !(0..=MAX_SAFE).contains(&created_at) || id.is_empty() || id.len() > 200 {
+    if !(0..=MAX_SAFE).contains(&created_at) || id.is_empty() || id.chars().count() > 200 {
         return Err(BusinessError::invalid(
             "INVENTORY_MOVEMENT_CURSOR_INVALID",
             "Use the cursor from the current movement page.",
@@ -83,6 +95,20 @@ mod tests {
         );
         assert_eq!(
             parse_cursor("not-a-cursor").unwrap_err().code,
+            "INVENTORY_MOVEMENT_CURSOR_INVALID"
+        );
+    }
+
+    #[test]
+    fn company_and_cursor_bounds_count_unicode_scalars() {
+        assert!(valid_company(&"ก".repeat(200)));
+        assert!(!valid_company(&"ก".repeat(201)));
+        assert!(!valid_company(""));
+        let at_limit = format!("1:{}", "ก".repeat(200));
+        assert_eq!(parse_cursor(&at_limit).unwrap().1.chars().count(), 200);
+        let over_limit = format!("1:{}", "😀".repeat(201));
+        assert_eq!(
+            parse_cursor(&over_limit).unwrap_err().code,
             "INVENTORY_MOVEMENT_CURSOR_INVALID"
         );
     }

@@ -161,7 +161,7 @@ export function respondToBrandingBrowserMethod(response: ServerResponse, method:
   return true;
 }
 
-const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access'] as const;
+const directHoldingResources = ['leave/calendar', 'people-public-directory', 'customer-reviews/counts', 'finance', 'agents', 'assets', 'maintenance', 'maintenance/plans', 'customer-access', 'procurement-rfqs', 'supplier-bills', 'stock-transit', 'inventory/native-transfer-list/read'] as const;
 export type DirectHoldingResource = (typeof directHoldingResources)[number] | 'attachment-link-withdraw' | 'staff-work' | 'customer-access-private' | 'finance-project-cost-sources' | 'finance-project-cost-sources-private';
 
 function staffWorkPath(path: string): string | null | undefined {
@@ -219,6 +219,10 @@ export function directHoldingResourceRoute(url: string, method?: string) {
     const nativePath = resource === 'customer-access' ? 'customer-access/browser-ingress/root' : resource;
     return { ...route, url: prefix + nativePath + route.url.slice(path.length), holdingSlug, resource };
   }
+  if (path.startsWith(prefix + 'procurement-rfqs/'))
+    return { ...route, holdingSlug, resource: 'procurement-rfqs' as const };
+  if (path.startsWith(prefix + 'stock-transit/'))
+    return { ...route, holdingSlug, resource: 'stock-transit' as const };
   if (path.startsWith(prefix + 'customer-access/'))
     return { ...route, holdingSlug, resource: 'customer-access-private' as const };
 }
@@ -257,7 +261,9 @@ export function respondToDirectHoldingResourceMethod(res: ServerResponse, method
     return true;
   }
   const allowsPost = resource === 'agents' || resource === 'staff-work' ||
-    resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access';
+    resource === 'maintenance' || resource === 'maintenance/plans' || resource === 'customer-access' ||
+    resource === 'procurement-rfqs' || resource === 'supplier-bills' || resource === 'stock-transit' ||
+    resource === 'inventory/native-transfer-list/read';
   if (method === 'GET' || method === 'HEAD' || (allowsPost && method === 'POST')) return false;
   if (resource !== 'leave/calendar') {
     if (method === 'OPTIONS') res.writeHead(204, { Allow: allowsPost ? 'GET, HEAD, OPTIONS, POST' : 'GET, HEAD, OPTIONS' });
@@ -304,6 +310,206 @@ export function isHoldingHandoverAckPath(url: string, holdingSlug: string): bool
 
 export function isHoldingRequestPreviewPath(url: string, holdingSlug: string): boolean {
   return url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/requests/preview`;
+}
+
+export function financeReportsCompanyPagePath(url: string): boolean {
+  return url.split('?', 1)[0] === '/holdings/acme/finance/reports/company';
+}
+
+export function financeReportsCompanyPageSlug(url: string): string | null {
+  const segments = url.split('?', 1)[0]!.split('/');
+  if (segments.length !== 6) return null;
+  const [empty, holdings, slug, finance, reports, company] = segments;
+  if (empty !== '' || holdings !== 'holdings' || finance !== 'finance' ||
+      reports !== 'reports' || company !== 'company') return null;
+  return slug && /^[a-z0-9_-]{1,128}$/.test(slug) ? slug : null;
+}
+
+export function isFinanceReportsCompanyShortPath(url: string): boolean {
+  return url.split('?', 1)[0] === '/finance/reports/company';
+}
+
+export type FinanceReportsCompanyRoute = {
+  kind: 'finance-reports-company';
+  holdingSlug: string;
+  alias: 'scoped' | 'short';
+  url: string;
+};
+
+export function financeReportsCompanyRoute(input: {
+  url: string;
+  holdingSlug: string | undefined;
+  env: Readonly<Record<string, string | undefined>>;
+}): FinanceReportsCompanyRoute | undefined {
+  if (input.env.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY !== 'enabled') return;
+  if (!input.holdingSlug) return;
+  const slug = financeReportsCompanyPageSlug(input.url);
+  if (slug !== null) {
+    if (slug !== input.holdingSlug) return;
+    return { kind: 'finance-reports-company', holdingSlug: input.holdingSlug, alias: 'scoped', url: input.url };
+  }
+  if (!isFinanceReportsCompanyShortPath(input.url)) return;
+  const path = input.url.split('?', 1)[0]!;
+  return { kind: 'finance-reports-company', holdingSlug: input.holdingSlug, alias: 'short',
+    url: `/holdings/${input.holdingSlug}/finance/reports/company${input.url.slice(path.length)}` };
+}
+
+function financeSalesReceipt(url: string): { slug: string; detail: boolean } | null {
+  const path = url.split('?', 1)[0]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return null;
+  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  const segments = path.split('/');
+  if (segments.length !== 7 && segments.length !== 8) return null;
+  const [empty, holdings, slug, finance, documents, sales, receipts, id] = segments;
+  if (empty !== '' || holdings !== 'holdings' || finance !== 'finance' ||
+      documents !== 'documents' || sales !== 'sales' || receipts !== 'receipts') return null;
+  if (!slug || !/^[a-z0-9_-]{1,128}$/.test(slug)) return null;
+  if (segments.length === 7) return { slug, detail: false };
+  if (!id || id.length > 128 || id === '.' || id === '..') return null;
+  if (!/^[A-Za-z0-9\-_.:]+$/.test(id)) return null;
+  return { slug, detail: true };
+}
+
+function financeSalesReceiptScopedListSlug(url: string): string | null {
+  const path = url.split('?', 1)[0]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return null;
+  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  const segments = path.split('/');
+  const valid = (segment: string | undefined): segment is string => !!segment && /^[a-z0-9_-]{1,128}$/.test(segment);
+  if (segments[0] !== '' || segments[1] !== 'holdings' || !valid(segments[2])) return null;
+  let index = 3;
+  if (segments[index] === 'branches') {
+    if (!valid(segments[index + 1])) return null;
+    index += 2;
+    if (segments[index] === 'departments') {
+      if (!valid(segments[index + 1])) return null;
+      index += 2;
+    }
+  } else if (segments[index] === 'departments') {
+    if (!valid(segments[index + 1])) return null;
+    index += 2;
+  }
+  const tail = segments.slice(index);
+  if (tail.length === 4 && tail[0] === 'finance' && tail[1] === 'documents' && tail[2] === 'sales' && tail[3] === 'receipts')
+    return segments[2]!;
+  return null;
+}
+
+function financeSalesReceiptScopedDetailSlug(url: string): string | null {
+  const path = url.split('?', 1)[0]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return null;
+  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  const segments = path.split('/');
+  const valid = (segment: string | undefined): segment is string => !!segment && /^[a-z0-9_-]{1,128}$/.test(segment);
+  if (segments[0] !== '' || segments[1] !== 'holdings' || !valid(segments[2])) return null;
+  let index = 3;
+  if (segments[index] === 'branches') {
+    if (!valid(segments[index + 1])) return null;
+    index += 2;
+    if (segments[index] === 'departments') {
+      if (!valid(segments[index + 1])) return null;
+      index += 2;
+    }
+  } else if (segments[index] === 'departments') {
+    if (!valid(segments[index + 1])) return null;
+    index += 2;
+  } else {
+    return null;
+  }
+  const tail = segments.slice(index);
+  if (tail.length !== 5 || tail[0] !== 'finance' || tail[1] !== 'documents' || tail[2] !== 'sales' || tail[3] !== 'receipts') return null;
+  const id = tail[4]!;
+  if (!id || id.length > 128 || id === '.' || id === '..') return null;
+  if (!/^[A-Za-z0-9\-_.:]+$/.test(id)) return null;
+  return segments[2]!;
+}
+
+export function financeSalesReceiptPagePath(url: string): boolean {
+  const receipt = financeSalesReceipt(url);
+  return (!!receipt?.detail && receipt.slug === 'acme') || financeSalesReceiptScopedDetailSlug(url) === 'acme';
+}
+
+export function financeSalesReceiptSlug(url: string): string | null {
+  return financeSalesReceipt(url)?.slug ?? financeSalesReceiptScopedDetailSlug(url);
+}
+
+export function financeSalesReceiptListSlug(url: string): string | null {
+  const receipt = financeSalesReceipt(url);
+  if (receipt) return receipt.detail ? null : receipt.slug;
+  return financeSalesReceiptScopedListSlug(url);
+}
+
+export function isFinanceSalesReceiptListShortPath(url: string): boolean {
+  return url.split('?', 1)[0] === '/finance/documents/sales/receipts';
+}
+
+export type FinanceSalesReceiptListRoute = {
+  kind: 'finance-sales-receipt-list';
+  holdingSlug: string;
+  alias: 'scoped' | 'short';
+  url: string;
+};
+
+export function financeSalesReceiptListRoute(input: {
+  url: string;
+  holdingSlug: string | undefined;
+  env: Readonly<Record<string, string | undefined>>;
+}): FinanceSalesReceiptListRoute | undefined {
+  if (input.env.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST !== 'enabled') return;
+  if (!input.holdingSlug) return;
+  const slug = financeSalesReceiptListSlug(input.url);
+  if (slug !== null) {
+    if (slug !== input.holdingSlug) return;
+    return { kind: 'finance-sales-receipt-list', holdingSlug: input.holdingSlug, alias: 'scoped', url: input.url };
+  }
+  if (!isFinanceSalesReceiptListShortPath(input.url)) return;
+  const path = input.url.split('?', 1)[0]!;
+  return { kind: 'finance-sales-receipt-list', holdingSlug: input.holdingSlug, alias: 'short',
+    url: `/holdings/${input.holdingSlug}/finance/documents/sales/receipts${input.url.slice(path.length)}` };
+}
+
+export function marketingLandingPageSlug(url: string): string | null {
+  const path = url.split('?', 1)[0]!;
+  if (path.includes('%') || path.includes('\\') || /[\x00-\x1f\x7f]/.test(path)) return null;
+  const parts = path.split('/');
+  if (parts.some(segment => segment === '.' || segment === '..')) return null;
+  const valid = (segment: string | undefined): segment is string => !!segment && /^[a-z0-9_-]{1,128}$/.test(segment);
+  if (parts[0] !== '' || parts[1] !== 'holdings' || !valid(parts[2])) return null;
+  let index = 3;
+  if (parts[index] === 'branches') {
+    if (!valid(parts[index + 1])) return null;
+    index += 2;
+    if (parts[index] === 'departments') {
+      if (!valid(parts[index + 1])) return null;
+      index += 2;
+    }
+  } else if (parts[index] === 'departments') {
+    if (!valid(parts[index + 1])) return null;
+    index += 2;
+  }
+  if (parts[index] === '@record') index += 1;
+  const tail = parts.slice(index);
+  if (tail.length === 1 && tail[0] === 'marketing') return parts[2]!;
+  if (tail.length === 2 && tail[0] === 'customers-sales' && tail[1] === 'marketing') return parts[2]!;
+  return null;
 }
 
 export function isHoldingMemberProfilePath(url: string, holdingSlug: string): boolean {
@@ -380,7 +586,7 @@ export function respondToPostOnlyMethod(response: ServerResponse, method?: strin
   return true;
 }
 
-export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | undefined {
+export function holdingNativeCutoverPath(url: string, holdingSlug: string, method: string | undefined): "records" | "record-action" | "routine-templates" | "routine-schedules" | "routine-command" | "native-private-read" | "quality-read" | "quality-command" | "quality-missing" | "plugins" | "social" | "navigation-command" | "quotation-summary" | "commerce-order-transition" | "commerce-order-reservations" | "commerce-order-create" | "commerce-order-update" | "commerce-order-fulfill" | "commerce-sales-service-products" | "commerce-posting-setup" | "manufacturing-posting-setup" | "company-selection" | "assignment-selection" | "request-preview" | "handover-ack" | "supplier-bill-policy" | "guided-intake" | "member-profile" | "member-profile-view" | "crm-command" | undefined {
   const [path] = url.split("?", 1);
   const prefix = `/api/v1/holdings/${holdingSlug}/`;
   if (!path?.startsWith(prefix)) return;
@@ -393,6 +599,7 @@ export function holdingNativeCutoverPath(url: string, holdingSlug: string, metho
   if (isHoldingHandoverAckPath(url, holdingSlug) && readWrite.includes(method ?? "")) return "handover-ack";
   if (method === "POST" && isHoldingCompanySelectionPath(url, holdingSlug)) return "company-selection";
   if (isHoldingAssignmentSelectionPath(url, holdingSlug) && ["GET", "HEAD", "POST"].includes(method ?? "")) return "assignment-selection";
+  if (owner === "crm" && method === "POST") return "crm-command";
   if (owner === "commerce" && segment === "pending-quotations" && tail.length === 0 && ["GET", "HEAD"].includes(method ?? "")) return "quotation-summary";
   if (owner === "commerce" && segment === "sales-service-products" && tail.length === 0 && ["GET", "HEAD", "POST"].includes(method ?? "")) return "commerce-sales-service-products";
   if (owner === "commerce" && segment === "orders" && method === "POST" && tail.length === 2 && tail[1] === "transition") {

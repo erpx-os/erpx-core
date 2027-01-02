@@ -84,7 +84,7 @@ impl AccountSecurity {
         input: RevokeSecurity,
         key: String,
     ) -> Result<RevokedSecurity, BusinessError> {
-        if !(8..=128).contains(&key.len())
+        if !(8..=128).contains(&key.chars().count())
             || !key
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))

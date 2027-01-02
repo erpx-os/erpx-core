@@ -4,6 +4,10 @@
 //! and branch headers, a strict JSON envelope and business-error mapping. The
 //! pool-backed owner reader owns the SQL, the projection and the response row.
 
+use crate::adapters::actor_context::{
+    PosActorContext, PosActorContextPort, deny_actor, require_branch_header,
+    require_company_header, resolve_actor,
+};
 use crate::adapters::native_lane_25::application::{
     PosEvidenceReader, read, read_day_closes, read_detail,
 };
@@ -17,12 +21,10 @@ use erpx_platform_runtime_server::public::http_support::{
     body::to_bytes, header, routing::post, serde_json,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
 
-const CONTEXT_COMPANY: &str = "x-erpx-context-company";
-const WORKSPACE_BRANCH: &str = "x-erpx-workspace-branch";
 const MAX_BODY_BYTES: usize = 16 * 1024;
 
 pub struct LaneTarget {
@@ -62,6 +64,7 @@ struct DetailBody {
 
 struct LaneState {
     targets: BTreeMap<(String, String), Arc<dyn PosEvidenceReader>>,
+    actor: Arc<dyn PosActorContextPort>,
 }
 
 fn missing() -> BusinessError {
@@ -85,19 +88,10 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
-fn valid_id(value: &str) -> bool {
-    RecordId::new(value).is_ok()
-        && !value.is_empty()
-        && value.len() <= 200
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -148,8 +142,9 @@ impl LaneState {
     /// One reader per registered Holding target, keyed by `(host, slug)`.
     /// Each entry carries its own pool-backed reader, so Holdings never share
     /// a database connection pool.
-    fn with_readers(
+    fn with_readers_and_actor(
         entries: Vec<(LaneTarget, Arc<dyn PosEvidenceReader>)>,
+        actor: Arc<dyn PosActorContextPort>,
     ) -> Result<Self, BusinessError> {
         let mut configured = BTreeMap::new();
         for (target, reader) in entries {
@@ -170,26 +165,58 @@ impl LaneState {
         }
         Ok(Self {
             targets: configured,
+            actor,
         })
     }
 
-    /// Shared-reader form retained for the single-reader tests.
     #[cfg(test)]
     fn new(
         reader: Arc<dyn PosEvidenceReader>,
         targets: Vec<LaneTarget>,
     ) -> Result<Self, BusinessError> {
-        Self::with_readers(
+        Self::with_readers_and_actor(
             targets
                 .into_iter()
                 .map(|target| (target, reader.clone()))
                 .collect(),
+            Arc::new(crate::adapters::actor_context::StaticPosActorContext(
+                PosActorContext::new(
+                    "user-1",
+                    "assignment-1",
+                    "co",
+                    Some("br"),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    false,
+                    false,
+                    false,
+                ),
+            )),
         )
     }
 
     #[cfg(test)]
     fn reader_for(&self, host: &str, slug: &str) -> Option<&Arc<dyn PosEvidenceReader>> {
         self.targets.get(&(host.to_owned(), slug.to_owned()))
+    }
+
+    async fn scoped(
+        &self,
+        headers: &HeaderMap,
+        slug: &str,
+    ) -> Result<(&Arc<dyn PosEvidenceReader>, PosActorContext), BusinessError> {
+        let host = unique_header(headers, header::HOST.as_str())?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(missing)?;
+        let actor = resolve_actor(self.actor.as_ref(), host, slug, headers).await?;
+        let reader = self
+            .targets
+            .get(&(host.to_owned(), slug.to_owned()))
+            .ok_or_else(missing)?;
+        require_company_header(&actor, headers)?;
+        require_branch_header(&actor, headers)?;
+        Ok((reader, actor))
     }
 
     async fn search(
@@ -210,26 +237,14 @@ impl LaneState {
         slug: &str,
         body: &[u8],
     ) -> Result<Vec<serde_json::Value>, BusinessError> {
-        let host = unique_header(headers, header::HOST.as_str())?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(missing)?;
-        let reader = self
-            .targets
-            .get(&(host.to_owned(), slug.to_owned()))
-            .ok_or_else(missing)?;
-        let company = unique_header(headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
-        let branch = unique_header(headers, WORKSPACE_BRANCH)?
-            .filter(|value| !value.is_empty() && valid_id(value))
-            .map(str::to_owned);
+        let (reader, actor) = self.scoped(headers, slug).await?;
         if body.len() > MAX_BODY_BYTES {
             return Err(invalid());
         }
         let parsed: SearchBody = serde_json::from_slice(body).map_err(|_| invalid())?;
         let query = EvidenceQuery {
-            company: company.to_owned(),
-            branch,
+            company: actor.company_id.clone(),
+            branch: actor.branch_id.clone(),
             metric: parsed.metric,
             from: parsed.from,
             to: parsed.to,
@@ -261,26 +276,14 @@ impl LaneState {
         slug: &str,
         body: &[u8],
     ) -> Result<Option<serde_json::Value>, BusinessError> {
-        let host = unique_header(headers, header::HOST.as_str())?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(missing)?;
-        let reader = self
-            .targets
-            .get(&(host.to_owned(), slug.to_owned()))
-            .ok_or_else(missing)?;
-        let company = unique_header(headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
-        let branch = unique_header(headers, WORKSPACE_BRANCH)?
-            .filter(|value| !value.is_empty() && valid_id(value))
-            .map(str::to_owned);
+        let (reader, actor) = self.scoped(headers, slug).await?;
         if body.len() > MAX_BODY_BYTES {
             return Err(invalid());
         }
         let parsed: DetailBody = serde_json::from_slice(body).map_err(|_| invalid())?;
         let query = EvidenceDetailQuery {
-            company: company.to_owned(),
-            branch,
+            company: actor.company_id.clone(),
+            branch: actor.branch_id.clone(),
             kind: parsed.kind,
             id: parsed.id,
             from: parsed.from,
@@ -307,22 +310,10 @@ impl LaneState {
         headers: &HeaderMap,
         slug: &str,
     ) -> Result<Vec<serde_json::Value>, BusinessError> {
-        let host = unique_header(headers, header::HOST.as_str())?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(missing)?;
-        let reader = self
-            .targets
-            .get(&(host.to_owned(), slug.to_owned()))
-            .ok_or_else(missing)?;
-        let company = unique_header(headers, CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(invalid)?;
-        let branch = unique_header(headers, WORKSPACE_BRANCH)?
-            .filter(|value| !value.is_empty() && valid_id(value))
-            .map(str::to_owned);
+        let (reader, actor) = self.scoped(headers, slug).await?;
         let query = DayClosesQuery {
-            company: company.to_owned(),
-            branch,
+            company: actor.company_id.clone(),
+            branch: actor.branch_id.clone(),
         };
         validate_day_closes(&query)?;
         let rows = read_day_closes(reader.as_ref(), &query).await?;
@@ -339,14 +330,18 @@ async fn day_closes(
     state.day_closes(&headers, &slug).await
 }
 
-/// Build the native read router with a single pool shared by every target.
-/// The lead mounts it; no composition edit is needed and no SQL or business rule
-/// is added to TypeScript.
 pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, BusinessError> {
     router_with_reader(Arc::new(PgEvidenceReader::new(pool)), targets)
 }
 
-/// Router over one injected owner reader, kept for single-reader tests.
+pub fn router_with_actor(
+    pool: DatabasePool,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_reader_and_actor(Arc::new(PgEvidenceReader::new(pool)), targets, actor)
+}
+
 pub fn router_with_reader(
     reader: Arc<dyn PosEvidenceReader>,
     targets: Vec<LaneTarget>,
@@ -359,10 +354,20 @@ pub fn router_with_reader(
     )
 }
 
-/// Router over one owner reader per registered Holding target. Composition
-/// supplies a distinct `DatabasePool` for each Holding; each entry becomes its
-/// own `PgEvidenceReader` and is keyed by `(host, holding_slug)` in the state
-/// map. This is the per-holding constructor the lead mounts.
+pub fn router_with_reader_and_actor(
+    reader: Arc<dyn PosEvidenceReader>,
+    targets: Vec<LaneTarget>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|target| (target, reader.clone()))
+            .collect(),
+        actor,
+    )
+}
+
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
@@ -379,10 +384,33 @@ pub fn router_for_holdings(
     )
 }
 
-/// Injection path for the per-target map, used by `router_for_holdings` and by
-/// the two-target isolation test. No pool or SQL is created here.
+pub fn router_for_holdings_with_actor(
+    targets: Vec<(LaneTarget, DatabasePool)>,
+    actor: Arc<dyn PosActorContextPort>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(
+        targets
+            .into_iter()
+            .map(|(target, pool)| {
+                (
+                    target,
+                    Arc::new(PgEvidenceReader::new(pool)) as Arc<dyn PosEvidenceReader>,
+                )
+            })
+            .collect(),
+        actor,
+    )
+}
+
 pub fn router_with_readers(
     entries: Vec<(LaneTarget, Arc<dyn PosEvidenceReader>)>,
+) -> Result<Router, BusinessError> {
+    router_with_readers_and_actor(entries, deny_actor())
+}
+
+pub fn router_with_readers_and_actor(
+    entries: Vec<(LaneTarget, Arc<dyn PosEvidenceReader>)>,
+    actor: Arc<dyn PosActorContextPort>,
 ) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
@@ -397,7 +425,9 @@ pub fn router_with_readers(
             "/api/v1/holdings/{holding_slug}/pos/day-closes",
             post(day_closes),
         )
-        .with_state(Arc::new(LaneState::with_readers(entries)?)))
+        .with_state(Arc::new(LaneState::with_readers_and_actor(
+            entries, actor,
+        )?)))
 }
 
 async fn detail(
@@ -429,6 +459,7 @@ async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::actor_context::{CONTEXT_COMPANY, StaticPosActorContext};
     use crate::adapters::native_lane_25::application::EvidenceFuture;
     use crate::adapters::native_lane_25::domain::{EvidenceRow, ROW_KEYS};
     use std::{future::Future, task::{Context, Poll, Waker}};
@@ -518,6 +549,27 @@ mod tests {
         headers
     }
 
+    fn test_actor() -> Arc<dyn PosActorContextPort> {
+        Arc::new(StaticPosActorContext(PosActorContext::new(
+            "user-1",
+            "assignment-1",
+            "co",
+            Some("br"),
+            None,
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
+            false,
+        )))
+    }
+
+    fn wrong_company() -> HeaderMap {
+        let mut headers = headers();
+        headers.insert(CONTEXT_COMPANY, "other-co".parse().unwrap());
+        headers
+    }
+
     fn body() -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
             "metric":"pos-sales","from":"2026-01-01","to":"2026-01-31",
@@ -561,12 +613,14 @@ mod tests {
     }
 
     #[test]
-    fn missing_company_and_unknown_target_fail_closed() {
+    fn mismatched_company_header_and_unknown_target_fail_closed() {
         let state = state(false);
         let mut no_company = headers();
         no_company.remove(CONTEXT_COMPANY);
         let response = block_on(state.search(&no_company, "acme", &body()));
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = block_on(state.search(&wrong_company(), "acme", &body()));
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
         let response = block_on(state.search(&headers(), "other", &body()));
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
@@ -591,22 +645,25 @@ mod tests {
         ];
         // The router constructor uses this same per-target injection path.
         assert!(router_with_readers(entries).is_ok());
-        let state = LaneState::with_readers(vec![
-            (
-                LaneTarget {
-                    host: "north.example.com".into(),
-                    holding_slug: "north".into(),
-                },
-                Arc::new(Tagged("north")) as Arc<dyn PosEvidenceReader>,
-            ),
-            (
-                LaneTarget {
-                    host: "acme.example.com".into(),
-                    holding_slug: "acme".into(),
-                },
-                Arc::new(Tagged("acme")) as Arc<dyn PosEvidenceReader>,
-            ),
-        ])
+        let state = LaneState::with_readers_and_actor(
+            vec![
+                (
+                    LaneTarget {
+                        host: "north.example.com".into(),
+                        holding_slug: "north".into(),
+                    },
+                    Arc::new(Tagged("north")) as Arc<dyn PosEvidenceReader>,
+                ),
+                (
+                    LaneTarget {
+                        host: "acme.example.com".into(),
+                        holding_slug: "acme".into(),
+                    },
+                    Arc::new(Tagged("acme")) as Arc<dyn PosEvidenceReader>,
+                ),
+            ],
+            test_actor(),
+        )
         .unwrap();
         let north = state.reader_for("north.example.com", "north").unwrap();
         let acme = state.reader_for("acme.example.com", "acme").unwrap();
@@ -698,13 +755,16 @@ mod tests {
     }
 
     fn detail_state(fails: bool) -> LaneState {
-        LaneState::with_readers(vec![(
-            LaneTarget {
-                host: "acme.example.com".into(),
-                holding_slug: "acme".into(),
-            },
-            Arc::new(DetailFake(fails)) as Arc<dyn PosEvidenceReader>,
-        )])
+        LaneState::with_readers_and_actor(
+            vec![(
+                LaneTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                Arc::new(DetailFake(fails)) as Arc<dyn PosEvidenceReader>,
+            )],
+            test_actor(),
+        )
         .unwrap()
     }
 
@@ -731,11 +791,9 @@ mod tests {
     #[test]
     fn detail_route_fails_closed_on_bad_scope_kind_and_reader_error() {
         let state = detail_state(false);
-        let mut no_company = headers();
-        no_company.remove(CONTEXT_COMPANY);
         assert_eq!(
-            block_on(state.detail(&no_company, "acme", &detail_body("refund"))).status(),
-            StatusCode::UNPROCESSABLE_ENTITY
+            block_on(state.detail(&wrong_company(), "acme", &detail_body("refund"))).status(),
+            StatusCode::FORBIDDEN
         );
         assert_eq!(
             block_on(state.detail(&headers(), "other", &detail_body("refund"))).status(),
@@ -788,13 +846,16 @@ mod tests {
     }
 
     fn day_closes_state(fails: bool) -> LaneState {
-        LaneState::with_readers(vec![(
-            LaneTarget {
-                host: "acme.example.com".into(),
-                holding_slug: "acme".into(),
-            },
-            Arc::new(DayClosesFake(fails)) as Arc<dyn PosEvidenceReader>,
-        )])
+        LaneState::with_readers_and_actor(
+            vec![(
+                LaneTarget {
+                    host: "acme.example.com".into(),
+                    holding_slug: "acme".into(),
+                },
+                Arc::new(DayClosesFake(fails)) as Arc<dyn PosEvidenceReader>,
+            )],
+            test_actor(),
+        )
         .unwrap()
     }
 
@@ -814,11 +875,9 @@ mod tests {
     #[test]
     fn day_closes_route_fails_closed_on_bad_scope_and_reader_error() {
         let state = day_closes_state(false);
-        let mut no_company = headers();
-        no_company.remove(CONTEXT_COMPANY);
         assert_eq!(
-            block_on(state.day_closes(&no_company, "acme")).status(),
-            StatusCode::UNPROCESSABLE_ENTITY
+            block_on(state.day_closes(&wrong_company(), "acme")).status(),
+            StatusCode::FORBIDDEN
         );
         assert_eq!(
             block_on(state.day_closes(&headers(), "other")).status(),

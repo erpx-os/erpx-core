@@ -160,7 +160,7 @@ describe('quality final canonical head audit', () => {
     expect(registry).not.toContain('SELECT ${projection}');
     expect(registry).not.toContain('caller_sql');
     const http = read('adapters/quality_http.rs');
-    expect(http).toContain('native_quality_read_sql::plan_statement(kind)');
+    expect(http).toContain('native_quality_read_sql::read_plan_statement(&kind)');
     expect(http).toContain('values.len() != plan.bind_count');
     // A head taking arbitrary projection/FROM/tail fragments is not an
     // allow-listed kind, and native transport is async HTTP, so it cannot
@@ -197,10 +197,10 @@ const kinds = [
   { kind: 'quality_rd_calendar_quality_facts_open', const: 'RD_CALENDAR_QUALITY_FACTS_OPEN', binds: 14, digest: 'a9f68806a94d73bd8346040be758e06c707f16533d2d0f1c14b2466b8e30d479' },
   { kind: 'quality_rd_calendar_quality_facts_enforced', const: 'RD_CALENDAR_QUALITY_FACTS_ENFORCED', binds: 17, digest: '2d7b85d4db77cbcd32bb978f0442306ce4aa094c46354c2cac0dbb270873a86f' },
   { kind: 'quality_rd_supply_package_obligations', const: 'RD_SUPPLY_PACKAGE_OBLIGATIONS', binds: 2, digest: '64542736679ae3e82a214d67cf3154e369808fae4ad1724e316719351a6ea53f' },
-  { kind: 'quality_rd_attachment_read_current_scope_plain', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN', binds: 19, digest: '16f054a1c0db37ea50c4c715ba46a251787b26e2117013213363c2b56bb3fedb' },
-  { kind: 'quality_rd_attachment_read_current_scope_authority', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY', binds: 25, digest: '044ee8ff82d257d4f002404f5109ea827d842747a4b5b41dcee1d14423097291' },
-  { kind: 'quality_rd_attachment_read_current_scope_hrseat', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT', binds: 23, digest: '0c383ccf8c99b7d313f8d825d52b1e3eadf52122ead5f488a7cabd366a03dfb8' },
-  { kind: 'quality_rd_attachment_read_current_scope_authority_hrseat', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT', binds: 29, digest: '5eb5a14399822e0f2639ff17ed809b9265852538abc01d3dd9dc2dc0ec478149' },
+  { kind: 'quality_rd_attachment_read_current_scope_plain', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_PLAIN', binds: 19, digest: 'c04f56d9ccdfd65708f99f1e1de246208c7972b691e9767e956442b560c525d6' },
+  { kind: 'quality_rd_attachment_read_current_scope_authority', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY', binds: 25, digest: '9cb46f1888330452c5faf4f3a33f423c172c84658ac40f67ac3e900294fa9c25' },
+  { kind: 'quality_rd_attachment_read_current_scope_hrseat', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_HRSEAT', binds: 23, digest: '9154112477ccadd77d8b7fd5931258f810f36ebbcefdceef849a2c8c3ad2bc7b' },
+  { kind: 'quality_rd_attachment_read_current_scope_authority_hrseat', const: 'RD_ATTACHMENT_READ_CURRENT_SCOPE_AUTHORITY_HRSEAT', binds: 29, digest: 'e9a17b05d89153f6b6b76b0bd27e0cc27467cb56e04681d572a2e6ab877a5147' },
   { kind: 'quality_rd_attachment_spec_version_step', const: 'RD_ATTACHMENT_SPEC_VERSION_STEP', binds: 3, digest: 'ac2a7beb4f0aea64f72079d633dfefef6b69aeb1e7860647b043053f1c0b8063' },
   { kind: 'quality_rd_attachment_purchase_guard_hold_inspect', const: 'RD_ATTACHMENT_PURCHASE_GUARD_HOLD_INSPECT', binds: 12, digest: '8750bb1237191d3850041ab57a3aed07ba2762be663500f1b2709322c6c6ab99' },
   { kind: 'quality_rd_attachment_purchase_guard_hold_release', const: 'RD_ATTACHMENT_PURCHASE_GUARD_HOLD_RELEASE', binds: 12, digest: '1c90e91fd25208753c4124ed9c92b6d7640d1396bbba4de323207cf71b1fddb3' },

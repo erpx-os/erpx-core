@@ -30,6 +30,12 @@ pub struct AckTarget {
     pub company_id: String,
 }
 
+pub type AckConfiguredTarget = (
+    AckTarget,
+    Arc<dyn HandoverAckRead>,
+    Arc<dyn HandoverPostSource>,
+);
+
 struct AckState {
     company_id: String,
     handler: HandoverAckHandler,
@@ -59,7 +65,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -117,7 +123,7 @@ fn bounded(body: serde_json::Value) -> Response {
 }
 
 pub fn configured(
-    targets: Vec<(AckTarget, Arc<dyn HandoverAckRead>, Arc<dyn HandoverPostSource>)>,
+    targets: Vec<AckConfiguredTarget>,
 ) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader, posts) in targets {

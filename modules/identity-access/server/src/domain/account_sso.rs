@@ -1,4 +1,4 @@
-use super::account_auth::{AccountPolicy, AccountSession, HoldingOrigin, SESSION_LIFETIME_MS};
+use super::account_auth::{AccountPolicy, AccountSession, SESSION_LIFETIME_MS};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use url::Url;
 
@@ -12,7 +12,7 @@ pub fn rejected_sso() -> BusinessError {
     )
 }
 fn wire_secret(value: &str) -> bool {
-    value.len() == 43
+    value.chars().count() == 43
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
@@ -47,7 +47,7 @@ impl SsoDigest {
 pub struct SsoTransactionId(String);
 impl SsoTransactionId {
     pub fn new(value: String) -> Result<Self, BusinessError> {
-        if value.len() != 36
+        if value.chars().count() != 36
             || !value.bytes().enumerate().all(|(index, byte)| {
                 if [8, 13, 18, 23].contains(&index) {
                     byte == b'-'
@@ -72,7 +72,7 @@ pub struct SsoBrowserCookie {
 }
 impl SsoBrowserCookie {
     pub fn parse(value: &str) -> Result<Self, BusinessError> {
-        if value.len() > 128 {
+        if value.chars().count() > 128 {
             return Err(rejected_sso());
         }
         let parts = value.split('.').collect::<Vec<_>>();
@@ -136,7 +136,7 @@ fn forbidden_character(value: &str) -> bool {
 fn sanitize_return(value: Option<&str>) -> Option<String> {
     let value = value?;
     if value.is_empty()
-        || value.len() > 4096
+        || value.chars().count() > 4096
         || !value.starts_with('/')
         || value.starts_with("//")
         || value

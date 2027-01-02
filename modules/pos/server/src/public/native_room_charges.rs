@@ -10,5 +10,7 @@ pub use crate::adapters::native_room_charges::{
     ROOM_CHARGE_SQL, RoomChargeDecisionInput, RoomChargeFuture, RoomChargePurpose, RoomChargeQuery,
     RoomChargeRow, RoomChargeTarget, ROW_KEYS, derive_actor_decision, derive_package_decision,
     filter_stage, read, render, room_charge_decisions, router, router_for_holdings,
-    router_with_reader, router_with_readers, valid_row, validate,
+    router_for_holdings_with_actor, router_with_actor, router_with_reader,
+    router_with_reader_and_actor, router_with_readers, router_with_readers_and_actor, valid_row,
+    validate,
 };

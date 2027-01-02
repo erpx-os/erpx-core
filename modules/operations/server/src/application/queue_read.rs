@@ -3,8 +3,8 @@
 //! implemented by composition using the current Records and People owners.
 use crate::domain::queue_read::{
     ExceptionView, MAX_EXCEPTIONS, OperationsDetail, OperationsEventRow, OperationsReadActor,
-    OperationsWorkspace, PersonOption, QueuePolicyRow, SourceView, WorkspaceData, not_found,
-    read_limit, summary, validate_source,
+    OperationsWorkspace, PersonOption, QueueException, QueuePolicyRow, SourceView, WorkspaceData,
+    not_found, read_limit, summary, validate_source,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::future::Future;
@@ -33,6 +33,22 @@ pub trait OperationsReadRepository: Send {
         &'a mut self,
         exception_id: &'a str,
     ) -> OperationsReadFuture<'a, Vec<OperationsEventRow>, Self::Error>;
+    fn exception<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        exception_id: &'a str,
+    ) -> OperationsReadFuture<'a, Option<QueueException>, Self::Error> {
+        Box::pin(async move {
+            Ok(self
+                .workspace(company_id, branch_id, department_id)
+                .await?
+                .exceptions
+                .into_iter()
+                .find(|row| row.id == exception_id))
+        })
+    }
 }
 
 /// Records/public source port. Returning `Ok(None)` is an expected hidden
@@ -237,7 +253,9 @@ fn people(mut rows: Vec<PersonOption>) -> Result<Vec<PersonOption>, BusinessErro
     rows.dedup_by(|left, right| left.id == right.id);
     if rows
         .iter()
-        .any(|row| row.id.is_empty() || row.id.len() > 200 || row.name.len() > 400)
+        .any(|row| {
+            row.id.is_empty() || row.id.chars().count() > 200 || row.name.chars().count() > 400
+        })
     {
         return Err(read_limit(
             "The Operations recipient list contains an invalid value.",
@@ -317,17 +335,297 @@ where
     R::Error: From<V::Error> + From<P::Error>,
 {
     let workspace = operations_workspace(actor, repository, sources, people_directory, now).await?;
-    let row = workspace
-        .exceptions
-        .iter()
-        .find(|view| view.row.id == id)
-        .cloned()
+    let row = repository
+        .exception(
+            &actor.company_id,
+            actor.branch_id.as_deref(),
+            actor.department_id.as_deref(),
+            id,
+        )
+        .await?
         .ok_or_else(not_found)?;
-    // TS parity: history reads carry no LIMIT or count bound.
+    let unit = repository.connection();
+    let source = match sources.visible(unit, &row).await {
+        Ok(value) => value,
+        Err(error) => return Err(R::Error::from(error)),
+    };
+    let Some(source) = source else {
+        return Err(not_found().into());
+    };
+    validate_source(&row, &source, actor)?;
     let history = repository.history(id).await?;
     Ok(OperationsDetail {
         workspace,
-        row,
+        row: ExceptionView { row, source },
         history,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn people_bounds_count_unicode_scalars_not_bytes() {
+        let person = |id: String, name: String| PersonOption { id, name };
+        assert!(people(vec![person("u1".into(), "é".repeat(400))]).is_ok());
+        assert!(people(vec![person("u1".into(), "é".repeat(401))]).is_err());
+        assert!(people(vec![person("é".repeat(200), "Ann".into())]).is_ok());
+        assert!(people(vec![person("é".repeat(201), "Ann".into())]).is_err());
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    fn detail_row(id: &str) -> QueueException {
+        QueueException {
+            id: id.into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: None,
+            area: "service".into(),
+            source_kind: "staff_task".into(),
+            source_id: format!("source-{id}"),
+            source_version: 1,
+            source_reference_json: "{}".into(),
+            policy_id: "policy".into(),
+            policy_snapshot_json: "{}".into(),
+            title: format!("Synthetic {id}"),
+            issue: "Synthetic issue".into(),
+            priority: "normal".into(),
+            status: "open".into(),
+            owner_id: "owner".into(),
+            escalation_owner_id: None,
+            resolution: None,
+            resolved_by: None,
+            reviewed_by: None,
+            version: 1,
+            created_by: "maker".into(),
+            created_at: 0,
+            updated_at: 1,
+            due_at: 100,
+        }
+    }
+
+    fn detail_source(row: &QueueException) -> SourceView {
+        SourceView {
+            kind: row.source_kind.clone(),
+            id: row.source_id.clone(),
+            version: 1,
+            title: format!("Source {}", row.id),
+            href: format!("/tasks/{}", row.source_id),
+            label: "Task".into(),
+            company_id: row.company_id.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            status: "open".into(),
+        }
+    }
+
+    fn detail_actor() -> OperationsReadActor {
+        OperationsReadActor {
+            user_id: "user".into(),
+            company_id: "company".into(),
+            branch_id: Some("branch".into()),
+            department_id: None,
+            permissions: vec!["records.read".into()],
+            modules: vec!["operations".into()],
+            expires_at: 10_000,
+        }
+    }
+
+    struct ByIdRepo {
+        data: WorkspaceData,
+        by_id: Option<QueueException>,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl OperationsReadRepository for ByIdRepo {
+        type Error = BusinessError;
+        fn connection(&mut self) -> Option<&mut sqlx::PgConnection> {
+            None
+        }
+        fn workspace<'a>(
+            &'a mut self,
+            _company_id: &'a str,
+            _branch_id: Option<&'a str>,
+            _department_id: Option<&'a str>,
+        ) -> OperationsReadFuture<'a, WorkspaceData, Self::Error> {
+            let data = self.data.clone();
+            Box::pin(async move { Ok(data) })
+        }
+        fn history<'a>(
+            &'a mut self,
+            _exception_id: &'a str,
+        ) -> OperationsReadFuture<'a, Vec<OperationsEventRow>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+        fn exception<'a>(
+            &'a mut self,
+            company_id: &'a str,
+            branch_id: Option<&'a str>,
+            department_id: Option<&'a str>,
+            exception_id: &'a str,
+        ) -> OperationsReadFuture<'a, Option<QueueException>, Self::Error> {
+            self.seen.lock().unwrap().push(format!(
+                "{company_id}:{}:{}:{exception_id}",
+                branch_id.unwrap_or("-"),
+                department_id.unwrap_or("-")
+            ));
+            let row = self.by_id.clone();
+            Box::pin(async move { Ok(row) })
+        }
+    }
+
+    struct DefaultRepo {
+        data: WorkspaceData,
+    }
+
+    impl OperationsReadRepository for DefaultRepo {
+        type Error = BusinessError;
+        fn connection(&mut self) -> Option<&mut sqlx::PgConnection> {
+            None
+        }
+        fn workspace<'a>(
+            &'a mut self,
+            _company_id: &'a str,
+            _branch_id: Option<&'a str>,
+            _department_id: Option<&'a str>,
+        ) -> OperationsReadFuture<'a, WorkspaceData, Self::Error> {
+            let data = self.data.clone();
+            Box::pin(async move { Ok(data) })
+        }
+        fn history<'a>(
+            &'a mut self,
+            _exception_id: &'a str,
+        ) -> OperationsReadFuture<'a, Vec<OperationsEventRow>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    struct DetailSources(Vec<String>);
+
+    impl OperationsSourceVisibility for DetailSources {
+        type Error = BusinessError;
+        fn visible<'a>(
+            &'a mut self,
+            _unit: Option<&'a mut sqlx::PgConnection>,
+            row: &'a QueueException,
+        ) -> OperationsReadFuture<'a, Option<SourceView>, Self::Error> {
+            let hidden = self.0.iter().any(|id| id == &row.id);
+            let source = (!hidden).then(|| detail_source(row));
+            Box::pin(async move { Ok(source) })
+        }
+    }
+
+    struct NoPeople;
+
+    impl OperationsPeopleDirectory for NoPeople {
+        type Error = BusinessError;
+        fn people(&mut self) -> OperationsReadFuture<'_, Vec<PersonOption>, Self::Error> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn detail_fetches_by_id_beyond_bounded_workspace_list() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut repo = ByIdRepo {
+            data: WorkspaceData {
+                exceptions: vec![detail_row("other")],
+                policies: vec![],
+            },
+            by_id: Some(detail_row("target")),
+            seen: seen.clone(),
+        };
+        let mut sources = DetailSources(vec![]);
+        let mut people_rows = NoPeople;
+        let detail = operations_detail(
+            &detail_actor(),
+            &mut repo,
+            &mut sources,
+            &mut people_rows,
+            "target",
+            200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.row.row.id, "target");
+        assert_eq!(detail.workspace.exceptions.len(), 1);
+        assert_eq!(detail.workspace.exceptions[0].row.id, "other");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["company:branch:-:target"]
+        );
+    }
+
+    #[tokio::test]
+    async fn detail_by_id_miss_and_hidden_source_keep_scoped_not_found() {
+        let mut repo = ByIdRepo {
+            data: WorkspaceData {
+                exceptions: vec![detail_row("other")],
+                policies: vec![],
+            },
+            by_id: None,
+            seen: Arc::new(Mutex::new(Vec::new())),
+        };
+        let mut sources = DetailSources(vec![]);
+        let mut people_rows = NoPeople;
+        let error = operations_detail(
+            &detail_actor(),
+            &mut repo,
+            &mut sources,
+            &mut people_rows,
+            "target",
+            200,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "OPERATIONS_EXCEPTION_NOT_FOUND");
+        let mut repo = ByIdRepo {
+            data: WorkspaceData {
+                exceptions: vec![detail_row("other")],
+                policies: vec![],
+            },
+            by_id: Some(detail_row("target")),
+            seen: Arc::new(Mutex::new(Vec::new())),
+        };
+        let mut sources = DetailSources(vec!["target".into()]);
+        let error = operations_detail(
+            &detail_actor(),
+            &mut repo,
+            &mut sources,
+            &mut people_rows,
+            "target",
+            200,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "OPERATIONS_EXCEPTION_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn detail_default_exception_method_finds_workspace_row() {
+        let mut repo = DefaultRepo {
+            data: WorkspaceData {
+                exceptions: vec![detail_row("target")],
+                policies: vec![],
+            },
+        };
+        let mut sources = DetailSources(vec![]);
+        let mut people_rows = NoPeople;
+        let detail = operations_detail(
+            &detail_actor(),
+            &mut repo,
+            &mut sources,
+            &mut people_rows,
+            "target",
+            200,
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.row.row.id, "target");
+        assert_eq!(detail.row.source.id, "source-target");
+    }
 }

@@ -2,6 +2,34 @@
   "version": 1,
   "modules": [
     {
+      "id": "erpx-server-agent",
+      "version": "0.1.0",
+      "group": "existing-business",
+      "provides": [
+        {
+          "name": "erpx-server-agent::public",
+          "version": "0.1.0",
+          "source": "modules/agent/server/src/public/mod.rs"
+        }
+      ],
+      "requires": [
+        {
+          "name": "erpx-server-runtime::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
+          "range": ">=0.1.0, <0.2.0"
+        }
+      ],
+      "events": [],
+      "requiresEvents": []
+    },
+    {
       "id": "erpx-server-assets",
       "version": "0.1.0",
       "group": "existing-business",
@@ -49,6 +77,22 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-agent::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-organization::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -76,6 +120,10 @@
         },
         {
           "name": "erpx-server-workflow::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-pos::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -193,6 +241,30 @@
         {
           "name": "erpx-server-records::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-benefits::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-collaboration::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-learning::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-organization::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-projects::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -224,6 +296,18 @@
         },
         {
           "name": "erpx-server-platform-administration::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-assets::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-collaboration::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commerce::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -260,6 +344,10 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -321,6 +409,14 @@
         {
           "name": "erpx-server-files::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -356,6 +452,10 @@
         },
         {
           "name": "erpx-server-workflow::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-inventory::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -409,6 +509,14 @@
         {
           "name": "erpx-server-workflow::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-brand::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-people-payroll::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -432,6 +540,22 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-benefits::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-records::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -464,6 +588,10 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-files::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -579,6 +707,10 @@
         },
         {
           "name": "erpx-server-runtime::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -747,6 +879,22 @@
         },
         {
           "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-files::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-people-payroll::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-records::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -918,6 +1066,14 @@
         {
           "name": "erpx-server-talent::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-planning-server::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-agent::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1014,10 +1170,6 @@
           "range": ">=0.1.0, <0.2.0"
         },
         {
-          "name": "erpx-server-operations::public",
-          "range": ">=0.1.0, <0.2.0"
-        },
-        {
           "name": "erpx-server-pos::public",
           "range": ">=0.1.0, <0.2.0"
         },
@@ -1053,6 +1205,54 @@
         {
           "name": "erpx-server-runtime::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-agent::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-assets::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-collaboration::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commerce::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-field-service::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-maintenance::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-people-payroll::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-pms::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-pos::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-records::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-support::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1076,6 +1276,10 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -1182,6 +1386,10 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1206,6 +1414,10 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1229,6 +1441,14 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -1278,6 +1498,14 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-benefits::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1292,6 +1520,47 @@
           "name": "erpx-server-manufacturing::public",
           "version": "0.1.0",
           "source": "modules/manufacturing/server/src/public/mod.rs"
+        }
+      ],
+      "requires": [
+        {
+          "name": "erpx-server-runtime::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commerce::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
+        }
+      ],
+      "events": [],
+      "requiresEvents": []
+    },
+    {
+      "id": "erpx-planning-server",
+      "version": "0.1.0",
+      "group": "existing-business",
+      "provides": [
+        {
+          "name": "erpx-planning-server::public",
+          "version": "0.1.0",
+          "source": "modules/planning/server/src/public/mod.rs"
+        },
+        {
+          "name": "erpx-planning-server::public::evidence",
+          "version": "0.1.0",
+          "source": "modules/planning/server/src/public/evidence.rs"
         }
       ],
       "requires": [
@@ -1326,6 +1595,18 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-crm::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1350,6 +1631,26 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commerce::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-files::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-identity-access::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-records::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-workflow::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1373,6 +1674,14 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-people-payroll::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],
@@ -1406,6 +1715,10 @@
         {
           "name": "erpx-server-shared::public",
           "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-commercial::public",
+          "range": ">=0.1.0, <0.2.0"
         }
       ],
       "events": [],
@@ -1429,6 +1742,10 @@
         },
         {
           "name": "erpx-server-shared::public",
+          "range": ">=0.1.0, <0.2.0"
+        },
+        {
+          "name": "erpx-server-finance::public",
           "range": ">=0.1.0, <0.2.0"
         }
       ],

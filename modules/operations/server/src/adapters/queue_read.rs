@@ -25,7 +25,7 @@
 //!   all-field array) and the outbox quarantine predicates.
 use crate::application::queue_read::{OperationsReadFuture, OperationsReadRepository};
 use crate::domain::queue_read::{
-    MAX_EXCEPTIONS, OperationsEventRow, PersonOption, WorkspaceData, read_limit,
+    MAX_EXCEPTIONS, OperationsEventRow, PersonOption, QueueException, WorkspaceData, read_limit,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -166,6 +166,42 @@ pub async fn read_operations_queue_people(
         .collect()
 }
 
+pub const EXCEPTION_BY_ID_SQL: &str = "WITH e AS MATERIALIZED (SELECT * FROM operations_exceptions WHERE id=$1 AND company_id=$2 AND source_kind<>'field_service_order' AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)),payload AS (SELECT to_jsonb(e)::text value FROM e) SELECT CASE WHEN octet_length(value)<=2097152 THEN value END FROM payload";
+
+pub async fn read_operations_exception_by_id(
+    c: &mut PgConnection,
+    company_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+    exception_id: &str,
+) -> Result<Option<QueueException>, Error> {
+    serializable(c).await?;
+    lock_operations_read_sources(c).await?;
+    let image: Option<Option<String>> = sqlx::query_scalar(EXCEPTION_BY_ID_SQL)
+        .bind(exception_id)
+        .bind(company_id)
+        .bind(branch_id)
+        .bind(department_id)
+        .fetch_optional(c)
+        .await?;
+    match image {
+        Some(Some(raw)) => {
+            let row: QueueException = serde_json::from_str(&raw).map_err(|_| {
+                BusinessError::new(
+                    FailureKind::Unavailable,
+                    "OPERATIONS_READ_INVALID",
+                    "The Operations exception could not be read.",
+                )
+            })?;
+            Ok(Some(row))
+        }
+        Some(None) => {
+            Err(read_limit("The Operations exception exceeds its bounded read.").into())
+        }
+        None => Ok(None),
+    }
+}
+
 pub async fn read_operations_history(
     c: &mut PgConnection,
     exception_id: &str,
@@ -214,5 +250,54 @@ impl OperationsReadRepository for PgOperationsRead<'_> {
         exception_id: &'a str,
     ) -> OperationsReadFuture<'a, Vec<OperationsEventRow>, Self::Error> {
         Box::pin(async move { read_operations_history(self.connection, exception_id).await })
+    }
+    fn exception<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        exception_id: &'a str,
+    ) -> OperationsReadFuture<'a, Option<QueueException>, Self::Error> {
+        Box::pin(async move {
+            read_operations_exception_by_id(
+                self.connection,
+                company_id,
+                branch_id,
+                department_id,
+                exception_id,
+            )
+            .await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exception_by_id_sql_is_scoped_and_unbounded_by_list_limit() {
+        assert!(EXCEPTION_BY_ID_SQL.contains("id=$1"), "{}", EXCEPTION_BY_ID_SQL);
+        assert!(
+            EXCEPTION_BY_ID_SQL.contains("company_id=$2"),
+            "{}",
+            EXCEPTION_BY_ID_SQL
+        );
+        assert!(
+            EXCEPTION_BY_ID_SQL.contains("source_kind<>'field_service_order'"),
+            "{}",
+            EXCEPTION_BY_ID_SQL
+        );
+        assert!(
+            EXCEPTION_BY_ID_SQL.contains("branch_id=$3"),
+            "{}",
+            EXCEPTION_BY_ID_SQL
+        );
+        assert!(
+            EXCEPTION_BY_ID_SQL.contains("department_id=$4"),
+            "{}",
+            EXCEPTION_BY_ID_SQL
+        );
+        assert!(!EXCEPTION_BY_ID_SQL.contains("LIMIT"));
     }
 }

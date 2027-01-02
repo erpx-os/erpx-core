@@ -239,7 +239,7 @@ async fn qualified_crm_owner_effect_supplies_actual_lead_notification_source() {
         lock_crm_reviewed_account_link_sources,
     };
     use erpx_crm_server::public::leads_native::{
-        LeadActor, LeadChangeInput, apply_crm_qualification_retained,
+        CrmQualificationArgs, LeadActor, LeadChangeInput, apply_crm_qualification_retained,
     };
     use erpx_platform_shared_server::public::CompanyId;
     fixture::with_database(2, |pool| async move {
@@ -254,7 +254,7 @@ async fn qualified_crm_owner_effect_supplies_actual_lead_notification_source() {
         let link=inspect_crm_reviewed_account_link(&mut tx,CrmReviewedAccountLinkRequest {company_id:CompanyId::new("co").unwrap(),branch_id:Some("branch".into()),department_id:None,lead_id:"lead".into(),finance_party_id:"customer".into()}).await.unwrap();
         let actor=LeadActor {user_id:"owner".into(),company_id:"co".into(),can_read:true,can_sales:true,can_manage:false,can_pms:false,can_support:false,same_person_ids:vec![]};
         let input=LeadChangeInput {action:"qualify".into(),expected_version:1,owner_id:None,due_date:None,reason:"  Confirmed customer  ".into(),customer_id:Some("customer".into()),expected_value:Some("10.01".into()),close_date:Some("0000-02-29".into())};
-        let qualification=apply_crm_qualification_retained(&mut tx,&actor,"lead","joined",&input,"THB",&link,7).await.unwrap();
+        let qualification=apply_crm_qualification_retained(&mut tx,CrmQualificationArgs {actor:&actor,lead_id:"lead",command_key:"joined",input:&input,currency:"THB",link:&link,now:7}).await.unwrap();
         let actual=qualification.facts();
         let source=JoinedCrmQualificationSource {facts:CrmLeadNotificationFacts {command_key:actual.command_key.clone(),company_id:actual.company_id.clone(),recipient:actual.owner_id.clone(),lead_id:actual.lead_id.clone(),version:actual.version,updated_at:actual.updated_at},qualification:&qualification};
         let mut forged_facts=source.facts.clone();forged_facts.recipient="forged".into();

@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@erpx/crm-ui": "workspace:*",
-    "@erpx/customer-authority-ui": "workspace:*",
     "@erpx/people-payroll-ui": "workspace:*",
     "@erpx/sales-ui": "workspace:*",
     "@erpx/platform-shared-ui": "workspace:*",

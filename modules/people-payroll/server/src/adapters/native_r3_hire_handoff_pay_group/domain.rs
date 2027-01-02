@@ -18,11 +18,14 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value, json};
 use sha2::Digest;
 
+#[cfg(test)]
 pub const MAX_BODY: usize = 64 * 1024;
+#[cfg(test)]
 pub const MAX_KEY: usize = 180;
 /// TS domain `id` is `z.string().min(1).max(180)`.
 pub const MAX_ID: usize = 180;
 
+#[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HirePayGroupTarget {
     pub host: String,
@@ -167,6 +170,7 @@ pub fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
 
+#[cfg(test)]
 pub fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
@@ -180,6 +184,7 @@ pub fn hire_handoff_not_found() -> BusinessError {
     )
 }
 
+#[cfg(test)]
 pub fn origin_forbidden() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -196,6 +201,7 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
+#[cfg(test)]
 pub fn configuration_invalid() -> BusinessError {
     BusinessError::invalid(
         "PEOPLE_PAYROLL_HIRE_PAY_GROUP_CONFIG_INVALID",
@@ -479,6 +485,7 @@ pub fn utc_date(now_ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+#[cfg(test)]
 pub fn valid_slug(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -487,6 +494,7 @@ pub fn valid_slug(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+#[cfg(test)]
 pub fn valid_origin(origin: &str) -> bool {
     origin.starts_with("https://")
         && origin.len() > 8

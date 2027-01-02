@@ -17,7 +17,8 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_collaboration_server::public::inbox::{
-    InboxTarget, InboxTargetPort, PgInboxTargets, RecordsInboxTargets,
+    ChainedInboxTargets, InboxTarget, InboxTargetPort, PeopleInboxTargets, PgInboxTargets,
+    RecordsInboxTargets,
 };
 use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_platform_runtime_server::public::postgres::{
@@ -154,6 +155,90 @@ where
         .await
 }
 
+fn grant_for(user_id: &str) -> Option<&'static str> {
+    match user_id {
+        "user-1" => Some("grant-1"),
+        "user-2" => Some("grant-2"),
+        "user-3" => Some("grant-3"),
+        "user-4" => Some("grant-4"),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pinned_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+    assignment_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (company_id, user_id, source_type, source_id, branch_id, department_id, assignment_id) = (
+        company_id.to_owned(),
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        branch_id.map(str::to_owned),
+        department_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate =
+                RecordsInboxTargets::new(branch_id.as_deref(), department_id.as_deref())
+                    .assignment(assignment_id.as_deref());
+            if let Some(mode) = mode {
+                delegate = delegate.enforcement_mode(mode);
+            }
+            let mut targets = PgInboxTargets::with_delegate(
+                branch_id.as_deref(),
+                department_id.as_deref(),
+                delegate,
+            )
+            .assignment(assignment_id.as_deref());
+            targets
+                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
+async fn delegate_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+    mode: Option<PackageEnforcementMode>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (company_id, user_id, source_type, source_id, assignment_id) = (
+        company_id.to_owned(),
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let mut delegate =
+                RecordsInboxTargets::new(None, None).assignment(assignment_id.as_deref());
+            if let Some(mode) = mode {
+                delegate = delegate.enforcement_mode(mode);
+            }
+            delegate
+                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
 async fn composed_target(
     pool: DatabasePool,
     company_id: &str,
@@ -163,22 +248,48 @@ async fn composed_target(
     branch_id: Option<&str>,
     mode: Option<PackageEnforcementMode>,
 ) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
-    let (company_id, user_id, source_type, source_id, branch_id) = (
-        company_id.to_owned(),
+    pinned_target(
+        pool,
+        company_id,
+        user_id,
+        source_type,
+        source_id,
+        branch_id,
+        None,
+        grant_for(user_id),
+        mode,
+    )
+    .await
+}
+
+async fn chained_target(
+    pool: DatabasePool,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    assignment_id: Option<&str>,
+    mode: PackageEnforcementMode,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (user_id, source_type, source_id, assignment_id) = (
         user_id.to_owned(),
         source_type.to_owned(),
         source_id.to_owned(),
-        branch_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
     );
     run(pool, move |connection| {
         Box::pin(async move {
-            let mut delegate = RecordsInboxTargets::new(branch_id.as_deref(), None);
-            if let Some(mode) = mode {
-                delegate = delegate.enforcement_mode(mode);
-            }
-            let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
+            let people = PeopleInboxTargets::new(None, None)
+                .assignment(assignment_id.as_deref())
+                .enforcement_mode(mode);
+            let records = RecordsInboxTargets::new(None, None)
+                .assignment(assignment_id.as_deref())
+                .enforcement_mode(mode);
+            let chain =
+                ChainedInboxTargets::chain(vec![Box::new(people), Box::new(records)]);
+            let mut targets = PgInboxTargets::with_delegate(None, None, chain)
+                .assignment(assignment_id.as_deref());
             targets
-                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .target(connection, "co", &user_id, &source_type, &source_id, 0)
                 .await
         })
     })
@@ -204,6 +315,16 @@ fn denied(
     match result {
         Err(PgTransactionError::Business(error)) => (error.code, error.message),
         _ => panic!("expected an oracle denial, got {result:?}"),
+    }
+}
+
+fn denied_ctx(
+    result: &Result<Option<InboxTarget>, PgTransactionError<BusinessError>>,
+    ctx: &str,
+) -> (&'static str, &'static str) {
+    match result {
+        Err(PgTransactionError::Business(error)) => (error.code, error.message),
+        _ => panic!("{ctx}: expected oracle denial, got {result:?}"),
     }
 }
 
@@ -451,6 +572,681 @@ async fn enforced_mode_with_history_grant_stays_visible() {
             assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
             assert!(target.source.is_some(), "{source_type}");
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revocation_hides_the_same_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_grants(&pool, &["people", "people-workforce", "people-expenses"]).await;
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        for (source_type, source_id, href) in [
+            ("leave", "leave-1", "/tasks/people_payroll/leave-1"),
+            ("expense", "exp-1", "/expenses/exp-1"),
+        ] {
+            let target = composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                enforced,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("granted {source_type} {source_id} must resolve before revocation")
+            });
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+        }
+        let target = visible(pool.clone(), "user-1", "request", "req-1")
+            .await
+            .expect("requester resolves their request before revocation");
+        assert_eq!(target.href.as_deref(), Some("/requests/req-1"));
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            denied_ctx(
+                &delegate_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "leave",
+                    "leave-1",
+                    Some("grant-1"),
+                    enforced,
+                )
+                .await,
+                "revoked grant-1 pin, enforced leave: People authority",
+            ),
+            (
+                "PEOPLE_ACCESS_CHANGED",
+                "Choose a current authorized People work role."
+            )
+        );
+        assert_eq!(
+            denied_ctx(
+                &delegate_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "expense",
+                    "exp-1",
+                    Some("grant-1"),
+                    enforced,
+                )
+                .await,
+                "revoked grant-1 pin, enforced expense: Expense authority",
+            ),
+            (
+                "EXPENSE_ACCESS_CHANGED",
+                "The original Expense assignment or session is no longer current."
+            )
+        );
+        assert_eq!(
+            denied_ctx(
+                &delegate_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "request",
+                    "req-1",
+                    Some("grant-1"),
+                    None,
+                )
+                .await,
+                "revoked grant-1 pin, request: outside workspace",
+            ),
+            (
+                "REQUEST_NOT_FOUND",
+                "This request is outside your current workspace."
+            )
+        );
+        for (source_type, source_id, mode) in [
+            ("leave", "leave-1", enforced),
+            ("expense", "exp-1", enforced),
+            ("request", "req-1", None),
+        ] {
+            let settled = pinned_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                None,
+                Some("grant-1"),
+                mode,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("outer revoked pin {source_type}: {error:?}"));
+            assert!(
+                settled.is_none(),
+                "outer revoked pin must settle Ok(None) for {source_type}"
+            );
+        }
+        assert_eq!(
+            denied_ctx(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "leave",
+                    "leave-1",
+                    None,
+                    None,
+                    None,
+                    enforced,
+                )
+                .await,
+                "unpinned revocation, enforced leave: People authority",
+            ),
+            (
+                "PEOPLE_ACCESS_CHANGED",
+                "Choose a current authorized People work role."
+            )
+        );
+        assert_eq!(
+            denied_ctx(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "expense",
+                    "exp-1",
+                    None,
+                    None,
+                    None,
+                    enforced,
+                )
+                .await,
+                "unpinned revocation, enforced expense: Expense authority",
+            ),
+            (
+                "EXPENSE_ACCESS_CHANGED",
+                "The original Expense assignment or session is no longer current."
+            )
+        );
+        assert_eq!(
+            denied_ctx(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "request",
+                    "req-1",
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await,
+                "unpinned revocation, request: outside workspace",
+            ),
+            (
+                "REQUEST_NOT_FOUND",
+                "This request is outside your current workspace."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn role_change_hides_the_same_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "user-3", "leave", "leave-2")
+            .await
+            .expect("evidence reader resolves the leave before the role change");
+        assert_eq!(target.href.as_deref(), Some("/tasks/people_payroll/leave-2"));
+        let target = visible(pool.clone(), "user-3", "expense", "exp-2")
+            .await
+            .expect("audit reader resolves the expense before the role change");
+        assert_eq!(target.href.as_deref(), Some("/expenses/exp-2"));
+        sqlx::query(
+            "UPDATE assignments SET role='no_read',version=version+1 WHERE id='grant-3'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-3", "leave", "leave-2", None, None)
+                    .await
+            ),
+            ("NOT_FOUND", "Leave request not found.")
+        );
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-3", "expense", "exp-2", None, None)
+                    .await
+            ),
+            (
+                "EXPENSE_NOT_FOUND",
+                "Expense claim not found in your workspace."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn people_chain_shadows_records_leave_expense() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_grants(&pool, &["people", "people-workforce", "people-expenses"]).await;
+        let enforced = PackageEnforcementMode::Enforced;
+        let target = chained_target(
+            pool.clone(),
+            "user-1",
+            "leave",
+            "leave-1",
+            Some("grant-1"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("people chain resolves the leave");
+        assert_eq!(target.href.as_deref(), Some("/tasks/people_payroll/leave-1"));
+        let source = target.source.expect("versioned source");
+        assert_eq!(source["kind"], serde_json::json!("leave"));
+        assert_eq!(source["version"], serde_json::json!(3));
+        let target = chained_target(
+            pool.clone(),
+            "user-1",
+            "expense",
+            "exp-1",
+            Some("grant-1"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("people chain resolves the expense");
+        assert_eq!(target.href.as_deref(), Some("/expenses/exp-1"));
+        assert!(target.source.is_none());
+        let target = chained_target(
+            pool.clone(),
+            "user-1",
+            "request",
+            "req-1",
+            Some("grant-1"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("records resolves the request after people deferral");
+        assert_eq!(target.href.as_deref(), Some("/requests/req-1"));
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let settled = chained_target(
+            pool.clone(),
+            "user-1",
+            "leave",
+            "leave-1",
+            Some("grant-1"),
+            enforced,
+        )
+        .await
+        .unwrap();
+        assert!(settled.is_none());
+        let settled = chained_target(
+            pool.clone(),
+            "user-1",
+            "expense",
+            "exp-1",
+            Some("grant-1"),
+            enforced,
+        )
+        .await
+        .unwrap();
+        assert!(settled.is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_grants(&pool, &["people", "people-workforce", "people-expenses"]).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
+             ('grant-1b','user-1','records_reader','[]','co',0,9007199254740991,2,'holding'), \
+             ('grant-2x','user-2','no_read','[]','co',0,9007199254740991,2,'holding'), \
+             ('grant-3x','user-3','no_read','[]','co',0,9007199254740991,2,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO employee_requests(id,company_id,branch_id,kind,category,title,description,location,items_json,currency,requester_user_id,created_by,state,team_id,approval_json,version,evidence_version,created_at,updated_at) VALUES \
+             ('req-3','co','br','service','it','Printer','Printer jam','HQ','[]','','user-1','user-1','queued',NULL,$1::jsonb,1,1,1,1)",
+        )
+        .bind(
+            r#"{"currentStep":0,"pool":["user-2"],"decisions":[],"route":{"steps":[{"requiredRole":"people_manager"}]}}"#,
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "leave",
+                    "leave-2",
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            ),
+            ("NOT_FOUND", "Leave request not found.")
+        );
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-3",
+            "leave",
+            "leave-2",
+            None,
+            None,
+            Some("grant-3"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("pinned records_reader resolves the leave");
+        assert_eq!(target.href.as_deref(), Some("/tasks/people_payroll/leave-2"));
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-2",
+            "request",
+            "req-3",
+            None,
+            None,
+            Some("grant-2"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("pinned workflow role resolves the request");
+        assert_eq!(target.href.as_deref(), Some("/requests/req-3"));
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-2",
+                    "request",
+                    "req-3",
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+            ),
+            (
+                "REQUEST_NOT_FOUND",
+                "This request is not available to you."
+            )
+        );
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        assert_eq!(
+            denied_ctx(
+                &delegate_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "leave",
+                    "leave-1",
+                    Some("grant-1"),
+                    enforced,
+                )
+                .await,
+                "selected pin grant-1 revoked, enforced leave: People authority",
+            ),
+            (
+                "PEOPLE_ACCESS_CHANGED",
+                "Choose a current authorized People work role."
+            )
+        );
+        assert_eq!(
+            denied_ctx(
+                &delegate_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "expense",
+                    "exp-1",
+                    Some("grant-1"),
+                    enforced,
+                )
+                .await,
+                "selected pin grant-1 revoked, enforced expense: Expense authority",
+            ),
+            (
+                "EXPENSE_ACCESS_CHANGED",
+                "The original Expense assignment or session is no longer current."
+            )
+        );
+        for (source_type, source_id, mode) in [
+            ("leave", "leave-1", enforced),
+            ("expense", "exp-1", enforced),
+            ("request", "req-1", None),
+        ] {
+            let settled = pinned_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                None,
+                Some("grant-1"),
+                mode,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("outer revoked pin {source_type}: {error:?}"));
+            assert!(
+                settled.is_none(),
+                "outer revoked pin must settle Ok(None) despite grant-1b for {source_type}"
+            );
+        }
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "leave",
+            "leave-1",
+            None,
+            None,
+            None,
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned resolution falls back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/tasks/people_payroll/leave-1"));
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "expense",
+            "exp-1",
+            None,
+            None,
+            None,
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned expense resolution falls back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/expenses/exp-1"));
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "request",
+            "req-1",
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("unpinned request resolution falls back to grant-1b");
+        assert_eq!(target.href.as_deref(), Some("/requests/req-1"));
+        assert_eq!(
+            denied_ctx(
+                &delegate_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "request",
+                    "req-1",
+                    Some("grant-1"),
+                    None,
+                )
+                .await,
+                "selected pin grant-1 revoked, request: outside workspace",
+            ),
+            (
+                "REQUEST_NOT_FOUND",
+                "This request is outside your current workspace."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn department_frame_governs_requests_expense_and_authority() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "UPDATE employee_requests SET department_id='dep-1' WHERE id='req-1'; \
+             UPDATE finance_expenses SET department_id='dep-1',workflow_version=1 WHERE id='exp-2'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "request",
+            "req-1",
+            None,
+            Some("dep-1"),
+            Some("grant-1"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("matching department resolves the request");
+        assert_eq!(target.href.as_deref(), Some("/requests/req-1"));
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-1",
+                    "request",
+                    "req-1",
+                    None,
+                    Some("dep-2"),
+                    Some("grant-1"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "REQUEST_NOT_FOUND",
+                "This request is outside your current workspace."
+            )
+        );
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-3",
+            "expense",
+            "exp-2",
+            None,
+            Some("dep-1"),
+            Some("grant-3"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("matching department frame resolves the expense");
+        assert_eq!(target.href.as_deref(), Some("/expenses/exp-2"));
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "expense",
+                    "exp-2",
+                    None,
+                    Some("dep-2"),
+                    Some("grant-3"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "EXPENSE_NOT_FOUND",
+                "Expense claim not found in your workspace."
+            )
+        );
+        seed_grants(&pool, &["people", "people-workforce", "people-expenses"]).await;
+        sqlx::query(
+            "UPDATE assignments SET scope_kind='department',scope_node_id='dep-1' WHERE id='grant-3'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let enforced = Some(PackageEnforcementMode::Enforced);
+        let target = pinned_target(
+            pool.clone(),
+            "co",
+            "user-3",
+            "leave",
+            "leave-2",
+            None,
+            Some("dep-1"),
+            Some("grant-3"),
+            enforced,
+        )
+        .await
+        .unwrap()
+        .expect("matching department scope resolves the leave");
+        assert_eq!(target.href.as_deref(), Some("/tasks/people_payroll/leave-2"));
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "leave",
+                    "leave-2",
+                    None,
+                    Some("dep-2"),
+                    Some("grant-3"),
+                    enforced,
+                )
+                .await
+            ),
+            (
+                "PEOPLE_ACCESS_CHANGED",
+                "Choose a current authorized People work role."
+            )
+        );
+        assert_eq!(
+            denied(
+                &pinned_target(
+                    pool.clone(),
+                    "co",
+                    "user-3",
+                    "expense",
+                    "exp-2",
+                    None,
+                    Some("dep-2"),
+                    Some("grant-3"),
+                    enforced,
+                )
+                .await
+            ),
+            (
+                "EXPENSE_ACCESS_CHANGED",
+                "The original Expense assignment or session is no longer current."
+            )
+        );
     })
     .await;
 }

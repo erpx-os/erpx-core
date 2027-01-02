@@ -8,6 +8,7 @@
 //! mounted by the lead on the private gateway with the exact registered
 //! Holding targets.
 use crate::business_http::BusinessScopeSlugs;
+use crate::crm::CrmConfiguration;
 use erpx_commercial_server::public::purchases::lock_commercial_authority_sources;
 use erpx_crm_server::public::attachment_policy::{
     AccountPolicyFacts, AttachmentPolicyHttpBackend, AttachmentPolicyHttpFuture,
@@ -27,6 +28,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -108,13 +110,45 @@ fn context(current: &AuthorizedWorkContext) -> Value {
 
 #[derive(Clone)]
 pub struct CrmAttachmentPolicyConfiguration {
-    holding: HoldingId,
-    company: CompanyId,
+    registration: CrmConfiguration,
 }
 
 impl CrmAttachmentPolicyConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            registration: CrmConfiguration::new(holding, company),
+        }
+    }
+
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            registration: CrmConfiguration::with_companies(holding, companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        self.registration.holding()
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        self.registration.companies()
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        self.registration.company()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        self.registration.allows(holding, company)
+    }
+
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        self.registration.resolve_read(headers, branch, department)
     }
 }
 
@@ -182,10 +216,10 @@ impl<C: Clock + Send + Sync + 'static> CrmAttachmentPolicyService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let registration = self.configuration.registration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !registration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -203,8 +237,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAttachmentPolicyService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -213,12 +246,11 @@ impl<C: Clock + Send + Sync + 'static> CrmAttachmentPolicyService<C> {
                 Self::access(),
                 CrmAttachmentPolicySources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let facts = facts.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                        let company = &current.selection().workspace().company_id;
+                        if !configuration.allows(current.holding_id(), company)
                             || facts.company_id() != company.as_str()
                         {
                             return Err(scope().into());
@@ -279,7 +311,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAttachmentPolicyService<C> {
                         };
                         Ok(AttachmentPolicyHttpResponse {
                             data,
-                            context: context(&current),
+                            context: context(current),
                         })
                     })
                 },
@@ -325,13 +357,9 @@ impl<C: Clock + Send + Sync + 'static> CrmAttachmentPolicyBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.configuration.company.clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 }
@@ -385,4 +413,37 @@ pub fn crm_attachment_policy_router(
     targets: Vec<AttachmentPolicyHttpTarget>,
 ) -> Result<Router, BusinessError> {
     attachment_policy_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    #[test]
+    fn configuration_delegates_registration() {
+        let holding = HoldingId::new("h001").unwrap();
+        let sole = CrmAttachmentPolicyConfiguration::new(holding.clone(), company("company-1"));
+        assert_eq!(sole.holding(), &holding);
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("company-1"));
+        assert_eq!(sole.companies().len(), 1);
+        assert!(sole.allows(&holding, &company("company-1")));
+        assert!(!sole.allows(&holding, &company("company-2")));
+        assert!(!sole.allows(&HoldingId::new("h002").unwrap(), &company("company-1")));
+        let multi = CrmAttachmentPolicyConfiguration::with_companies(
+            holding.clone(),
+            BTreeSet::from([company("company-1"), company("company-2")]),
+        );
+        assert_eq!(multi.company(), None);
+        assert_eq!(multi.companies().len(), 2);
+        assert!(multi.allows(&holding, &company("company-2")));
+        assert!(!multi.allows(&holding, &company("company-3")));
+        let empty =
+            CrmAttachmentPolicyConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert_eq!(empty.company(), None);
+        assert!(!empty.allows(&holding, &company("company-1")));
+    }
 }

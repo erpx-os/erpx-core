@@ -104,7 +104,8 @@ describe('Files read-tail r50 byte-oracle dedupe', () => {
     // The generic set-row draft witness is a native kind binding the same facts.
     expect(count(sr, '${DISTINCT_SET_ROW_HEAD_SQL}')).toBe(0);
     expect(sr).not.toContain('DISTINCT_SET_ROW_HEAD_SQL');
-    expect(sr).toContain("native('RD_FILES_DRAFT_SET_TARGETS', [facts.now, facts.arg2]");
+    expect(sr).toContain("nativeFilesReadAll<{company_id: string; target_id: string}>('RD_FILES_DRAFT_SET_TARGETS', [facts.now, facts.arg2], db, undefined, undefined, systemCleanupOptions())");
+    expect(count(sr, "native('RD_FILES_DRAFT_SET_TARGETS'")).toBe(0);
     expect(count(sr, '.bind(facts.now, facts.arg2)')).toBe(0);
     expect(count(sr, 'ORDER BY set_row.company_id,set_row.target_id')).toBe(0);
     expect(count(sr, 'SET_ROW_DRAFT_LINK_EXISTS_HEAD_SQL')).toBe(0);

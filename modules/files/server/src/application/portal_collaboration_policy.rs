@@ -15,9 +15,8 @@ use crate::domain::portal_collaboration_policy::{
     portal_binding_precheck, portal_binding_scope, social_post_scope, support_incident_scope,
     target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the Customer Authority binding read, mirroring the
 /// TypeScript `readPortalBinding({ external, values })` values assembly:
@@ -57,12 +56,14 @@ pub fn portal_binding_query(
 /// portal purchase is unavailable; the domain layer maps that to the exact
 /// not-found failure. The implementation must retain the owner visibility
 /// and purchase witness — a returned row is data, not a grant.
-pub trait PortalBindingFactsPort: Sync {
+pub type PortalBindingFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PortalBindingFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_portal_binding<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a PortalBindingQuery,
-    ) -> PgWorkFuture<'a, Option<PortalBindingFacts>, BusinessError>;
+    ) -> PortalBindingFactsReadFuture<'a, Option<PortalBindingFacts>, E>;
 }
 
 /// Collaboration readable-post read (TypeScript `readablePost`). The
@@ -70,27 +71,39 @@ pub trait PortalBindingFactsPort: Sync {
 /// (including its visibility window at `now`) and returns an error —
 /// never a fallback row — when it is not; that owner error propagates
 /// unchanged. Only the facts the Files policy reads are projected.
-pub trait ReadableSocialPostPort: Sync {
+pub type ReadableSocialPostReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait ReadableSocialPostReadPort<E>: Send where E: From<BusinessError> {
     fn readable_post<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a PortalCollaborationActor,
         post_id: &'a str,
         now: i64,
-    ) -> PgWorkFuture<'a, SocialPostFacts, BusinessError>;
+    ) -> ReadableSocialPostReadFuture<'a, SocialPostFacts, E>;
 }
 
 /// Support incident fact read (TypeScript `getSupportIncident`). The
 /// implementation must retain its `support.read` authorization, purchase
 /// witness and selected-scope predicate for this actor, and answer with an
 /// error — never a widened row — when the incident is unavailable there.
-pub trait SupportIncidentFactsPort: Sync {
+pub type SupportIncidentFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait SupportIncidentFactsReadPort<E>: Send where E: From<BusinessError> {
     fn support_incident<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a PortalCollaborationActor,
         target_id: &'a str,
-    ) -> PgWorkFuture<'a, SupportIncidentFacts, BusinessError>;
+    ) -> SupportIncidentFactsReadFuture<'a, SupportIncidentFacts, E>;
+}
+
+pub struct VersionGuard<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub company_id: &'a str,
+    pub version: i64,
+    pub index: usize,
 }
 
 /// Owner version guard/step executed on the caller's connection,
@@ -100,26 +113,22 @@ pub trait SupportIncidentFactsPort: Sync {
 /// chain covers all three portal targets, while the step is the
 /// collaboration (`social_post`) step only. An implementation must fail
 /// closed on a target type it does not own instead of no-oping.
-pub trait PortalCollaborationVersionPort: Sync {
-    fn version_guard<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        command_id: &'a str,
-        target_type: &'a str,
-        target_id: &'a str,
-        company_id: &'a str,
-        version: i64,
-        index: usize,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+pub type PortalCollaborationVersionReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
+pub trait PortalCollaborationVersionReadPort<E>: Send where E: From<BusinessError> {
+    fn version_guard<'a>(
+        &'a mut self,
+        command_id: &'a str,
+        call: VersionGuard<'a>,
+    ) -> PortalCollaborationVersionReadFuture<'a, (), E>;
     fn version_step<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_type: &'a str,
         target_id: &'a str,
         expected_version: i64,
         now: i64,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+    ) -> PortalCollaborationVersionReadFuture<'a, (), E>;
 }
 
 /// Authorize one portal/collaboration attachment target, mirroring
@@ -129,22 +138,21 @@ pub trait PortalCollaborationVersionPort: Sync {
 /// binding read, exactly as in TypeScript; owner read errors propagate
 /// unchanged and domain denials keep their exact codes/messages.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_portal_collaboration_attachment_target<B, S, I>(
-    c: &mut PgConnection,
-    binding: &B,
-    social: &S,
-    incident: &I,
+pub async fn authorize_portal_collaboration_attachment_target<E, C>(
+    ctx: &mut C,
     actor: &PortalCollaborationActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
     now: i64,
-) -> Result<Option<PortalCollaborationScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<PortalCollaborationScope>, E>
 where
-    B: PortalBindingFactsPort,
-    S: ReadableSocialPostPort,
-    I: SupportIncidentFactsPort,
+    E: From<BusinessError>,
+    C: PortalBindingFactsReadPort<E> +
+        ReadableSocialPostReadPort<E> +
+        SupportIncidentFactsReadPort<E>,
+
 {
     match target_kind(target_type) {
         None => Ok(None),
@@ -152,7 +160,7 @@ where
             // Deny before touching the owner read, as in TypeScript.
             portal_binding_precheck(actor, target_id, operation)?;
             let query = portal_binding_query(actor, target_id, now);
-            let row = binding.read_portal_binding(c, &query).await?;
+            let row = ctx.read_portal_binding(&query).await?;
             Ok(Some(portal_binding_scope(
                 actor,
                 target_id,
@@ -161,11 +169,11 @@ where
             )?))
         }
         Some(PortalTargetKind::SupportIncident) => {
-            let row = incident.support_incident(c, actor, target_id).await?;
+            let row = ctx.support_incident(actor, target_id).await?;
             Ok(Some(support_incident_scope(actor, operation, &row)?))
         }
         Some(PortalTargetKind::SocialPost) => {
-            let row = social.readable_post(c, actor, target_id, now).await?;
+            let row = ctx.readable_post(actor, target_id, now).await?;
             Ok(Some(social_post_scope(
                 actor,
                 purpose_key,
@@ -181,27 +189,29 @@ where
 /// [`crate::domain::portal_collaboration_policy::owns_version_guard`]) and
 /// this helper only forwards the exact command identity and index.
 #[allow(clippy::too_many_arguments)]
-pub async fn portal_collaboration_attachment_target_version_guard<V>(
-    c: &mut PgConnection,
-    port: &V,
+pub async fn portal_collaboration_attachment_target_version_guard<E, V>(
+    port: &mut V,
     command_id: &str,
     target_type: &str,
     target_id: &str,
     company_id: &str,
     version: i64,
     index: usize,
-) -> Result<(), PgTransactionError<BusinessError>>
+) -> Result<(), E>
 where
-    V: PortalCollaborationVersionPort,
+    E: From<BusinessError>,
+    V: PortalCollaborationVersionReadPort<E>,
+
 {
     port.version_guard(
-        c,
         command_id,
-        target_type,
-        target_id,
-        company_id,
-        version,
-        index,
+        VersionGuard {
+            target_type,
+            target_id,
+            company_id,
+            version,
+            index,
+        },
     )
     .await
 }
@@ -209,18 +219,19 @@ where
 /// Passthrough mirroring `portalCollaborationAttachmentRecordVersionStep`
 /// (collaboration `social_post` only; see
 /// [`crate::domain::portal_collaboration_policy::owns_version_step`]).
-pub async fn portal_collaboration_attachment_record_version_step<V>(
-    c: &mut PgConnection,
-    port: &V,
+pub async fn portal_collaboration_attachment_record_version_step<E, V>(
+    port: &mut V,
     target_type: &str,
     target_id: &str,
     expected_version: i64,
     now: i64,
-) -> Result<(), PgTransactionError<BusinessError>>
+) -> Result<(), E>
 where
-    V: PortalCollaborationVersionPort,
+    E: From<BusinessError>,
+    V: PortalCollaborationVersionReadPort<E>,
+
 {
-    port.version_step(c, target_type, target_id, expected_version, now)
+    port.version_step(target_type, target_id, expected_version, now)
         .await
 }
 

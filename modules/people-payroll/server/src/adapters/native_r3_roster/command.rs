@@ -110,13 +110,13 @@ pub const SQL_ROSTER_INVALIDATE: &str = "WITH upd AS (UPDATE people_roster_reque
 /// `people_roster_stmt_8` template upsert (11 binds).
 pub const SQL_ROSTER_TEMPLATE_UPSERT: &str = "INSERT INTO people_roster_templates(id,company_id,department_id,name,start_time,end_time,capacity,active,version,created_by,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)\n        ON CONFLICT(id) DO UPDATE SET name=excluded.name,start_time=excluded.start_time,end_time=excluded.end_time,capacity=excluded.capacity,active=excluded.active,version=excluded.version,updated_at=excluded.updated_at";
 /// `people_roster_stmt_9` week insert (9 binds).
-pub const SQL_ROSTER_WEEK_INSERT: &str = "INSERT INTO people_roster_weeks(id,company_id,branch_id,department_id,week_start,timezone,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+pub const SQL_ROSTER_WEEK_INSERT: &str = "INSERT INTO people_roster_weeks(id,company_id,branch_id,department_id,week_start,timezone,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5::date,$6,$7,$8,$9)";
 /// `people_roster_stmt_10` shift insert (10 binds).
-pub const SQL_ROSTER_SHIFT_INSERT: &str = "INSERT INTO people_roster_shifts(id,week_id,template_id,name,local_date,start_time,end_time,starts_at,ends_at,capacity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)";
+pub const SQL_ROSTER_SHIFT_INSERT: &str = "INSERT INTO people_roster_shifts(id,week_id,template_id,name,local_date,start_time,end_time,starts_at,ends_at,capacity) VALUES($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10)";
 /// `people_roster_stmt_11` week publish (published_by, now, week id).
 pub const SQL_ROSTER_WEEK_PUBLISH: &str = "UPDATE people_roster_weeks SET state='published',published_by=$1,version=version+1,updated_at=$2 WHERE id=$3";
 /// `people_roster_stmt_12` shift upsert (11 binds).
-pub const SQL_ROSTER_SHIFT_UPSERT: &str = "INSERT INTO people_roster_shifts(id,week_id,template_id,name,local_date,start_time,end_time,starts_at,ends_at,capacity,version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)\n        ON CONFLICT(id) DO UPDATE SET template_id=excluded.template_id,name=excluded.name,local_date=excluded.local_date,start_time=excluded.start_time,end_time=excluded.end_time,starts_at=excluded.starts_at,ends_at=excluded.ends_at,capacity=excluded.capacity,version=excluded.version";
+pub const SQL_ROSTER_SHIFT_UPSERT: &str = "INSERT INTO people_roster_shifts(id,week_id,template_id,name,local_date,start_time,end_time,starts_at,ends_at,capacity,version) VALUES($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11)\n        ON CONFLICT(id) DO UPDATE SET template_id=excluded.template_id,name=excluded.name,local_date=excluded.local_date,start_time=excluded.start_time,end_time=excluded.end_time,starts_at=excluded.starts_at,ends_at=excluded.ends_at,capacity=excluded.capacity,version=excluded.version";
 /// `people_roster_stmt_13`/`stmt_16` release assignments by shift.
 pub const SQL_ROSTER_RELEASE_BY_SHIFT: &str = "UPDATE people_roster_assignments SET state='released',version=version+1 WHERE shift_id=$1 AND state='assigned'";
 /// `people_roster_stmt_14` week bump (now, week id).
@@ -1680,7 +1680,7 @@ async fn shift_cancel(
         .execute(&mut *connection)
         .await
         .map_err(|_| unavailable())?;
-    invalidate(connection, actor, &[id.clone()], &assignment_ids, "").await?;
+    invalidate(connection, actor, std::slice::from_ref(&id), &assignment_ids, "").await?;
     let bumped = rows_json(
         sqlx::query(SQL_ROSTER_WEEK_BUMP_RETURNING)
             .bind(now_ms())
@@ -2122,6 +2122,9 @@ mod tests {
         assert!(SQL_ROSTER_TEMPLATE_BY_ID.contains("department_id=$3"));
         assert!(SQL_ROSTER_TIMEZONE.contains("pg_timezone_names"));
         assert!(SQL_ROSTER_WEEK_EXISTS.contains("week_start=$3::date"));
+        assert!(SQL_ROSTER_WEEK_INSERT.contains("$5::date"));
+        assert!(SQL_ROSTER_SHIFT_INSERT.contains("$5::date"));
+        assert!(SQL_ROSTER_SHIFT_UPSERT.contains("$5::date"));
         assert!(
             SQL_ROSTER_NOTIFY_MANAGERS
                 .contains("iam_role_allows(a.role,a.company_id,'roster.approve')")
@@ -2278,7 +2281,7 @@ mod tests {
                  CREATE TABLE organization_positions(id text PRIMARY KEY,company_id text,branch_id text,department_id text,title text,level_id text,reports_to_position_id text,is_ceo integer,active integer,version bigint,created_by text,created_at bigint,updated_at bigint,requirements text,roster_required integer);\
                  CREATE TABLE assignments(id text PRIMARY KEY,user_id text,role text,modules_json text,company_id text,branch_id text,valid_from bigint,valid_until bigint,revoked_at bigint,version bigint,scope_kind text,scope_node_id text,parent_id text,source text,source_id text);\
                  CREATE TABLE organization_nodes(id text PRIMARY KEY,company_id text,parent_id text,status text,kind text,display_name text,branch_id text);\
-                 CREATE TABLE people_roster_weeks(id text PRIMARY KEY,company_id text,branch_id text,department_id text,week_start text,timezone text,state text NOT NULL DEFAULT 'draft',version bigint NOT NULL DEFAULT 1,created_by text,published_by text,created_at bigint,updated_at bigint);\
+                 CREATE TABLE people_roster_weeks(id text PRIMARY KEY,company_id text,branch_id text,department_id text,week_start date,timezone text,state text NOT NULL DEFAULT 'draft',version bigint NOT NULL DEFAULT 1,created_by text,published_by text,created_at bigint,updated_at bigint);\
                  CREATE TABLE people_roster_templates(id text PRIMARY KEY,company_id text,department_id text,name text,start_time text,end_time text,capacity integer,active boolean,version bigint,created_by text,updated_at bigint);\
                  CREATE TABLE people_roster_locks(company_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1);\
                  CREATE TABLE people_roster_history(id text PRIMARY KEY,company_id text,department_id text,week_id text,request_id text,record_id text,action text,actor_id text,reason text,evidence_json text,created_at bigint);\

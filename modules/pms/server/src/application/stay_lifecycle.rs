@@ -108,7 +108,7 @@ where
         != normalized
             .input
             .stay_id()
-            .or_else(|| match &normalized.input {
+            .or(match &normalized.input {
                 PmsStayLifecycleInput::ReservationNoShow(input) => Some(input.id.as_str()),
                 _ => None,
             })

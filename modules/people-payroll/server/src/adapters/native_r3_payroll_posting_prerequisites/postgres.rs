@@ -562,27 +562,38 @@ impl PostingStore for PgPostingStore<'_> {
         let operation = operation.to_owned();
         let record_id = record_id.to_owned();
         let hash = hash.to_owned();
-        let actor = actor.clone();
+        let user = actor.user_id.clone();
+        let company = actor.company_id.clone();
         Box::pin(async move {
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+                "SELECT result_json FROM command_receipts WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND authority_json::jsonb->>'companyId'=$4 AND record_id=$5 AND request_hash=$6 FOR UPDATE",
             )
             .bind(&key)
+            .bind(&operation)
+            .bind(&user)
+            .bind(&company)
+            .bind(&record_id)
+            .bind(&hash)
             .fetch_optional(&mut *self.connection)
             .await
             .map_err(|_| unavailable())?;
-            let Some(row) = row else {
-                return Ok(None);
-            };
-            let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
-            if stored != hash {
+            if let Some(row) = row {
+                let raw: Option<String> =
+                    row.try_get("result_json").map_err(|_| unavailable())?;
+                let text = raw.ok_or_else(unavailable)?;
+                let value: Value = serde_json::from_str(&text).map_err(|_| unavailable())?;
+                return Ok(Some(value));
+            }
+            let prior =
+                sqlx::query("SELECT 1 FROM command_receipts WHERE command_id=$1 FOR UPDATE")
+                    .bind(&key)
+                    .fetch_optional(&mut *self.connection)
+                    .await
+                    .map_err(|_| unavailable())?;
+            if prior.is_some() {
                 return Err(idempotency_conflict());
             }
-            let _ = (&actor, &operation, &record_id);
-            let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
-            let text = raw.ok_or_else(unavailable)?;
-            let value: Value = serde_json::from_str(&text).map_err(|_| unavailable())?;
-            Ok(Some(value))
+            Ok(None)
         })
     }
 
@@ -648,7 +659,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_CHART,
@@ -723,7 +734,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_ACCOUNT,
@@ -781,7 +792,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_PERIOD,
@@ -839,7 +850,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_RATE,
@@ -1167,7 +1178,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_FINAL_PAY_CANCEL,
@@ -1419,7 +1430,7 @@ impl PostingStore for PgPostingStore<'_> {
             );
             let result_json = serde_json::to_string(&result).map_err(|_| unavailable())?;
             insert_ledger(
-                &mut self.connection,
+                self.connection,
                 &actor,
                 &key,
                 OP_ISSUE_PAYSLIPS,
@@ -1445,7 +1456,8 @@ mod execution_tests {
         ModulePort, PostingFuture, PostingPorts, PurchasePort,
     };
     use crate::adapters::native_r3_payroll_posting_prerequisites::domain::{
-        PostingActor, context_key,
+        IssueInput, OP_CHART, OP_ISSUE_PAYSLIPS, PostingActor, context_key, fingerprint,
+        issue_json,
     };
     use crate::adapters::native_r3_payroll_posting_prerequisites::http::{PostingTarget, router};
     use erpx_platform_runtime_server::public::http_support::{Router, serve};
@@ -1762,6 +1774,49 @@ mod execution_tests {
             assert_eq!(status, 201, "issue replay: {body}");
             assert_eq!(body["data"]["payslipIds"][0], "payslip-run-1-item-1");
 
+            {
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut store = PgPostingStore::new(&mut *connection);
+                let input = IssueInput {
+                    expected_version: 2,
+                    reason: "issue posted payslips now".to_owned(),
+                };
+                let hash = fingerprint(&actor, OP_ISSUE_PAYSLIPS, "run-1", &issue_json(&input));
+                let valid = store
+                    .replay(&actor, "issue-key-1", OP_ISSUE_PAYSLIPS, "run-1", &hash)
+                    .await
+                    .unwrap();
+                assert!(valid.is_some(), "valid replay: {valid:?}");
+                let mut other_user = actor.clone();
+                other_user.user_id = "user-2".to_owned();
+                let cross_user = store
+                    .replay(&other_user, "issue-key-1", OP_ISSUE_PAYSLIPS, "run-1", &hash)
+                    .await;
+                assert_eq!(cross_user.unwrap_err().code, "IDEMPOTENCY_CONFLICT");
+                let mut other_company = actor.clone();
+                other_company.company_id = "co-2".to_owned();
+                let cross_company = store
+                    .replay(&other_company, "issue-key-1", OP_ISSUE_PAYSLIPS, "run-1", &hash)
+                    .await;
+                assert_eq!(cross_company.unwrap_err().code, "IDEMPOTENCY_CONFLICT");
+                let cross_operation = store
+                    .replay(&actor, "issue-key-1", OP_CHART, "run-1", &hash)
+                    .await;
+                assert_eq!(
+                    cross_operation.unwrap_err().code,
+                    "IDEMPOTENCY_CONFLICT"
+                );
+                let cross_record = store
+                    .replay(&actor, "issue-key-1", OP_ISSUE_PAYSLIPS, "run-2", &hash)
+                    .await;
+                assert_eq!(cross_record.unwrap_err().code, "IDEMPOTENCY_CONFLICT");
+                let absent = store
+                    .replay(&actor, "absent-key-1", OP_ISSUE_PAYSLIPS, "run-1", &hash)
+                    .await
+                    .unwrap();
+                assert!(absent.is_none(), "absent replay: {absent:?}");
+            }
+
             let mut connection = pool.raw().acquire().await.unwrap();
             let charts: i64 = sqlx::query_scalar("SELECT count(*) FROM finance_charts WHERE company_id='co' AND name='Main chart'")
                 .fetch_one(&mut *connection)
@@ -1780,8 +1835,9 @@ mod execution_tests {
                     .await
                     .unwrap();
             assert!(html.contains("Ada Example"), "payslip html: {html}");
-            pool.close().await;
+            drop(connection);
             server.abort();
+            pool.close().await;
         })
         .await;
         result.unwrap();

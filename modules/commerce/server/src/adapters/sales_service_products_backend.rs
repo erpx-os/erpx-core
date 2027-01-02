@@ -132,9 +132,9 @@ impl SalesServiceProductsActor {
 
 fn valid_actor(actor: &SalesServiceProductsActor) -> bool {
     !actor.user_id.is_empty()
-        && actor.user_id.len() <= 200
+        && actor.user_id.chars().count() <= 200
         && !actor.company_id.is_empty()
-        && actor.company_id.len() <= 200
+        && actor.company_id.chars().count() <= 200
         && !actor.user_id.chars().any(char::is_control)
         && !actor.company_id.chars().any(char::is_control)
 }
@@ -523,11 +523,18 @@ impl SalesServiceProductsHttpBackend for SalesServiceProductsBackend {
 }
 
 #[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use erpx_platform_runtime_server::public::http_support::HeaderMap;
     use erpx_platform_shared_server::public::CommandKey;
     use serde_json::json;
+    use erpx_platform_runtime_server::public::postgres::{
+        MigrationTrack, load_migrations, migrate_database,
+    };
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -869,7 +876,7 @@ mod tests {
         assert!(view["currency"].is_null());
         assert_eq!(view["canCreate"], false);
         assert_eq!(view["products"][0]["id"], "p1");
-        assert!(view["contextKey"].as_str().is_some_and(|k| k.len() == 64));
+        assert!(view["contextKey"].as_str().is_some_and(|k| k.chars().count() == 64));
     }
 
     #[tokio::test]
@@ -1000,5 +1007,238 @@ mod tests {
         assert_eq!(error.kind, FailureKind::Forbidden);
         assert_eq!(error.code, "SALES_SERVICE_SCOPE_REQUIRED");
         assert_eq!(*tx.create_calls.lock().unwrap(), 0);
+    }
+
+    async fn create_keyed(
+        backend: &SalesServiceProductsBackend,
+        body: &Value,
+        key: &str,
+    ) -> Result<Value, BusinessError> {
+        let headers = HeaderMap::new();
+        let key = CommandKey::new(key).unwrap();
+        backend
+            .create(SalesServiceProductsHttpRequest {
+                host: "acme.example.test",
+                holding_slug: "acme",
+                headers: &headers,
+                body: Some(body),
+                key: Some(&key),
+            })
+            .await
+    }
+
+    async fn migrate(pool: &DatabasePool) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+        let files = load_migrations(&root, MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+            .await
+            .unwrap();
+    }
+
+    async fn serve_sales_service_products(
+        backend: SalesServiceProductsBackend,
+    ) -> std::net::SocketAddr {
+        let router = crate::adapters::sales_service_products_http::commerce_sales_service_products_http_router(vec![
+            crate::adapters::sales_service_products_http::SalesServiceProductsHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(backend),
+            },
+        ])
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        addr
+    }
+
+    fn raw_post(key: &str, body: &str) -> String {
+        format!(
+            "POST /api/v1/holdings/acme/commerce/sales-service-products HTTP/1.1\r\nHost: acme.example.test\r\nContent-Type: application/json\r\nIdempotency-Key: {key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn raw_get() -> String {
+        "GET /api/v1/holdings/acme/commerce/sales-service-products HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n".to_owned()
+    }
+
+    async fn raw_http(addr: std::net::SocketAddr, raw: String) -> (u16, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let status = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
+        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    async fn product_count(pool: &DatabasePool) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_products WHERE company_id=$1 AND id=$2",
+        )
+        .bind(COMPANY)
+        .bind("products-key-0001")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+    }
+
+    async fn receipt_count(pool: &DatabasePool) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM command_receipts WHERE command_id=$1 \
+             AND operation='commerce.products.create'",
+        )
+        .bind("key-0001")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn p05_sales_02_03_grant_create_list_replay_on_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            eprintln!("skipping p05_sales_02_03 postgres: ERPX_TEST_ADMIN_URL absent");
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            migrate(&pool).await;
+            let body = json!({"itemType":"service","trackingMode":"none","sku":"SVC-9","name":"New service","unit":"each","price":"12.50","taxBps":700,"status":"active"});
+            let denied_purchase = {
+                let mut purchase = StubPurchase::ok();
+                purchase.access[0].new_work = false;
+                purchase
+            };
+            let denied_backend = SalesServiceProductsBackend::new(
+                pool.clone(),
+                Arc::new(StubSession::new(actor())),
+                Arc::new(denied_purchase),
+                Arc::new(StubFinance::one(finance(Some("THB")))),
+            );
+            let denied = create_keyed(&denied_backend, &body, "key-0001")
+                .await
+                .unwrap_err();
+            assert_eq!(denied.kind, FailureKind::Unavailable);
+            assert_eq!(denied.code, "COMMERCE_SALES_SERVICE_PRODUCTS_UNAVAILABLE");
+            assert_eq!(product_count(&pool).await, 0);
+            assert_eq!(receipt_count(&pool).await, 0);
+            let granted_backend = SalesServiceProductsBackend::new(
+                pool.clone(),
+                Arc::new(StubSession::new(actor())),
+                Arc::new(StubPurchase::ok()),
+                Arc::new(StubFinance::one(finance(Some("THB")))),
+            );
+            let receipt = create_keyed(&granted_backend, &body, "key-0001")
+                .await
+                .expect("create after commerce grant");
+            assert_eq!(receipt, json!({"id":"products-key-0001","version":1}));
+            assert_eq!(product_count(&pool).await, 1);
+            assert_eq!(receipt_count(&pool).await, 1);
+            let view = list(&granted_backend).await.expect("list after create");
+            assert_eq!(view["available"], true);
+            assert_eq!(view["canCreate"], true);
+            assert_eq!(view["products"].as_array().unwrap().len(), 1);
+            assert_eq!(view["products"][0]["id"], "products-key-0001");
+            assert_eq!(view["products"][0]["sku"], "SVC-9");
+            assert_eq!(view["products"][0]["name"], "New service");
+            assert_eq!(view["products"][0]["priceMinor"], 1250);
+            assert_eq!(view["products"][0]["taxBps"], 700);
+            assert_eq!(view["products"][0]["status"], "active");
+            assert_eq!(view["products"][0]["version"], 1);
+            let replay = create_keyed(&granted_backend, &body, "key-0001")
+                .await
+                .expect("replay same key");
+            assert_eq!(replay, receipt);
+            assert_eq!(product_count(&pool).await, 1);
+            assert_eq!(receipt_count(&pool).await, 1);
+            let view_after_replay = list(&granted_backend)
+                .await
+                .expect("list after replay");
+            assert_eq!(view_after_replay["products"].as_array().unwrap().len(), 1);
+            let mut changed_body = body.clone();
+            changed_body["name"] = json!("Changed service");
+            let conflict = create_keyed(&granted_backend, &changed_body, "key-0001")
+                .await
+                .unwrap_err();
+            assert_eq!(conflict.kind, FailureKind::Conflict);
+            assert_eq!(conflict.code, "SALES_SERVICE_PRODUCT_SOURCE_CHANGED");
+            assert_eq!(product_count(&pool).await, 1);
+            assert_eq!(receipt_count(&pool).await, 1);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p05_sales_02_03_http_grant_create_list_replay_on_postgres() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            eprintln!("skipping p05_sales_02_03 http postgres: ERPX_TEST_ADMIN_URL absent");
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            migrate(&pool).await;
+            let body = r#"{"itemType":"service","trackingMode":"none","sku":"SVC-9","name":"New service","unit":"each","price":"12.50","taxBps":700,"status":"active"}"#;
+            let denied_purchase = {
+                let mut purchase = StubPurchase::ok();
+                purchase.access[0].new_work = false;
+                purchase
+            };
+            let denied_backend = SalesServiceProductsBackend::new(
+                pool.clone(),
+                Arc::new(StubSession::new(actor())),
+                Arc::new(denied_purchase),
+                Arc::new(StubFinance::one(finance(Some("THB")))),
+            );
+            let denied_addr = serve_sales_service_products(denied_backend).await;
+            let (status, denied) = raw_http(denied_addr, raw_post("key-0001", body)).await;
+            assert_eq!(status, 503, "{denied}");
+            assert_eq!(denied["error"]["code"], "COMMERCE_SALES_SERVICE_PRODUCTS_UNAVAILABLE", "{denied}");
+            assert_eq!(product_count(&pool).await, 0);
+            assert_eq!(receipt_count(&pool).await, 0);
+            let granted_backend = SalesServiceProductsBackend::new(
+                pool.clone(),
+                Arc::new(StubSession::new(actor())),
+                Arc::new(StubPurchase::ok()),
+                Arc::new(StubFinance::one(finance(Some("THB")))),
+            );
+            let addr = serve_sales_service_products(granted_backend).await;
+            let (status, created) = raw_http(addr, raw_post("key-0001", body)).await;
+            assert_eq!(status, 201, "{created}");
+            assert_eq!(created, json!({"data":{"id":"products-key-0001","version":1}}));
+            assert_eq!(product_count(&pool).await, 1);
+            assert_eq!(receipt_count(&pool).await, 1);
+            let (status, view) = raw_http(addr, raw_get()).await;
+            assert_eq!(status, 200, "{view}");
+            assert_eq!(view["data"]["products"].as_array().unwrap().len(), 1);
+            assert_eq!(view["data"]["products"][0]["id"], "products-key-0001");
+            assert_eq!(view["data"]["products"][0]["sku"], "SVC-9");
+            let (status, replayed) = raw_http(addr, raw_post("key-0001", body)).await;
+            assert_eq!(status, 201, "{replayed}");
+            assert_eq!(replayed, created);
+            assert_eq!(product_count(&pool).await, 1);
+            assert_eq!(receipt_count(&pool).await, 1);
+            let (status, view_after) = raw_http(addr, raw_get()).await;
+            assert_eq!(status, 200, "{view_after}");
+            assert_eq!(view_after["data"]["products"].as_array().unwrap().len(), 1);
+            let mutated = body.replace("New service", "Changed service");
+            let (status, conflict) = raw_http(addr, raw_post("key-0001", &mutated)).await;
+            assert_eq!(status, 409, "{conflict}");
+            assert_eq!(conflict["error"]["code"], "SALES_SERVICE_PRODUCT_SOURCE_CHANGED", "{conflict}");
+            assert_eq!(product_count(&pool).await, 1);
+            assert_eq!(receipt_count(&pool).await, 1);
+        })
+        .await;
     }
 }

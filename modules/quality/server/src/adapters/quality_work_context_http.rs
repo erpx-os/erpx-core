@@ -143,14 +143,14 @@ fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a st
 
 fn valid_slug(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 128
+        && value.chars().count() <= 128
         && value.bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_'))
 }
 
 fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && !value.bytes().any(|byte| matches!(byte, b'\x00'..=b'\x1f' | b'\x7f'))
 }
 
@@ -163,7 +163,8 @@ fn valid_origin(origin: &str) -> bool {
         !host.is_empty()
             && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count())
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -504,6 +505,14 @@ mod tests {
             block_on(state.work_response(&evil, "acme")).status(),
             StatusCode::FORBIDDEN
         );
+    }
+
+    #[test]
+    fn hold_id_bounds_count_unicode_scalars() {
+        assert!(valid_id(&"ก".repeat(200)));
+        assert!(valid_id(&"😀".repeat(200)));
+        assert!(!valid_id(&"ก".repeat(201)));
+        assert!(!valid_id(&"😀".repeat(201)));
     }
 
     #[test]

@@ -13,7 +13,7 @@ export async function recordPeoplePlacementLevelHistory(
   reason: string,
   commandId: string,
   now: number,
-  companyId = '',
+  companyId: string,
 ): Promise<SqlResult> {
   const result = await nativeOrgExecute(
     companyId,

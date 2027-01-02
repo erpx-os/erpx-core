@@ -112,17 +112,18 @@ export function nativeCrmGuard(
   companyId: string,
 ): SqlStatement {
   const bound = [...values];
-  const context: { companyId?: string; now?: number } = {};
+  const context: { companyId?: string; now?: number; db?: SqlDatabase; userId?: string; assignmentId?: string; holdingId?: string } = {};
   const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const planned = await plan(kind, bound);
-    const effect = assertionPlan(db, key, step, planned);
+    const unit = context.db ?? db;
+    const effect = assertionPlan(unit, key, step, planned);
     return effect
-      .withContext({ db, companyId: context.companyId ?? companyId, key, now: context.now ?? Date.now() })
+      .withContext({ db: unit, companyId: context.companyId ?? companyId, key, now: context.now ?? Date.now(), userId: context.userId, assignmentId: context.assignmentId, holdingId: context.holdingId })
       .run();
   };
   const descriptor = {
     __nativeWrite: true as const,
-    withContext(next: { companyId?: string; now?: number }) {
+    withContext(next: { companyId?: string; now?: number; db?: SqlDatabase; userId?: string; assignmentId?: string; holdingId?: string }) {
       Object.assign(context, next);
       return descriptor;
     },

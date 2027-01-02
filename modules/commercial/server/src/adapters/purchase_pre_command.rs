@@ -56,20 +56,33 @@ pub fn write_purchase_pre_command_shadow(
         let _ = writer.write_all(b"\n");
     }
 }
+pub struct PurchasePreCommandInput<'a> {
+    pub holding: &'a HoldingId,
+    pub company: &'a CompanyId,
+    pub catalogue: &'a CommercialCatalogue,
+    pub capability: &'a str,
+    pub purpose: CapabilityPurpose,
+    pub mode: PackageEnforcementMode,
+    pub clock: &'a (dyn Clock + Sync),
+}
+
 /// Disabled makes no query or clock read. In other modes the caller supplies
 /// trusted owner scope and acquires every source lock before the first snapshot.
 /// The clock is sampled after the facts read, matching the TS read phase.
 pub async fn inspect_purchase_pre_command(
     c: &mut PgConnection,
     boundary: Option<&CurrentCanonicalPurchaseWriteBoundary<'_>>,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    mode: PackageEnforcementMode,
-    clock: &(dyn Clock + Sync),
+    input: &PurchasePreCommandInput<'_>,
 ) -> Result<Option<PurchasePreCommandDecision>, Error> {
+    let &PurchasePreCommandInput {
+        holding,
+        company,
+        catalogue,
+        capability,
+        purpose,
+        mode,
+        clock,
+    } = input;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(None);
     }

@@ -5,8 +5,9 @@
 //! module doc); `fail_closed` remains the unbound 503 placeholder.
 pub use crate::adapters::evidence_transfer_backend::{
     BillingEvidenceIntake, BillingEvidenceScannerPort, BillingEvidenceSessionPort,
-    BillingEvidenceTransferBackend, ClamdBillingEvidenceConfig, ClamdBillingEvidenceScanner,
-    FailClosedBillingEvidenceScannerPort, FailClosedBillingEvidenceSessionPort,
+    BillingEvidenceTransferBackend, ClamScanBillingEvidenceScanner,
+    ClamdBillingEvidenceConfig, ClamdBillingEvidenceScanner,
+    EvidenceDetect, FailClosedBillingEvidenceScannerPort, FailClosedBillingEvidenceSessionPort,
     FilesystemEvidenceByteStore, HeaderBillingEvidenceSessionPort, InMemoryEvidenceByteStore,
     detect_evidence_media_type,
 };

@@ -101,6 +101,47 @@ pub fn finance_service_invoice_post_router<C: Clock + Send + Sync + 'static>(
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
+fn percent_decode(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+fn bound_action<'a>(path: &'a str, collection: &str, slug: &str, id: &str) -> Option<&'a str> {
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() != 9
+        || segments[0] != ""
+        || segments[1] != "api"
+        || segments[2] != "v1"
+        || segments[3] != "holdings"
+        || segments[5] != "finance"
+        || segments[6] != collection
+        || slug.is_empty()
+        || id.is_empty()
+        || percent_decode(segments[4])? != slug
+        || percent_decode(segments[7])? != id
+    {
+        return None;
+    }
+    match (collection, segments[8]) {
+        ("invoices", "post" | "flow" | "confirm-no-charge" | "post-runtime")
+        | ("journals", "flow") => Some(segments[8]),
+        _ => None,
+    }
+}
 async fn invoice_post<C: Clock + Send + Sync + 'static>(
     State(state): State<Arc<PostState<C>>>,
     Path((slug, id)): Path<(String, String)>,
@@ -110,7 +151,7 @@ async fn invoice_post<C: Clock + Send + Sync + 'static>(
         let host = unique_request_header(request.headers(), "host")?
             .ok_or_else(missing)?
             .to_owned();
-        let target = crate::http_scope::selected_company_target(&state.targets,&host,&slug,request.headers())?;
+        let (target,target_selection) = crate::http_scope::deferred_company_target(&state.targets,&host,&slug,request.headers())?;
         let inbound = parse_inbound_account_request(&state.policy, request.headers())?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -125,16 +166,24 @@ async fn invoice_post<C: Clock + Send + Sync + 'static>(
             )
             .into());
         }
+        let action=bound_action(request.uri().path(),"invoices",&slug,&id).ok_or_else(missing)?.to_owned();
+        let runtime=action=="post-runtime";
+        if runtime != (request.method()==axum::http::Method::GET) {
+            return Err(missing().into());
+        }
+        let no_charge=action=="confirm-no-charge";
+        let flow=action=="flow";
         let scope = state.scopes.slugs(request.headers());
         let (branch, department) = scope.as_ref().cloned().unwrap_or_default();
         let captured = CapturedHoldingMutation::capture(request.headers(), branch, department);
-        if request.method() == axum::http::Method::GET {
+        if runtime {
             return read_service_invoice_post_runtime(
                 &target.authorizer,
                 &host,
                 inbound.into_proof(),
                 move || {
                     scope?;
+                    target_selection?;
                     captured.resolve()
                 },
                 target.configuration.clone(),
@@ -147,8 +196,6 @@ async fn invoice_post<C: Clock + Send + Sync + 'static>(
         for value in request.headers().get_all("idempotency-key") {
             keys.append("idempotency-key", value.clone());
         }
-        let no_charge=request.uri().path().ends_with("/confirm-no-charge");
-        let flow=request.uri().path().ends_with("/flow");
         let proof = inbound.into_proof();
         let body = to_bytes(request.into_body(), BODY_LIMIT)
             .await
@@ -161,11 +208,11 @@ async fn invoice_post<C: Clock + Send + Sync + 'static>(
             Ok(WorkflowRequest{key:CommandKey::new(key)?.as_str().to_owned(),operation:if no_charge{"finance.service-no-charge.confirm"}else if flow{"flow.assign"}else{"finance.invoice.post"}.into(),record_id:id.clone(),input})
         };
         if no_charge{
-            crate::finance_service_no_charge::execute_service_no_charge(&target.authorizer,&host,proof,move||{scope?;captured.resolve()},target.configuration.clone(),target.clock.clone(),prepare).await
+            crate::finance_service_no_charge::execute_service_no_charge(&target.authorizer,&host,proof,move||{scope?;target_selection?;captured.resolve()},target.configuration.clone(),target.clock.clone(),prepare).await
         }else if flow{
-            crate::finance_service_invoice_flow_command::execute_service_invoice_flow_assignment(&target.authorizer,&host,proof,move||{scope?;captured.resolve()},target.configuration.clone(),target.clock.clone(),prepare).await
+            crate::finance_service_invoice_flow_command::execute_service_invoice_flow_assignment(&target.authorizer,&host,proof,move||{scope?;target_selection?;captured.resolve()},target.configuration.clone(),target.clock.clone(),prepare).await
         }else{
-            execute_service_invoice_post(&target.authorizer,&host,proof,move||{scope?;captured.resolve()},target.configuration.clone(),target.clock.clone(),prepare).await
+            execute_service_invoice_post(&target.authorizer,&host,proof,move||{scope?;target_selection?;captured.resolve()},target.configuration.clone(),target.clock.clone(),prepare).await
         }
     }
     .await;
@@ -207,18 +254,19 @@ async fn field_journal_flow<C: Clock + Send + Sync + 'static>(
     use erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest;
     let result:Result<serde_json::Value,PgTransactionError<BusinessError>>=async{
         let host=unique_request_header(request.headers(),"host")?.ok_or_else(missing)?.to_owned();
-        let target=crate::http_scope::selected_company_target(&state.targets,&host,&slug,request.headers())?;
+        let (target,target_selection)=crate::http_scope::deferred_company_target(&state.targets,&host,&slug,request.headers())?;
         let inbound=parse_inbound_account_request(&state.policy,request.headers())?;
         if !matches!(inbound.audience(),RequestAudience::Holding{..}){return Err(missing().into())}
         if unique_request_header(request.headers(),"origin")?.is_some_and(|v|v!=inbound.expected_origin()){
             return Err(BusinessError::new(FailureKind::Forbidden,"ORIGIN_FORBIDDEN","Use the application origin.").into())
         }
+        if bound_action(request.uri().path(),"journals",&slug,&id)!=Some("flow"){return Err(missing().into())}
         let scope=state.scopes.slugs(request.headers());let(branch,department)=scope.as_ref().cloned().unwrap_or_default();
         let captured=CapturedHoldingMutation::capture(request.headers(),branch,department);
         let config=target.configuration.clone();let clock=target.clock.clone();let company=config.company.clone();
         if request.method()==axum::http::Method::GET{
             let source=crate::finance_field_journal_flow_command::Sources::new(&config)?;
-            return Box::pin(target.authorizer.execute_with_sources_deferred(&host,inbound.into_proof(),move||{scope?;captured.resolve_read(company)},WorkAuthorizationRequest{permission:"finance.read".into(),module:Some("finance".into()),destination:"finance/journals".into(),api:true},source,move|c,current|{
+            return Box::pin(target.authorizer.execute_with_sources_deferred(&host,inbound.into_proof(),move||{scope?;target_selection?;captured.resolve_read(company)},WorkAuthorizationRequest{permission:"finance.read".into(),module:Some("finance".into()),destination:"finance/journals".into(),api:true},source,move|c,current|{
                 let(config,clock,id)=(config.clone(),clock.clone(),id.clone());
                 Box::pin(async move{
                     let id=erpx_platform_shared_server::public::RecordId::new(id)?;
@@ -244,7 +292,7 @@ async fn field_journal_flow<C: Clock + Send + Sync + 'static>(
             let key=unique_request_header(&keys,"idempotency-key")?.filter(|v|!v.is_empty()).ok_or_else(||BusinessError::invalid("IDEMPOTENCY_KEY_REQUIRED","Idempotency-Key is required."))?;
             Ok(WorkflowRequest{key:CommandKey::new(key)?.as_str().to_owned(),operation:"flow.assign".into(),record_id:id.clone(),input})
         };
-        let reply=Box::pin(crate::finance_field_journal_flow_command::execute_field_journal_flow_assignment(&target.authorizer,&host,proof,move||{scope?;captured.resolve()},config,clock,prepare)).await?;
+        let reply=Box::pin(crate::finance_field_journal_flow_command::execute_field_journal_flow_assignment(&target.authorizer,&host,proof,move||{scope?;target_selection?;captured.resolve()},config,clock,prepare)).await?;
         let data:crate::finance_field_journal_flow::FinanceFieldJournalFlowResult=serde_json::from_str(reply.as_str()).map_err(|_|BusinessError::new(FailureKind::Unavailable,"FINANCE_FIELD_JOURNAL_FLOW_UNAVAILABLE","The journal workflow could not be encoded."))?;
         serde_json::to_value(crate::finance_field_journal_flow::FinanceFieldJournalFlowCommandResponse{data}).map_err(|_|BusinessError::new(FailureKind::Unavailable,"FINANCE_FIELD_JOURNAL_FLOW_UNAVAILABLE","The journal workflow could not be encoded.").into())
     }.await;
@@ -266,4 +314,126 @@ async fn field_journal_flow<C: Clock + Send + Sync + 'static>(
             .insert(name, axum::http::HeaderValue::from_static(value));
     }
     response
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bound_action_binds_exact_invoice_and_journal_paths() {
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1/post",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            Some("post")
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1/post-runtime",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            Some("post-runtime")
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/journals/journal-1/flow",
+                "journals",
+                "acme",
+                "journal-1"
+            ),
+            Some("flow")
+        );
+    }
+    #[test]
+    fn bound_action_rejects_mismatched_path_segments() {
+        let path = "/api/v1/holdings/acme/finance/invoices/field-invoice-1/post";
+        assert_eq!(bound_action(path, "invoices", "other", "field-invoice-1"), None);
+        assert_eq!(bound_action(path, "invoices", "acme", "field-invoice-2"), None);
+        assert_eq!(bound_action(path, "journals", "acme", "field-invoice-1"), None);
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1/post/extra",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            None
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1/flow/post",
+                "invoices",
+                "acme",
+                "field-invoice-1/flow"
+            ),
+            None
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            None
+        );
+    }
+    #[test]
+    fn bound_action_rejects_unregistered_actions() {
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1/bogus",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            None
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice-1/",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            None
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/journals/journal-1/post",
+                "journals",
+                "acme",
+                "journal-1"
+            ),
+            None
+        );
+    }
+    #[test]
+    fn bound_action_decodes_percent_encoded_segments() {
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice%2D1/post",
+                "invoices",
+                "acme",
+                "field-invoice-1"
+            ),
+            Some("post")
+        );
+        assert_eq!(
+            bound_action(
+                "/api/v1/holdings/acme/finance/invoices/field-invoice%2D1/post",
+                "invoices",
+                "acme",
+                "field-invoice%2D1"
+            ),
+            None
+        );
+        assert_eq!(percent_decode("%zz"), None);
+        assert_eq!(percent_decode("abc%2"), None);
+        assert_eq!(percent_decode("%C3%A9"), Some("\u{e9}".to_owned()));
+    }
 }

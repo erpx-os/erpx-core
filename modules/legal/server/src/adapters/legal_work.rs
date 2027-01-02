@@ -162,7 +162,7 @@ fn unavailable() -> BusinessError {
 }
 
 fn bounded_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 512 && !value.chars().any(char::is_control)
 }
 
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
@@ -789,5 +789,11 @@ mod tests {
             transaction.rollback().await.unwrap();
         })
         .await;
+    }
+
+    #[test]
+    fn bounded_text_counts_unicode_scalars() {
+        assert!(bounded_text(&"\u{00e9}".repeat(512)));
+        assert!(!bounded_text(&"\u{00e9}".repeat(513)));
     }
 }

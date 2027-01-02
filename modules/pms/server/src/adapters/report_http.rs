@@ -117,7 +117,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -210,7 +210,7 @@ fn query(request: &Request) -> Result<BTreeMap<String, String>, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Ok(values);
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     for pair in raw.split('&') {
@@ -607,7 +607,9 @@ async fn read_pace(
   SELECT 0 position,COALESCE($1::timestamptz,transaction_timestamp()) as_of
   UNION ALL SELECT 1,COALESCE($2::timestamptz,COALESCE($3::timestamptz,transaction_timestamp())-interval '7 days')
 ), covered AS (
-  SELECT o.*,c.started_at coverage_since,COALESCE(o.as_of>=c.started_at,false) covered
+  SELECT o.position,o.as_of,
+  CASE WHEN COALESCE(o.as_of>=c.started_at AND EXISTS(SELECT 1 FROM pms_booking_observations h WHERE h.property_id=$4 AND h.kind='reservation' AND h.observed_at>=c.started_at AND h.observed_at<=o.as_of),false) THEN c.started_at END coverage_since,
+  COALESCE(o.as_of>=c.started_at AND EXISTS(SELECT 1 FROM pms_booking_observations h WHERE h.property_id=$4 AND h.kind='reservation' AND h.observed_at>=c.started_at AND h.observed_at<=o.as_of),false) covered
   FROM observations o LEFT JOIN pms_booking_history_coverage c ON c.property_id=$4
 ), latest AS (
   SELECT DISTINCT ON (o.position,h.record_id) o.position,h.record_id,h.kind,h.facts
@@ -719,14 +721,40 @@ async fn read_channels(
         .collect()
 }
 
+async fn read_pms_journal_ids(
+    c: &mut PgConnection,
+    property_id: &str,
+) -> Result<Vec<String>, Error> {
+    let rows = sqlx::query(
+        "SELECT journal_id FROM pms_postings WHERE property_id=$1 \
+         UNION SELECT opening_journal_id journal_id FROM pms_import_batches \
+         WHERE property_id=$1 AND state='applied' AND opening_journal_id IS NOT NULL",
+    )
+    .bind(property_id)
+    .fetch_all(&mut *c)
+    .await?;
+    rows.iter()
+        .map(|row| Ok(row.try_get("journal_id")?))
+        .collect()
+}
+
 /// Existing `pms_reporting_facts` journal-line port. The PMS-owned postings
 /// and import-batch column projections are inlined so no caller supplies SQL
 /// or a table name; only posted journals up to the closing date contribute.
-async fn read_finance_balance_rows(
+async fn read_finance_balance_rows_legacy(
     c: &mut PgConnection,
     property_id: &str,
     to: &str,
 ) -> Result<Vec<PmsFinanceBalanceRow>, Error> {
+    let present: bool = sqlx::query_scalar(
+        "SELECT to_regclass('finance_journal_lines') IS NOT NULL \
+         AND to_regclass('finance_journals') IS NOT NULL",
+    )
+    .fetch_one(&mut *c)
+    .await?;
+    if !present {
+        return Err(Error::from(finance_port_unbound()));
+    }
     let rows = sqlx::query(
         "SELECT l.account_id,SUM(l.debit_minor-l.credit_minor)::bigint balance \
          FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id \
@@ -869,14 +897,48 @@ async fn read_entries(
         .collect()
 }
 
+pub trait PmsFinanceBalancesPort: Send + Sync {
+    fn posted_journal_balances<'a>(
+        &'a self,
+        journal_ids: &'a [String],
+        to: &'a str,
+    ) -> PmsReportHttpFuture<'a, Vec<PmsFinanceBalanceRow>>;
+}
+
+fn finance_port_unbound() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "PMS_FINANCE_PORT_UNBOUND",
+        "The Finance balance read is not bound in this deployment.",
+    )
+}
+
 /// Read-only PMS report repository bound to the caller's connection.
 pub struct PgPmsReportRead<'a> {
     connection: &'a mut PgConnection,
+    finance: Option<Arc<dyn PmsFinanceBalancesPort>>,
 }
 
 impl<'a> PgPmsReportRead<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
-        Self { connection }
+        Self {
+            connection,
+            finance: None,
+        }
+    }
+
+    pub fn with_finance_port(
+        connection: &'a mut PgConnection,
+        finance: Arc<dyn PmsFinanceBalancesPort>,
+    ) -> Self {
+        Self {
+            connection,
+            finance: Some(finance),
+        }
+    }
+
+    pub fn legacy_shared_database(connection: &'a mut PgConnection) -> Self {
+        Self::new(connection)
     }
 }
 
@@ -943,7 +1005,16 @@ impl PmsReportRepository for PgPmsReportRead<'_> {
         property_id: &'a str,
         to: &'a str,
     ) -> PmsReportFuture<'a, Vec<PmsFinanceBalanceRow>, Self::Error> {
-        Box::pin(async move { read_finance_balance_rows(self.connection, property_id, to).await })
+        Box::pin(async move {
+            if let Some(finance) = self.finance.as_ref().cloned() {
+                let journal_ids = read_pms_journal_ids(self.connection, property_id).await?;
+                return finance
+                    .posted_journal_balances(&journal_ids, to)
+                    .await
+                    .map_err(Error::from);
+            }
+            read_finance_balance_rows_legacy(self.connection, property_id, to).await
+        })
     }
 
     fn night_read<'a>(

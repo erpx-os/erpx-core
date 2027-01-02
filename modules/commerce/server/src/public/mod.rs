@@ -54,8 +54,10 @@ pub mod sales_reservation_source;
 pub mod supplier_promise_version;
 
 pub mod commerce_invoicing;
+pub mod commerce_invoicing_backend;
 pub mod commerce_invoicing_http;
 pub mod commerce_masters;
+pub mod commerce_masters_backend;
 pub mod commerce_masters_http;
 pub mod commerce_returns;
 pub mod commerce_returns_backend;
@@ -69,6 +71,7 @@ pub mod other_flow_work;
 pub mod pos_posting_setup;
 pub mod posting_setup;
 pub mod posting_setup_http;
+pub mod expense_posting_setup;
 pub mod purchase_controls;
 pub mod records_request_page_source;
 pub mod sales_service_products;

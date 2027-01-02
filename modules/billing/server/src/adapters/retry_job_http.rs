@@ -46,13 +46,14 @@ pub trait BillingRetryJobHttpBackend: Send + Sync {
 pub struct BillingRetryJobHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub backend: Arc<dyn BillingRetryJobHttpBackend>,
 }
 
 pub struct BillingRetryJobHttpState {
-    targets: BTreeMap<(String, String), BillingRetryJobHttpTarget>,
+    targets: BTreeMap<(String, String, String), BillingRetryJobHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
@@ -111,7 +112,7 @@ fn valid_origin(origin: &str) -> bool {
     }) || origin
         .strip_prefix("http://127.0.0.1:")
         .is_some_and(|port| {
-            !port.is_empty() && port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
+            !port.is_empty() && port.chars().count() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -168,7 +169,8 @@ impl BillingRetryJobHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.company_id.is_empty()
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -176,7 +178,14 @@ impl BillingRetryJobHttpState {
                 })
                 || !valid_origin(&target.origin)
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -196,11 +205,40 @@ impl BillingRetryJobHttpState {
         holding_slug: &str,
     ) -> Result<ParsedTarget<'a>, BusinessError> {
         let host = unique_header(headers, "host")?.ok_or_else(missing)?;
-        let target = self
-            .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
-        if unique_header(headers, "origin")?.is_some_and(|value| value != target.origin) {
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            ))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = self
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == host && s == holding_slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if requested.is_some() {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_CONTEXT_CHANGED",
+                        "Your work role changed. Reload and review before submitting.",
+                    ));
+                }
+                if candidates.next().is_some() {
+                    return Err(BusinessError::new(
+                        FailureKind::Conflict,
+                        "WORK_COMPANY_REQUIRED",
+                        "Select the Company before reading this Holding workspace.",
+                    ));
+                }
+                target
+            }
+        };
+        if unique_header(headers, "origin")?.is_none_or(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
         Ok(ParsedTarget { target, host })
@@ -243,7 +281,7 @@ impl BillingRetryJobHttpState {
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -401,9 +439,67 @@ mod tests {
         BillingRetryJobHttpTarget {
             host: HOST.into(),
             holding_slug: "acme".into(),
+            company_id: "acme-co".into(),
             origin: ORIGIN.into(),
             backend,
         }
+    }
+
+    #[test]
+    fn routes_by_context_company_and_rejects_closed() {
+        fn company_headers(company: Option<&str>) -> HeaderMap {
+            let mut headers = headers(Some(ORIGIN), None);
+            if let Some(company) = company {
+                headers.insert("x-erpx-context-company", company.parse().unwrap());
+            }
+            headers
+        }
+        let mut beta = target(Arc::new(Fake::ok()));
+        beta.company_id = "beacon-co".into();
+        let state =
+            BillingRetryJobHttpState::new(vec![target(Arc::new(Fake::ok())), beta]).unwrap();
+        let beacon_headers = company_headers(Some("beacon-co"));
+        let parsed = state.target(&beacon_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "beacon-co");
+        let acme_headers = company_headers(Some("acme-co"));
+        let parsed = state.target(&acme_headers, "acme").unwrap();
+        assert_eq!(parsed.target.company_id, "acme-co");
+        let error = state
+            .target(&company_headers(Some("other-co")), "acme")
+            .err()
+            .unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let error = state.target(&company_headers(None), "acme").err().unwrap();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "WORK_COMPANY_REQUIRED");
+    }
+
+    #[test]
+    fn single_target_rejects_mismatched_context_company_before_dispatch() {
+        let (state, fake) = state();
+        let mut mismatched = headers(Some(ORIGIN), Some(KEY));
+        mismatched.insert("x-erpx-context-company", "other-co".parse().unwrap());
+        assert_rejected(
+            &state,
+            &fake,
+            &mismatched,
+            "acme",
+            None,
+            BODY,
+            StatusCode::CONFLICT,
+            (
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ),
+        );
+        let mut matching = headers(Some(ORIGIN), Some(KEY));
+        matching.insert("x-erpx-context-company", "acme-co".parse().unwrap());
+        let response = block_on(state.retry(&matching, "acme", None, BODY));
+        let (status, text) = body_of(response);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(text, SUCCESS);
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     fn state_with(fake: Arc<Fake>) -> BillingRetryJobHttpState {
@@ -487,9 +583,6 @@ mod tests {
             ]
         );
 
-        // House convention across the billing routers: absent Origin is
-        // served, present Origin must be exact; a charset parameter is
-        // still application/json.
         let mut absent_origin = headers(None, Some(KEY));
         absent_origin.insert(
             "content-type",
@@ -498,9 +591,9 @@ mod tests {
         let response = block_on(state.retry(&absent_origin, "acme", None, BODY));
         assert_secured(&response);
         let (status, text) = body_of(response);
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(text, SUCCESS);
-        assert_eq!(fake.seen.lock().unwrap().len(), 2);
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(text, exact_error(ORIGIN_FORBIDDEN.0, ORIGIN_FORBIDDEN.1));
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
     }
 
     #[test]

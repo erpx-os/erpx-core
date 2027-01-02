@@ -85,7 +85,7 @@ fn text<'a>(value: &'a Value, key: &str, max: usize) -> Option<&'a str> {
     value
         .get(key)
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty() && value.len() <= max)
+        .filter(|value| !value.is_empty() && value.chars().count() <= max)
 }
 
 fn positive(value: &Value, key: &str) -> Option<i64> {
@@ -101,12 +101,12 @@ fn valid_timezone(value: &str) -> bool {
     if value == "UTC" {
         return true;
     }
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return false;
     }
     value.split('/').all(|part| {
         !part.is_empty()
-            && part.len() <= 64
+            && part.chars().count() <= 64
             && part
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'+' | b'-'))
@@ -149,7 +149,9 @@ impl PositionMoveInput {
                         text(value, "engagementId", 180).ok_or_else(invalid_request)?;
                     let manager_person_id = match value.get("managerPersonId") {
                         Some(Value::Null) => None,
-                        Some(Value::String(value)) if !value.is_empty() && value.len() <= 180 => {
+                        Some(Value::String(value))
+                            if !value.is_empty() && value.chars().count() <= 180 =>
+                        {
                             Some(value.clone())
                         }
                         _ => return Err(invalid_request()),
@@ -174,7 +176,7 @@ impl PositionMoveInput {
         let reports_to_position_id = match object.get("reportsToPositionId") {
             None => None,
             Some(Value::Null) => Some(None),
-            Some(Value::String(value)) if !value.is_empty() && value.len() <= 180 => {
+            Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 180 => {
                 Some(Some(value.clone()))
             }
             _ => return Err(invalid_request()),
@@ -183,7 +185,7 @@ impl PositionMoveInput {
             .get("reason")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|value| (3..=1_000).contains(&value.len()))
+            .filter(|value| (3..=1_000).contains(&value.chars().count()))
             .ok_or_else(invalid_request)?
             .to_owned();
         Ok(Self {
@@ -1112,6 +1114,33 @@ mod tests {
                 .reports_to_position_id,
             Some(Some("ceo".into()))
         );
+    }
+
+    #[test]
+    fn reason_bound_counts_unicode_scalars() {
+        let base = |reason: String| {
+            json!({
+                "positionId": "position",
+                "expectedVersion": 2,
+                "targetKind": "level",
+                "targetId": "level-2",
+                "effectiveAt": 1_800_000_000_000_i64,
+                "reason": reason,
+            })
+        };
+        assert!(PositionMoveInput::parse(&base("😀".repeat(1_000))).is_ok());
+        assert!(PositionMoveInput::parse(&base("😀".repeat(1_001))).is_err());
+        assert!(PositionMoveInput::parse(&base("ก".repeat(1_000))).is_ok());
+        let mut at_limit = base("Reason enough".into());
+        at_limit["reportsToPositionId"] = json!("😀".repeat(180));
+        at_limit["managerAssignments"] = json!([{
+            "engagementId": "😀".repeat(180),
+            "managerPersonId": "😀".repeat(180),
+        }]);
+        assert!(PositionMoveInput::parse(&at_limit).is_ok());
+        let mut over_limit = base("Reason enough".into());
+        over_limit["reportsToPositionId"] = json!("😀".repeat(181));
+        assert!(PositionMoveInput::parse(&over_limit).is_err());
     }
 
     #[test]

@@ -3,11 +3,14 @@
 //! non-sales/non-standalone invoices return `None` so their owner path stays
 //! authoritative.
 use super::sales_invoice_create::{SalesInvoiceCommandActor, authority_json, fingerprint, receipt};
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+use super::sales_invoice_shared::{
+    conflict, existing, require_editable, serializable, unavailable,
+};
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -47,12 +50,6 @@ pub struct SalesInvoiceEditLine {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SalesInvoiceVoidInput {
-    pub expected_version: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SalesInvoiceEditResult {
@@ -61,23 +58,6 @@ pub struct SalesInvoiceEditResult {
     pub outstanding: String,
     pub status: String,
     pub version: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct SalesInvoiceVoidResult {
-    pub id: String,
-    pub status: String,
-    pub version: i64,
-}
-
-struct Existing {
-    kind: String,
-    status: String,
-    version: i64,
-    source_type: Option<String>,
-    line_mode: String,
 }
 
 struct Account {
@@ -119,32 +99,6 @@ fn invalid(code: &'static str, message: &'static str) -> Error {
     BusinessError::invalid(code, message).into()
 }
 
-fn conflict(code: &'static str, message: &'static str) -> Error {
-    BusinessError::new(FailureKind::Conflict, code, message).into()
-}
-
-fn unavailable() -> Error {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "FINANCE_SALES_INVOICE_UNAVAILABLE",
-        "The sales invoice could not be prepared.",
-    )
-    .into()
-}
-
-async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
-    if !c.is_in_transaction() {
-        return Err(PersistenceError::new("FINANCE_OWNER_TRANSACTION_REQUIRED").into());
-    }
-    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&mut *c)
-        .await?;
-    if isolation != "serializable" {
-        return Err(PersistenceError::new("FINANCE_SERIALIZABLE_REQUIRED").into());
-    }
-    Ok(())
-}
-
 pub async fn lock_sales_invoice_edit_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
@@ -157,7 +111,7 @@ pub async fn lock_sales_invoice_edit_sources(c: &mut PgConnection) -> Result<(),
 }
 
 fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
             "Use a positive quantity and unit price.",
@@ -167,7 +121,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_INVOICE_LINE",
@@ -205,7 +159,7 @@ fn decimal_units(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 64 {
+    if value.is_empty() || value.chars().count() > 64 {
         return Err(invalid(
             "INVALID_INVOICE_AMOUNT",
             "Use a nonnegative tax amount.",
@@ -215,7 +169,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "INVALID_INVOICE_AMOUNT",
@@ -240,7 +194,7 @@ fn decimal_units_nonnegative(value: &str, scale: u32) -> Result<i128, Error> {
 }
 
 fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 80 {
+    if value.is_empty() || value.chars().count() > 80 {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
@@ -250,7 +204,7 @@ fn decimal_units_unbounded(value: &str, scale: u32) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > scale as usize
+        || fraction.chars().count() > scale as usize
     {
         return Err(invalid(
             "MANUAL_RATE_REQUIRED",
@@ -292,7 +246,7 @@ fn minor_decimal(value: i64) -> String {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes()[4] == b'-'
         && value.as_bytes()[7] == b'-'
         && value
@@ -304,13 +258,13 @@ fn valid_date(value: &str) -> bool {
 fn validate(input: &SalesInvoiceEditInput) -> Result<(), Error> {
     if input.kind != "receivable"
         || input.party_id.is_empty()
-        || input.party_id.len() > 200
+        || input.party_id.chars().count() > 200
         || input.invoice_number.trim().is_empty()
-        || input.invoice_number.trim().len() > 100
+        || input.invoice_number.trim().chars().count() > 100
         || !valid_date(&input.invoice_date)
         || !valid_date(&input.due_date)
         || input.due_date < input.invoice_date
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || input.expected_version < 1
         || input.debit_account_id.is_empty()
@@ -455,41 +409,6 @@ async fn fx(
     })
 }
 
-async fn existing(
-    c: &mut PgConnection,
-    company: &str,
-    id: &str,
-) -> Result<Option<Existing>, Error> {
-    let row = sqlx::query(
-        "SELECT kind,status,version,source_type,line_mode \
-         FROM finance_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(company)
-    .fetch_optional(&mut *c)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(Existing {
-        kind: row.try_get("kind")?,
-        status: row.try_get("status")?,
-        version: row.try_get("version")?,
-        source_type: row.try_get("source_type")?,
-        line_mode: row.try_get("line_mode")?,
-    }))
-}
-
-fn require_editable(existing: &Existing, expected_version: i64) -> Result<(), Error> {
-    if existing.status != "draft" || existing.version != expected_version {
-        return Err(conflict(
-            "VERSION_CONFLICT",
-            "Refresh the standalone draft before editing it.",
-        ));
-    }
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn line(
     c: &mut PgConnection,
@@ -501,7 +420,7 @@ async fn line(
     input: &SalesInvoiceEditLine,
 ) -> Result<Line, Error> {
     if input.description.trim().is_empty()
-        || input.description.trim().len() > 500
+        || input.description.trim().chars().count() > 500
         || !(0..=10_000).contains(&input.tax_bps)
     {
         return Err(invalid("INVALID_INVOICE_LINE", "Use a valid service line."));
@@ -960,99 +879,6 @@ pub async fn edit_sales_invoice(
         total: minor_decimal(total),
         outstanding: minor_decimal(total),
         status: "draft".into(),
-        version: revision,
-    };
-    receipt(
-        c,
-        actor,
-        &authority,
-        command.as_str(),
-        operation,
-        &request_hash,
-        id,
-        &serde_json::to_value(&result).map_err(|_| unavailable())?,
-        revision,
-        now,
-    )
-    .await?;
-    Ok(Some(result))
-}
-
-pub async fn void_sales_invoice(
-    c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    command: &CommandKey,
-    id: &str,
-    input: &SalesInvoiceVoidInput,
-    now: i64,
-) -> Result<Option<SalesInvoiceVoidResult>, Error> {
-    serializable(c).await?;
-    if input.expected_version < 1
-        || actor.company_id.is_empty()
-        || actor.user_id.is_empty()
-        || actor.assignment_id.is_empty()
-        || actor.branch_id.is_some()
-        || actor.department_id.is_some()
-    {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "COMPANY_SCOPE_REQUIRED",
-            "Use a Company Finance assignment to void a sales invoice.",
-        )
-        .into());
-    }
-    let Some(existing) = existing(c, &actor.company_id, id).await? else {
-        return Ok(None);
-    };
-    if existing.kind != "receivable" || existing.source_type.as_deref() != Some("standalone") {
-        return Ok(None);
-    }
-    let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
-    let operation = "finance.invoice.void";
-    let request_hash = fingerprint(actor, operation, id, &input_json);
-    let authority = authority_json(actor);
-    let saved = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
-    )
-    .bind(command.as_str())
-    .fetch_optional(&mut *c)
-    .await?;
-    if let Some(row) = saved {
-        let saved_hash: String = row.try_get("request_hash")?;
-        if saved_hash != request_hash {
-            return Err(conflict(
-                "IDEMPOTENCY_CONFLICT",
-                "This command key belongs to a different request.",
-            ));
-        }
-        let raw: Option<String> = row.try_get("result_json")?;
-        return raw
-            .and_then(|value| serde_json::from_str::<SalesInvoiceVoidResult>(&value).ok())
-            .map(Some)
-            .ok_or_else(unavailable);
-    }
-    require_editable(&existing, input.expected_version)?;
-    let revision = input.expected_version + 1;
-    let updated = sqlx::query(
-        "UPDATE finance_invoices SET status='voided',outstanding_minor=0,version=$1,updated_at=$2 \
-         WHERE id=$3 AND company_id=$4 AND status='draft' AND version=$5 AND source_type='standalone'",
-    )
-    .bind(revision)
-    .bind(now)
-    .bind(id)
-    .bind(&actor.company_id)
-    .bind(input.expected_version)
-    .execute(&mut *c)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Err(conflict(
-            "VERSION_CONFLICT",
-            "Refresh the standalone draft before voiding it.",
-        ));
-    }
-    let result = SalesInvoiceVoidResult {
-        id: id.to_owned(),
-        status: "voided".into(),
         version: revision,
     };
     receipt(

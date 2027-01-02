@@ -707,9 +707,13 @@ fn reason_counts_code_points_not_utf8_bytes_or_utf16_units() {
     over_astral.reason = "😀".repeat(1001);
     let mut probe = Probe::default();
     assert_eq!(
-        run_with(BillingCostCommand::Record(over_astral), &admin(), &mut probe)
-            .unwrap_err()
-            .code,
+        run_with(
+            BillingCostCommand::Record(over_astral),
+            &admin(),
+            &mut probe
+        )
+        .unwrap_err()
+        .code,
         "BILLING_REQUEST_INVALID"
     );
     assert!(probe.calls.is_empty());
@@ -720,9 +724,13 @@ fn reason_counts_code_points_not_utf8_bytes_or_utf16_units() {
     short_astral.reason = "😀😀".into();
     let mut probe = Probe::default();
     assert_eq!(
-        run_with(BillingCostCommand::Record(short_astral), &admin(), &mut probe)
-            .unwrap_err()
-            .code,
+        run_with(
+            BillingCostCommand::Record(short_astral),
+            &admin(),
+            &mut probe
+        )
+        .unwrap_err()
+        .code,
         "BILLING_REQUEST_INVALID"
     );
     assert!(probe.calls.is_empty());
@@ -730,12 +738,7 @@ fn reason_counts_code_points_not_utf8_bytes_or_utf16_units() {
     let mut min_astral = record();
     min_astral.reason = "😀😀😀".into();
     let mut probe = Probe::default();
-    run_with(
-        BillingCostCommand::Record(min_astral),
-        &admin(),
-        &mut probe,
-    )
-    .unwrap();
+    run_with(BillingCostCommand::Record(min_astral), &admin(), &mut probe).unwrap();
 }
 
 #[test]

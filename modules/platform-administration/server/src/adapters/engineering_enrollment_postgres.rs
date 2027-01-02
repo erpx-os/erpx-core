@@ -40,7 +40,8 @@ impl EngineeringEnrollmentRepository for PgEngineeringEnrollment<'_> {
             sqlx::query(
                 "INSERT INTO engineering_verification_contexts(company_id,run_id,source_fingerprint,\
                  software_version,release_manifest_sha256,enabled,expires_at,reason,created_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) \
+                 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 \
+                 WHERE EXISTS(SELECT 1 FROM organization_nodes WHERE id=$1) \
                  ON CONFLICT(company_id,run_id) DO UPDATE SET \
                  enabled=excluded.enabled,expires_at=excluded.expires_at",
             )

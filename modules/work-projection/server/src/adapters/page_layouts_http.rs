@@ -134,7 +134,7 @@ fn valid_origin(origin: &str) -> bool {
     let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.len() > 255 {
+    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.chars().count() > 255 {
         return false;
     }
     let (host, port) = match authority.rsplit_once(':') {
@@ -142,12 +142,12 @@ fn valid_origin(origin: &str) -> bool {
         None => (authority, None),
     };
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.starts_with('.')
         || host.ends_with('.')
         || !host.split('.').all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.chars().count() <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -161,7 +161,7 @@ fn valid_origin(origin: &str) -> bool {
         None => true,
         Some(port) => {
             !port.is_empty()
-                && port.len() <= 5
+                && port.chars().count() <= 5
                 && port.bytes().all(|byte| byte.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|value| value > 0)
         }
@@ -234,7 +234,7 @@ impl PageLayoutsHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -358,15 +358,14 @@ impl PageLayoutsHttpState {
         // Retained `serviceCommandBody`: a present Origin must be the
         // application origin for this Holding; an absent Origin is admitted.
         // No Content-Type is required, exactly as in the retained reader.
-        if let Some(origin) = unique_header(headers, "origin")? {
-            if origin != target.target.origin.as_str() {
+        if let Some(origin) = unique_header(headers, "origin")?
+            && origin != target.target.origin.as_str() {
                 return Err(origin_forbidden());
             }
-        }
         let key = unique_header(headers, "idempotency-key")?
             .filter(|value| !value.is_empty())
             .ok_or_else(command_key_required)?;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
@@ -499,7 +498,7 @@ mod tests {
         }
     }
 
-    fn state() -> (PageLayoutsHttpState, Arc<Fake>) {
+    fn layout_state() -> (PageLayoutsHttpState, Arc<Fake>) {
         let fake = Arc::new(Fake {
             seen: Mutex::new(Vec::new()),
         });
@@ -549,7 +548,7 @@ mod tests {
 
     #[test]
     fn get_wraps_exact_snapshot() {
-        let (state, fake) = state();
+        let (state, fake) = layout_state();
         let response = block_on(state.read(
             &headers(Some("https://acme.jesadakorn.com"), None, false),
             "acme",
@@ -574,7 +573,7 @@ mod tests {
 
     #[test]
     fn unknown_page_and_query_are_rejected() {
-        let (state, _) = state();
+        let (state, _) = layout_state();
         assert_eq!(
             status_body(block_on(state.read(
                 &headers(None, None, false),
@@ -631,7 +630,7 @@ mod tests {
 
     #[test]
     fn post_validates_command_key_body_and_origin() {
-        let (state, fake) = state();
+        let (state, fake) = layout_state();
         let valid =
             br#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[]}}"#;
         let response = block_on(state.command(
@@ -700,7 +699,7 @@ mod tests {
         let valid =
             br#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[]}}"#;
         let success = json!({"data": {"personal": null, "organization": null, "version": 3, "organizationVersion": 3, "canPublish": true}});
-        let (first, fake) = state();
+        let (first, fake) = layout_state();
         assert_eq!(
             status_body(block_on(first.command(
                 &headers(None, Some("wp-layout:save:1"), false),
@@ -715,7 +714,7 @@ mod tests {
             fake.seen.lock().unwrap().as_slice(),
             ["command:acme.jesadakorn.com:acme:people-directory:wp-layout:save:1:true"]
         );
-        let (second, _) = state();
+        let (second, _) = layout_state();
         assert_eq!(
             status_body(block_on(second.command(
                 &headers(
@@ -734,7 +733,7 @@ mod tests {
 
     #[test]
     fn post_transport_errors_use_exact_retained_bodies() {
-        let (state, _) = state();
+        let (state, _) = layout_state();
         let valid =
             br#"{"action":"save","expectedVersion":2,"layout":{"schemaVersion":1,"widgets":[]}}"#;
         let origin = Some("https://acme.jesadakorn.com");
@@ -891,7 +890,7 @@ mod tests {
 
     #[test]
     fn router_builds_and_rejects_duplicate_targets() {
-        let (_, fake) = state();
+        let (_, fake) = layout_state();
         let target = || PageLayoutsHttpTarget {
             host: "acme.jesadakorn.com".into(),
             holding_slug: "acme".into(),

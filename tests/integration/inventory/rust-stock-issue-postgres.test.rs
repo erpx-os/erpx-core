@@ -11,7 +11,7 @@ mod fixture;
 use erpx_inventory_server::public::stock_issue::*;
 use erpx_commerce_server::public::sales_reservation_source::{SalesReservationScope, SalesReservationSource, lock_sales_reservation_source};
 use erpx_finance_server::public::commerce_reservation_party::observe_commerce_reservation_party;
-use erpx_inventory_server::public::sales_reservation::{lock_sales_reservation_sources, lock_sales_reservations};
+use erpx_inventory_server::public::sales_reservation::{ReserveInput, lock_sales_reservation_sources, lock_sales_reservations};
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgUnitOfWork, TransactionOptions};
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::AssertSqlSafe;
@@ -55,7 +55,7 @@ async fn native_sales_reservation_create_checks_line_balance_and_stock_scope() {
         PgUnitOfWork::new(pool.clone()).run::<_, BusinessError, _>(TransactionOptions::default(), |c| Box::pin(async move {
             lock_sales_reservation_sources(c).await?;
             let source = reservation_source(c).await?;
-            lock_sales_reservations(c, &source).await?.reserve(c, &source, "reservation-new", "maker", 1_000, now + 3_600_000, "Customer dispatch", now).await?;
+            lock_sales_reservations(c, &source).await?.reserve(c, &source, ReserveInput { reservation_id: "reservation-new", actor_id: "maker", quantity_milli: 1_000, expires_at: now + 3_600_000, reason: "Customer dispatch", now }).await?;
             Ok(())
         })).await.unwrap();
         let created: (String, i64, String) = sqlx::query_as("SELECT order_line_id,quantity_milli,created_by FROM inventory_order_reservations WHERE id='reservation-new'")
@@ -64,7 +64,7 @@ async fn native_sales_reservation_create_checks_line_balance_and_stock_scope() {
         let result = PgUnitOfWork::new(pool.clone()).run::<_, BusinessError, _>(TransactionOptions::default(), |c| Box::pin(async move {
             lock_sales_reservation_sources(c).await?;
             let source = reservation_source(c).await?;
-            lock_sales_reservations(c, &source).await?.reserve(c, &source, "reservation-too-large", "maker", 1_001, now + 3_600_000, "Customer dispatch", now).await?;
+            lock_sales_reservations(c, &source).await?.reserve(c, &source, ReserveInput { reservation_id: "reservation-too-large", actor_id: "maker", quantity_milli: 1_001, expires_at: now + 3_600_000, reason: "Customer dispatch", now }).await?;
             Ok(())
         })).await;
         assert!(matches!(result, Err(PgTransactionError::Business(e)) if e.code == "RESERVATION_REMAINING_UNAVAILABLE"));
@@ -76,7 +76,7 @@ async fn native_sales_reservation_create_checks_line_balance_and_stock_scope() {
         let inactive = PgUnitOfWork::new(pool.clone()).run::<_, BusinessError, _>(TransactionOptions::default(), |c| Box::pin(async move {
             lock_sales_reservation_sources(c).await?;
             let source = reservation_source(c).await?;
-            lock_sales_reservations(c, &source).await?.reserve(c, &source, "reservation-inactive", "maker", 1, now + 3_600_000, "Customer dispatch", now).await?;
+            lock_sales_reservations(c, &source).await?.reserve(c, &source, ReserveInput { reservation_id: "reservation-inactive", actor_id: "maker", quantity_milli: 1, expires_at: now + 3_600_000, reason: "Customer dispatch", now }).await?;
             Ok(())
         })).await;
         assert!(inactive.is_err());

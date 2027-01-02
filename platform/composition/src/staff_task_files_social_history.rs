@@ -3,7 +3,8 @@
 //!
 //! Chains, inside the caller's serializable Holding transaction, exactly
 //! the caller gates documented in `staff_task_social_owner_history`:
-//! source leases -> linked-post authority -> owner-history gate. Modes
+//! source leases -> selected-actor currency -> linked-post authority ->
+//! owner-history gate. Modes
 //! stay caller-resolved from the environment switches, mirroring TS
 //! `socialOwnerModes` (work-social-read-policy.ts line 54); the lead
 //! resolves the three `PackageEnforcementMode` values beside the other
@@ -22,16 +23,30 @@ use crate::staff_task_social_post_authority::{
     lock_staff_task_social_post_sources, staff_task_social_post_authorized,
 };
 use erpx_commercial_server::public::purchases::CommercialCatalogue;
-use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+use erpx_identity_access_server::public::{
+    effective_authority::AuthorizedWorkContext,
+    selected_command_authority::require_selected_actor_current,
+};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, RecordId, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, TimestampMillis};
 use sqlx::PgConnection;
 
 type Error = PgTransactionError<BusinessError>;
 
+fn stale(error: &Error) -> bool {
+    matches!(
+        error,
+        PgTransactionError::Business(error)
+            if matches!(
+                error.kind,
+                FailureKind::Unauthenticated | FailureKind::Forbidden | FailureKind::Conflict
+            )
+    )
+}
+
 /// Whether the Staff Task Files owner may read `post` history in the
 /// selected Company. Denial is `Ok(false)`, never an
-/// error, matching the two composed gates.
+/// error, matching the composed gates.
 #[allow(clippy::too_many_arguments)]
 pub async fn staff_task_files_social_history_allows(
     connection: &mut PgConnection,
@@ -43,6 +58,12 @@ pub async fn staff_task_files_social_history_allows(
     now: TimestampMillis,
 ) -> Result<bool, Error> {
     lock_staff_task_social_post_sources(connection).await?;
+    if let Err(error) = require_selected_actor_current(connection, current, now.get()).await {
+        if stale(&error) {
+            return Ok(false);
+        }
+        return Err(error);
+    }
     let company = current.selection().workspace().company_id.clone();
     let user = current.user_id().clone();
     let selected = current.selection().assignment().id.clone();
@@ -60,4 +81,29 @@ pub async fn staff_task_files_social_history_allows(
         now,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::PersistenceError;
+
+    #[test]
+    fn stale_actor_kinds_are_denials_not_errors() {
+        for kind in [
+            FailureKind::Unauthenticated,
+            FailureKind::Forbidden,
+            FailureKind::Conflict,
+        ] {
+            assert!(stale(&BusinessError::new(kind, "X", "x").into()));
+        }
+        for kind in [
+            FailureKind::InvalidInput,
+            FailureKind::NotFound,
+            FailureKind::Unavailable,
+        ] {
+            assert!(!stale(&BusinessError::new(kind, "X", "x").into()));
+        }
+        assert!(!stale(&PersistenceError::new("X").into()));
+    }
 }

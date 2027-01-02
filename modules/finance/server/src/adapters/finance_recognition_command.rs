@@ -245,7 +245,6 @@ async fn fresh_id(c: &mut PgConnection) -> Result<String, Error> {
 /// {obligations} : {})}` then `businessContractSchema.parse`).
 /// Malformed stored content fails closed 503 (the TS Zod throw
 /// surface is probed; see the lane REPORT).
-
 /// Parse retained contract content (`businessContractSchema.parse`
 /// over the stored body). Malformed stored content fails closed
 /// 503 (the TS Zod throw surface is probed; see the lane REPORT).
@@ -289,7 +288,7 @@ async fn configuration_evidence(
         ));
     }
     let mut ids: Vec<String> = Vec::new();
-    let mut push_id = |id: &str, ids: &mut Vec<String>| {
+    let push_id = |id: &str, ids: &mut Vec<String>| {
         if !ids.iter().any(|existing| existing == id) {
             ids.push(id.to_owned());
         }
@@ -299,11 +298,10 @@ async fn configuration_evidence(
     for obligation in &contract.obligations {
         push_id(&obligation.revenue_account_id, &mut ids);
     }
-    if contract.tax_bps != 0 {
-        if let Some(tax_account) = &contract.tax_account_id {
+    if contract.tax_bps != 0
+        && let Some(tax_account) = &contract.tax_account_id {
             push_id(tax_account, &mut ids);
         }
-    }
     let accounts_sql = plan_sql("finance_rd_contract_configuration_accounts", 3).await?;
     let account_rows = sqlx::query(sqlx::AssertSqlSafe(accounts_sql))
         .bind(company)
@@ -878,7 +876,6 @@ struct RecognitionSource {
 }
 
 struct RecognitionRow {
-    id: String,
     billing_run_id: String,
     item_key: String,
     entry_date: String,
@@ -974,7 +971,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -1213,20 +1210,31 @@ async fn replay_decide(
     Ok(Some(receipt.result_json))
 }
 
-async fn commit_receipt<T>(
-    c: &mut PgConnection,
-    actor: &FinanceRecognitionCommandActor,
-    operation: &str,
-    record_id: &str,
+struct ReceiptCommit<'a, T> {
+    actor: &'a FinanceRecognitionCommandActor,
+    operation: &'a str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    command: &CommandKey,
+    request_hash: &'a str,
+    command: &'a CommandKey,
     now: i64,
-    result: &T,
-) -> Result<T, Error>
+    result: &'a T,
+}
+
+async fn commit_receipt<T>(c: &mut PgConnection, commit: ReceiptCommit<'_, T>) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let ReceiptCommit {
+        actor,
+        operation,
+        record_id,
+        version,
+        request_hash,
+        command,
+        now,
+        result,
+    } = commit;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -1310,7 +1318,6 @@ pub fn validate_recognition_decision_input(
 
 fn recognition_row(row: &sqlx::postgres::PgRow) -> Result<RecognitionRow, Error> {
     Ok(RecognitionRow {
-        id: row.try_get("id")?,
         billing_run_id: row.try_get("billing_run_id")?,
         item_key: row.try_get("item_key")?,
         entry_date: row.try_get("entry_date")?,
@@ -1620,7 +1627,20 @@ pub async fn prepare_recognition_run(
         source_hash: source.source_hash,
     };
     let hash = fingerprint(actor, PREPARE_OPERATION, &id, &input_json);
-    commit_receipt(c, actor, PREPARE_OPERATION, &id, 1, &hash, command, now, &result).await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation: PREPARE_OPERATION,
+            record_id: &id,
+            version: 1,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await?;
     Ok(result)
 }
 
@@ -1648,19 +1668,32 @@ fn parse_decided(raw: &str) -> Result<DecidedRecognitionResult, Error> {
     })
 }
 
+pub struct DecideRecognitionRun<'a> {
+    pub actor: &'a FinanceRecognitionCommandActor,
+    pub facts: &'a FinanceRecognitionCommandFacts,
+    pub command: &'a CommandKey,
+    pub recognition_id: &'a str,
+    pub input: &'a BusinessContractDecisionInput,
+    pub action: &'a str,
+    pub now: i64,
+}
+
 /// TS `decideRecognitionRun`: independent review; post re-reads
 /// the source (hash), posts the deferral/revenue journal, writes
 /// decision evidence; reject writes none of those. No tool gate.
 pub async fn decide_recognition_run(
     c: &mut PgConnection,
-    actor: &FinanceRecognitionCommandActor,
-    facts: &FinanceRecognitionCommandFacts,
-    command: &CommandKey,
-    recognition_id: &str,
-    input: &BusinessContractDecisionInput,
-    action: &str,
-    now: i64,
+    args: DecideRecognitionRun<'_>,
 ) -> Result<DecidedRecognitionResult, Error> {
+    let DecideRecognitionRun {
+        actor,
+        facts,
+        command,
+        recognition_id,
+        input,
+        action,
+        now,
+    } = args;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -1698,14 +1731,13 @@ pub async fn decide_recognition_run(
     } else {
         None
     };
-    if let Some(source) = &source {
-        if source.source_hash != row.source_hash {
+    if let Some(source) = &source
+        && source.source_hash != row.source_hash {
             return Err(conflict(
                 "RECOGNITION_SOURCE_CHANGED",
                 "Invoice or account evidence changed. Reject and prepare a fresh recognition run.",
             ));
         }
-    }
     let reason = js_trim(&input.reason).to_owned();
     let journal_id = match &source {
         Some(source) => {
@@ -1794,8 +1826,20 @@ pub async fn decide_recognition_run(
         journal_id,
     };
     let hash = fingerprint(actor, &operation, recognition_id, &input_json);
-    commit_receipt(c, actor, &operation, recognition_id, version, &hash, command, now, &result)
-        .await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation: &operation,
+            record_id: recognition_id,
+            version,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await?;
     Ok(result)
 }
 
@@ -1909,8 +1953,20 @@ pub async fn reverse_recognition_run(
         reversal_journal_id: reversal_id,
     };
     let hash = fingerprint(actor, operation, recognition_id, &input_json);
-    commit_receipt(c, actor, operation, recognition_id, version, &hash, command, now, &result)
-        .await?;
+    commit_receipt(
+        c,
+        ReceiptCommit {
+            actor,
+            operation,
+            record_id: recognition_id,
+            version,
+            request_hash: &hash,
+            command,
+            now,
+            result: &result,
+        },
+    )
+    .await?;
     Ok(result)
 }
 

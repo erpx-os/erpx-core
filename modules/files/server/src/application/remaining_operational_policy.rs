@@ -19,21 +19,22 @@ use crate::domain::remaining_operational_policy::{
     purchase_order_scope, signed_quote_precheck, signed_quote_scope, supplier_bill_match_precheck,
     supplier_bill_match_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Inventory fact read (TypeScript `readInventoryTransfers1`). The
 /// implementation binds `(target_id, company_id)` and returns `None` when
 /// the transfer is not found in that Company; a returned row is data, not
 /// a grant.
-pub trait InventoryTransferFactsPort: Sync {
+pub type InventoryTransferFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait InventoryTransferFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_inventory_transfer<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<InventoryTransferFacts>, BusinessError>;
+    ) -> InventoryTransferFactsReadFuture<'a, Option<InventoryTransferFacts>, E>;
 }
 
 /// Module-scoped fact read (TypeScript `readModuleScoped`). Composition
@@ -41,85 +42,105 @@ pub trait InventoryTransferFactsPort: Sync {
 /// or Planning owner read, exactly as the TypeScript adapter unit does,
 /// and must reject any other target type instead of widening the read.
 /// Returns `None` when the target is not found in the Company.
-pub trait ModuleScopedFactsPort: Sync {
+pub type ModuleScopedFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait ModuleScopedFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_module_scoped<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_type: &'a str,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<OperationalTargetFacts>, BusinessError>;
+    ) -> ModuleScopedFactsReadFuture<'a, Option<OperationalTargetFacts>, E>;
 }
 
 /// Commerce fact reads (TypeScript `readCommerceOrders1` /
 /// `readCommerceOrders2`): the purchase-order read carries the order
 /// state, the quotation/sales-order read is the plain target row. Both
 /// bind `(target_id, company_id)` and return `None` when not found there.
-pub trait CommerceOrderFactsPort: Sync {
-    fn read_purchase_order<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        target_id: &'a str,
-        company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<PurchaseOrderFacts>, BusinessError>;
+pub type CommerceOrderFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn read_signed_quote_order<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait CommerceOrderFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_purchase_order<'a>(
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<OperationalTargetFacts>, BusinessError>;
+    ) -> CommerceOrderFactsReadFuture<'a, Option<PurchaseOrderFacts>, E>;
+    fn read_signed_quote_order<'a>(
+        &'a mut self,
+        target_id: &'a str,
+        company_id: &'a str,
+    ) -> CommerceOrderFactsReadFuture<'a, Option<OperationalTargetFacts>, E>;
 }
 
 /// Procurement fact read (TypeScript `readProcurementBillMatches1`).
-pub trait SupplierBillMatchFactsPort: Sync {
+pub type SupplierBillMatchFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait SupplierBillMatchFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_supplier_bill_match<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<OperationalTargetFacts>, BusinessError>;
+    ) -> SupplierBillMatchFactsReadFuture<'a, Option<OperationalTargetFacts>, E>;
 }
 
 /// Quality fact read (TypeScript `readInventoryQualitySpecs1`).
-pub trait InventoryQualitySpecFactsPort: Sync {
+pub type InventoryQualitySpecFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait InventoryQualitySpecFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_inventory_quality_spec<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<OperationalTargetFacts>, BusinessError>;
+    ) -> InventoryQualitySpecFactsReadFuture<'a, Option<OperationalTargetFacts>, E>;
 }
 
 /// Ecommerce fact read (TypeScript `readEcommerceListings1`).
-pub trait EcommerceListingFactsPort: Sync {
+pub type EcommerceListingFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait EcommerceListingFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_ecommerce_listing<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<OperationalTargetFacts>, BusinessError>;
+    ) -> EcommerceListingFactsReadFuture<'a, Option<OperationalTargetFacts>, E>;
 }
 
 /// Marketing fact read (TypeScript `readMarketingAssets1`).
-pub trait MarketingAssetFactsPort: Sync {
+pub type MarketingAssetFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait MarketingAssetFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_marketing_asset<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<MarketingAssetFacts>, BusinessError>;
+    ) -> MarketingAssetFactsReadFuture<'a, Option<MarketingAssetFacts>, E>;
 }
 
 /// Manufacturing fact read (TypeScript
 /// `readManufacturingSpecifications1`).
-pub trait ManufacturingSpecFactsPort: Sync {
+pub type ManufacturingSpecFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait ManufacturingSpecFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_manufacturing_spec<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<OperationalTargetFacts>, BusinessError>;
+    ) -> ManufacturingSpecFactsReadFuture<'a, Option<OperationalTargetFacts>, E>;
+}
+
+pub struct VersionGuard<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub company_id: &'a str,
+    pub version: i64,
+    pub index: usize,
 }
 
 /// Owner version guard/step executed on the caller's connection,
@@ -129,26 +150,22 @@ pub trait ManufacturingSpecFactsPort: Sync {
 /// and Marketing owners and takes the first non-null statement;
 /// composition performs that owner selection and must fail closed on a
 /// target type the selected owner does not own instead of no-oping.
-pub trait RemainingOperationalVersionPort: Sync {
-    fn version_guard<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        command_id: &'a str,
-        target_type: &'a str,
-        target_id: &'a str,
-        company_id: &'a str,
-        version: i64,
-        index: usize,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+pub type RemainingOperationalVersionReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
+pub trait RemainingOperationalVersionReadPort<E>: Send where E: From<BusinessError> {
+    fn version_guard<'a>(
+        &'a mut self,
+        command_id: &'a str,
+        call: VersionGuard<'a>,
+    ) -> RemainingOperationalVersionReadFuture<'a, (), E>;
     fn version_step<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_type: &'a str,
         target_id: &'a str,
         expected_version: i64,
         now: i64,
-    ) -> PgWorkFuture<'a, (), BusinessError>;
+    ) -> RemainingOperationalVersionReadFuture<'a, (), E>;
 }
 
 /// Authorize one remaining-operational attachment target, mirroring
@@ -160,37 +177,31 @@ pub trait RemainingOperationalVersionPort: Sync {
 /// owner read errors propagate unchanged and domain denials keep their
 /// exact codes/messages.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_remaining_operational_attachment_target<T, M, C, P, Q, E, K, S>(
-    c: &mut PgConnection,
-    transfer: &T,
-    module_scoped: &M,
-    commerce: &C,
-    bill_match: &P,
-    quality_spec: &Q,
-    ecommerce: &E,
-    marketing: &K,
-    manufacturing: &S,
+pub async fn authorize_remaining_operational_attachment_target<E, C>(
+    ctx: &mut C,
     actor: &RemainingOperationalActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<RemainingOperationalScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<RemainingOperationalScope>, E>
 where
-    T: InventoryTransferFactsPort,
-    M: ModuleScopedFactsPort,
-    C: CommerceOrderFactsPort,
-    P: SupplierBillMatchFactsPort,
-    Q: InventoryQualitySpecFactsPort,
-    E: EcommerceListingFactsPort,
-    K: MarketingAssetFactsPort,
-    S: ManufacturingSpecFactsPort,
+    E: From<BusinessError>,
+    C: InventoryTransferFactsReadPort<E> +
+        ModuleScopedFactsReadPort<E> +
+        CommerceOrderFactsReadPort<E> +
+        SupplierBillMatchFactsReadPort<E> +
+        InventoryQualitySpecFactsReadPort<E> +
+        EcommerceListingFactsReadPort<E> +
+        MarketingAssetFactsReadPort<E> +
+        ManufacturingSpecFactsReadPort<E>,
+
 {
     match target_kind(target_type, purpose_key) {
         None => Ok(None),
         Some(RemainingOperationalTargetKind::InventoryTransferDirectReceipt) => {
-            let row = transfer
-                .read_inventory_transfer(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_inventory_transfer(target_id, &actor.company_id)
                 .await?;
             Ok(Some(inventory_transfer_scope(
                 actor,
@@ -201,29 +212,29 @@ where
         Some(RemainingOperationalTargetKind::ModuleScoped(target)) => {
             let target_type: &'static str = target.target_type();
             module_scoped_precheck(actor, operation, target)?;
-            let row = module_scoped
-                .read_module_scoped(c, target_type, target_id, &actor.company_id)
+            let row = ctx
+                .read_module_scoped(target_type, target_id, &actor.company_id)
                 .await?;
             Ok(Some(module_scoped_scope(actor, operation, row.as_ref())?))
         }
         Some(RemainingOperationalTargetKind::PurchaseOrderSupplierPromise) => {
             purchase_order_precheck(actor, operation)?;
-            let row = commerce
-                .read_purchase_order(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_purchase_order(target_id, &actor.company_id)
                 .await?;
             Ok(Some(purchase_order_scope(actor, operation, row.as_ref())?))
         }
         Some(RemainingOperationalTargetKind::CommerceOrderSignedQuote) => {
             signed_quote_precheck(actor, operation)?;
-            let row = commerce
-                .read_signed_quote_order(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_signed_quote_order(target_id, &actor.company_id)
                 .await?;
             Ok(Some(signed_quote_scope(actor, operation, row.as_ref())?))
         }
         Some(RemainingOperationalTargetKind::SupplierBillMatch) => {
             supplier_bill_match_precheck(actor, operation)?;
-            let row = bill_match
-                .read_supplier_bill_match(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_supplier_bill_match(target_id, &actor.company_id)
                 .await?;
             Ok(Some(supplier_bill_match_scope(
                 actor,
@@ -233,8 +244,8 @@ where
         }
         Some(RemainingOperationalTargetKind::InventoryQualitySpec) => {
             inventory_quality_spec_precheck(actor, operation)?;
-            let row = quality_spec
-                .read_inventory_quality_spec(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_inventory_quality_spec(target_id, &actor.company_id)
                 .await?;
             Ok(Some(inventory_quality_spec_scope(
                 actor,
@@ -244,8 +255,8 @@ where
         }
         Some(RemainingOperationalTargetKind::EcommerceListing) => {
             ecommerce_listing_precheck(actor, operation)?;
-            let row = ecommerce
-                .read_ecommerce_listing(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_ecommerce_listing(target_id, &actor.company_id)
                 .await?;
             Ok(Some(ecommerce_listing_scope(
                 actor,
@@ -255,8 +266,8 @@ where
         }
         Some(RemainingOperationalTargetKind::MarketingAsset) => {
             marketing_asset_precheck(actor, operation)?;
-            let row = marketing
-                .read_marketing_asset(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_marketing_asset(target_id, &actor.company_id)
                 .await?;
             Ok(Some(marketing_asset_scope(
                 actor,
@@ -267,8 +278,8 @@ where
         }
         Some(RemainingOperationalTargetKind::ManufacturingSpec) => {
             manufacturing_spec_precheck(actor, operation)?;
-            let row = manufacturing
-                .read_manufacturing_spec(c, target_id, &actor.company_id)
+            let row = ctx
+                .read_manufacturing_spec(target_id, &actor.company_id)
                 .await?;
             Ok(Some(manufacturing_spec_scope(
                 actor,
@@ -283,43 +294,46 @@ where
 /// the caller routes to the owning port and this helper only forwards the
 /// exact command identity and index.
 #[allow(clippy::too_many_arguments)]
-pub async fn remaining_operational_attachment_target_version_guard<V>(
-    c: &mut PgConnection,
-    port: &V,
+pub async fn remaining_operational_attachment_target_version_guard<E, V>(
+    port: &mut V,
     command_id: &str,
     target_type: &str,
     target_id: &str,
     company_id: &str,
     version: i64,
     index: usize,
-) -> Result<(), PgTransactionError<BusinessError>>
+) -> Result<(), E>
 where
-    V: RemainingOperationalVersionPort,
+    E: From<BusinessError>,
+    V: RemainingOperationalVersionReadPort<E>,
+
 {
     port.version_guard(
-        c,
         command_id,
-        target_type,
-        target_id,
-        company_id,
-        version,
-        index,
+        VersionGuard {
+            target_type,
+            target_id,
+            company_id,
+            version,
+            index,
+        },
     )
     .await
 }
 
 /// Passthrough mirroring `remainingOperationalAttachmentRecordVersionStep`.
-pub async fn remaining_operational_attachment_record_version_step<V>(
-    c: &mut PgConnection,
-    port: &V,
+pub async fn remaining_operational_attachment_record_version_step<E, V>(
+    port: &mut V,
     target_type: &str,
     target_id: &str,
     expected_version: i64,
     now: i64,
-) -> Result<(), PgTransactionError<BusinessError>>
+) -> Result<(), E>
 where
-    V: RemainingOperationalVersionPort,
+    E: From<BusinessError>,
+    V: RemainingOperationalVersionReadPort<E>,
+
 {
-    port.version_step(c, target_type, target_id, expected_version, now)
+    port.version_step(target_type, target_id, expected_version, now)
         .await
 }

@@ -72,7 +72,7 @@ pub async fn lock_finance_asset_policy_workspace_sources(
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())

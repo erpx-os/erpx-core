@@ -476,6 +476,8 @@ async fn application_proposal_offer_and_handoff_round_trip() {
                                 expected_version: 1,
                                 reason: "Schedule the interview".into(),
                                 owner_id: None,
+                                interview_starts_at: Some(NOW + 3_600_000),
+                                interview_ends_at: Some(NOW + 7_200_000),
                             },
                             TODAY,
                             NOW,
@@ -526,6 +528,8 @@ async fn application_proposal_offer_and_handoff_round_trip() {
                                 expected_version: 2,
                                 reason: "Selection approved by the panel".into(),
                                 owner_id: None,
+                                interview_starts_at: None,
+                                interview_ends_at: None,
                             },
                             TODAY,
                             NOW,
@@ -547,7 +551,7 @@ async fn application_proposal_offer_and_handoff_round_trip() {
                     let application = application.clone();
                     Box::pin(async move {
                         let fail_closed = {
-                            let mut repository = PgTalentOffers::new(connection);
+                            let mut repository = PgTalentOffers::without_money_snapshot(connection);
                             create_offer(
                                 &mut repository,
                                 &recruiter(),

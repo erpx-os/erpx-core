@@ -157,7 +157,7 @@ pub fn valid_uuid(value: &str) -> bool {
         && [8, 4, 4, 4, 12]
             .iter()
             .zip(&parts)
-            .all(|(len, p)| p.len() == *len && p.chars().all(|c| c.is_ascii_hexdigit()))
+            .all(|(len, p)| p.chars().count() == *len && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 pub fn validate_create(key: &str, input: &CounterCreateInput) -> Result<(), BusinessError> {
@@ -178,7 +178,7 @@ pub fn validate_create(key: &str, input: &CounterCreateInput) -> Result<(), Busi
         return Err(invalid());
     }
     if !input.payer_email.is_empty()
-        && (!input.payer_email.contains('@') || input.payer_email.len() > 254)
+        && (!input.payer_email.contains('@') || input.payer_email.chars().count() > 254)
     {
         return Err(invalid());
     }
@@ -355,9 +355,6 @@ pub fn require_intent_matches(
     Ok(())
 }
 
-pub fn meta<'a>(facts: &'a CounterIntentFacts, key: &str) -> Option<&'a str> {
-    facts.metadata.get(key).map(String::as_str)
-}
 pub fn refund_meta<'a>(facts: &'a CounterRefundFacts, key: &str) -> Option<&'a str> {
     facts.metadata.get(key).map(String::as_str)
 }

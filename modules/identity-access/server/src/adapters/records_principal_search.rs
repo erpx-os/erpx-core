@@ -13,6 +13,19 @@ const PRINCIPAL_DISPLAY_NAME_SQL: &str =
     "SELECT display_name FROM principals WHERE user_id=$1 AND status='active'";
 const ASSIGNMENT_SQL: &str = "SELECT 1 AS ok FROM assignments WHERE user_id=$1 AND revoked_at IS NULL AND valid_from<=$2 AND valid_until>$2 LIMIT 1";
 
+fn like_pattern(needle: &str) -> String {
+    let mut pattern = String::with_capacity(needle.len() + 2);
+    pattern.push('%');
+    for ch in needle.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
 fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -69,10 +82,10 @@ async fn search_principals_with<'c, E>(
 where
     E: Executor<'c, Database = Postgres>,
 {
-    if needle.is_empty() || needle.len() > 200 || needle.chars().any(char::is_control) {
+    if needle.is_empty() || needle.chars().count() > 200 || needle.chars().any(char::is_control) {
         return Ok(Vec::new());
     }
-    let pattern = format!("%{needle}%");
+    let pattern = like_pattern(needle);
     let rows = sqlx::query(SEARCH_SQL)
         .bind(pattern)
         .fetch_all(control)
@@ -117,4 +130,18 @@ pub async fn active_assignment_on(
     now: i64,
 ) -> Result<bool, BusinessError> {
     active_assignment_with(&mut *holding, user_id, now).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::like_pattern;
+
+    #[test]
+    fn like_pattern_escapes_wildcards_and_backslash() {
+        assert_eq!(like_pattern("alice"), "%alice%");
+        assert_eq!(like_pattern("a%b_c\\d"), "%a\\%b\\_c\\\\d%");
+        assert_eq!(like_pattern("%"), "%\\%%");
+        assert_eq!(like_pattern("_"), "%\\_%");
+        assert_eq!(like_pattern("\\"), "%\\\\%");
+    }
 }

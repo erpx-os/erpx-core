@@ -200,7 +200,39 @@ async fn setup(pool: &DatabasePool) {
          ('company','preparer','principal-preparer','person-preparer','active');\
          INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,version,scope_kind,scope_node_id,revoked_at,parent_id) VALUES \
          ('assignment-reviewer','reviewer','bill_finance_approver','[]','company',NULL,0,9007199254740991,1,'holding',NULL,NULL,NULL),\
-         ('assignment-preparer','preparer','bill_finance_approver','[]','company','branch',0,9007199254740991,1,'branch','branch',NULL,NULL);",
+         ('assignment-preparer','preparer','bill_finance_approver','[]','company','branch',0,9007199254740991,1,'branch','branch',NULL,NULL);\
+         INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+         ('chart-2','company','USD chart','USD','fixture',10,10),\
+         ('chart-3','company','Second USD chart','USD','fixture',10,10);\
+         INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,status,created_at,updated_at) VALUES \
+         ('clearing-usd','chart-2','company','1100','Goods receipt clearing','asset','USD','active',10,10),\
+         ('inventory-usd','chart-2','company','1200','Inventory','asset','USD','active',10,10),\
+         ('payable-usd','chart-2','company','2100','Accounts payable','liability','USD','active',10,10),\
+         ('tax-usd','chart-2','company','2200','Input tax','asset','USD','active',10,10),\
+         ('clearing-usd3','chart-3','company','1100','Goods receipt clearing','asset','USD','active',10,10),\
+         ('inventory-usd3','chart-3','company','1200','Inventory','asset','USD','active',10,10),\
+         ('payable-usd3','chart-3','company','2100','Accounts payable','liability','USD','active',10,10),\
+         ('tax-usd3','chart-3','company','2200','Input tax','asset','USD','active',10,10);\
+         INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,created_by,created_at,updated_at) VALUES \
+         ('order-usd','company','branch',NULL,'purchase','PO-USD','supplier','warehouse','USD','2026-09-01','2026-09-10','confirmed',2000,0,'owner',10,10),\
+         ('order-usd3','company','branch',NULL,'purchase','PO-USD3','supplier','warehouse','USD','2026-09-01','2026-09-10','confirmed',2000,0,'owner',10,10);\
+         INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,fulfilled_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal) VALUES \
+         ('order-line-usd','order-usd','product-a','Bounded part',2000,0,1000,0,2000,0,0),\
+         ('order-line-usd3','order-usd3','product-a','Bounded part',2000,0,1000,0,2000,0,0);\
+         INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,version,created_by,created_at,updated_at) VALUES \
+         ('journal-usd','company','chart-2','period-1','J-USD','2026-09-02','USD','posted',1,'owner',10,10),\
+         ('journal-usd3','company','chart-3','period-1','J-USD3','2026-09-02','USD','posted',1,'owner',10,10);\
+         INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) VALUES \
+         ('jl-usda','journal-usd','inventory-usd','',2000,0,2000,0,0),\
+         ('jl-usdb','journal-usd','clearing-usd','',0,2000,0,2000,1),\
+         ('jl-usd3a','journal-usd3','inventory-usd3','',2000,0,2000,0,0),\
+         ('jl-usd3b','journal-usd3','clearing-usd3','',0,2000,0,2000,1);\
+         INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at,journal_id,invoice_id,version) VALUES \
+         ('fulfillment-usd','order-usd','R-USD','2026-09-02','owner',10,'journal-usd',NULL,1),\
+         ('fulfillment-usd3','order-usd3','R-USD3','2026-09-02','owner',10,'journal-usd3',NULL,1);\
+         INSERT INTO commerce_fulfillment_lines(id,fulfillment_id,order_line_id,quantity_milli,value_minor,subtotal_minor,tax_minor) VALUES \
+         ('fulfill-line-usd','fulfillment-usd','order-line-usd',2000,2000,2000,0),\
+         ('fulfill-line-usd3','fulfillment-usd3','order-line-usd3',2000,2000,2000,0);",
     )
     .execute(pool.raw())
     .await
@@ -355,7 +387,7 @@ async fn captures_bill_and_replays_idempotently() {
         .fetch_one(pool.raw())
         .await
         .unwrap();
-        assert_eq!(captured, 2);
+        assert_eq!(captured, 3);
         let line_count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM procurement_bill_match_lines WHERE match_id='bill-match-capture-1'",
         )
@@ -451,6 +483,72 @@ async fn capture_rejects_consolidated_scope_mismatch() {
             .await
             .unwrap_err();
         assert_eq!(err.code, "CONSOLIDATED_BILL_SCOPE_MISMATCH");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn captures_usd_chart_receipt_under_thb_settings() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let input = serde_json::json!({
+            "receipts": [{"fulfillmentId": "fulfillment-usd", "expectedVersion": 1}],
+            "reference": "REF-USD-1",
+            "invoiceDate": "2026-09-03",
+            "dueDate": "2026-09-10",
+            "evidence": "Actual supplier invoice agrees with the received goods",
+            "lines": [
+                {"fulfillmentLineId": "fulfill-line-usd", "quantity": "2", "price": "10.00", "taxBps": 0}
+            ],
+        });
+        let (receipt, _) = run_capture(&pool, preparer("preparer"), input, "capture-usd1")
+            .await
+            .unwrap();
+        assert_eq!(receipt.id, "bill-match-capture-usd1");
+        assert_eq!(receipt.version, 1);
+        let row: (String, String, String, String, String) = sqlx::query_as(
+            "SELECT chart_id,payable_account_id,tax_account_id,clearing_account_id,currency \
+             FROM procurement_bill_matches WHERE id='bill-match-capture-usd1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "chart-2".to_owned(),
+                "payable-usd".to_owned(),
+                "tax-usd".to_owned(),
+                "clearing-usd".to_owned(),
+                "USD".to_owned()
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn capture_rejects_mixed_journal_charts() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let input = serde_json::json!({
+            "receipts": [
+                {"fulfillmentId": "fulfillment-usd", "expectedVersion": 1},
+                {"fulfillmentId": "fulfillment-usd3", "expectedVersion": 1}
+            ],
+            "reference": "REF-USD-MIXED",
+            "invoiceDate": "2026-09-03",
+            "dueDate": "2026-09-10",
+            "evidence": "Consolidated supplier invoice across two journal charts",
+            "lines": [
+                {"fulfillmentLineId": "fulfill-line-usd", "quantity": "2", "price": "10.00", "taxBps": 0},
+                {"fulfillmentLineId": "fulfill-line-usd3", "quantity": "2", "price": "10.00", "taxBps": 0}
+            ],
+        });
+        let err = run_capture(&pool, preparer("preparer"), input, "capture-usd-mixed")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "BILL_POSTING_PROFILE_REQUIRED");
     })
     .await;
 }
@@ -671,6 +769,36 @@ async fn serializable_guard_fails_closed() {
             .unwrap_err();
         assert!(matches!(err, PgTransactionError::Persistence(ref value) if value.code == "SUPPLIER_BILL_SERIALIZABLE_REQUIRED"));
         default_isolation.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn capture_without_finance_write_is_refused_and_persists_nothing() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let reader = actor("company", "reader", &["commerce.read"]);
+        let error = run_capture(
+            &pool,
+            reader,
+            capture_input("REF-DENIED", "fulfillment-1", 1),
+            "capture-denied-1",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM procurement_bill_matches WHERE id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_receipts WHERE match_id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_lines WHERE match_id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_events WHERE match_id='bill-match-capture-denied-1'),
+                (SELECT count(*) FROM command_receipts WHERE command_id='capture-denied-1' AND operation='procurement.bill.capture')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 0, 0));
     })
     .await;
 }

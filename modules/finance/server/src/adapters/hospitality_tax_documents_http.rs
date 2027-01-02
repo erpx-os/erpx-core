@@ -4,14 +4,11 @@
 //! Idempotency-Key shape, the 4096-byte body bound and error mapping — the
 //! exact TS route facts (`holdings/[holdingSlug]/hospitality-tax-documents`
 //! + `taxDocumentRequest`). Account session resolution (`requireWorkContext`),
-//! the selected Company scope, rollout assertion and the serializable owner
-//! unit are supplied by the composition backend through
-//! `HospitalityTaxDocumentsHttpBackend`; the router never mints an actor.
 use crate::domain::hospitality_tax_documents::{
-    TaxDocumentCommand, TaxDocumentResult, TaxDocumentView, invalid_command, invalid_id,
+    TaxDocumentCommand, TaxDocumentResult, TaxDocumentView, invalid_command, invalid_id, valid_uuid,
 };
 use erpx_platform_runtime_server::public::http_support::{
-    HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
+    HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, get, header, to_bytes,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -124,7 +121,7 @@ fn valid_origin(origin: &str, host: &str, policy: HospitalityTaxDocumentsOriginP
 
 fn valid_command_key(key: &str) -> bool {
     // TS: /^[a-zA-Z0-9_-]{8,100}$/
-    (8..=100).contains(&key.len())
+    (8..=100).contains(&key.chars().count())
         && key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
@@ -225,7 +222,7 @@ impl HospitalityTaxDocumentsHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -292,6 +289,9 @@ impl HospitalityTaxDocumentsHttpState {
     ) -> Result<TaxDocumentView, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         let invoice_id = invoice_id_from_query(query_raw)?;
+        if !valid_uuid(&invoice_id) {
+            return Err(invalid_id());
+        }
         target
             .target
             .backend
@@ -422,6 +422,7 @@ pub fn hospitality_tax_documents_router_with_origin_policy(
 mod tests {
     use super::*;
     use crate::domain::hospitality_tax_documents::{Document, InvoiceSummary};
+    use erpx_platform_runtime_server::public::http_support::HeaderName;
 
     struct Backend;
 

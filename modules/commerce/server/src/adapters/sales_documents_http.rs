@@ -96,7 +96,7 @@ fn parse_query(raw: Option<&str>) -> Result<SalesDocumentsQuery, BusinessError> 
     };
     let mut seen = BTreeSet::new();
     for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
-        if value.len() > 2000
+        if value.chars().count() > 2000
             || value.chars().any(char::is_control)
             || key.chars().any(char::is_control)
             || !seen.insert(key.to_string())
@@ -135,7 +135,7 @@ impl CommerceSalesDocumentsHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()

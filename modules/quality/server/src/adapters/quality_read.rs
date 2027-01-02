@@ -528,11 +528,13 @@ pub(crate) async fn read_specification_metrics(    c: &mut PgConnection,
 async fn read_alerts(
     c: &mut PgConnection,
     company: &str,
+    branch: Option<&str>,
     hold_id: Option<&str>,
 ) -> Result<Vec<QualityAlert>, Error> {
-    let sql = "SELECT a.id,a.hold_id,a.phase,a.source_version,a.due_date::text due_date,a.detected_at,a.version,a.acknowledged_by,a.acknowledged_at,a.reason FROM inventory_quality_alerts a JOIN inventory_quality_holds h ON h.id=a.hold_id WHERE h.company_id=$1 AND ($2::text IS NULL OR a.hold_id=$2) ORDER BY a.due_date,a.id LIMIT 1001";
+    let sql = "SELECT a.id,a.hold_id,a.phase,a.source_version,a.due_date::text due_date,a.detected_at,a.version,a.acknowledged_by,a.acknowledged_at,a.reason FROM inventory_quality_alerts a JOIN inventory_quality_holds h ON h.id=a.hold_id WHERE h.company_id=$1 AND ($2::text IS NULL OR h.branch_id=$2) AND ($3::text IS NULL OR a.hold_id=$3) ORDER BY a.due_date,a.id LIMIT 1001";
     let rows = sqlx::query(sql)
         .bind(company)
+        .bind(branch)
         .bind(hold_id)
         .fetch_all(&mut *c)
         .await?;
@@ -599,7 +601,7 @@ impl CurrentQualityWorkspace {
         {
             return Err(changed().into());
         }
-        if read_alerts(c, &self.company, None).await? != self.data.alerts {
+        if read_alerts(c, &self.company, self.branch.as_deref(), None).await? != self.data.alerts {
             return Err(changed().into());
         }
         Ok(())
@@ -619,7 +621,13 @@ pub async fn read_quality_workspace(
     let products = read_workspace_products(c, company.as_str()).await?;
     let specifications = read_workspace_specifications(c, company.as_str()).await?;
     let specification_metrics = read_specification_metrics(c, company.as_str(), None).await?;
-    let alerts = read_alerts(c, company.as_str(), None).await?;
+    let alerts = read_alerts(
+        c,
+        company.as_str(),
+        branch.map(RecordId::as_str),
+        None,
+    )
+    .await?;
     let data = QualityWorkspaceData {
         holds,
         hold_products,
@@ -828,7 +836,7 @@ pub async fn read_quality_cancellation_history_page(
         || before.is_some_and(|v| safe_signed(v).is_err())
         || expected_head.is_some_and(|v| v < 1 || safe(v).is_err())
         || expected_revision.is_some_and(|v| {
-            v.len() != 69
+            v.chars().count() != 69
                 || !v.starts_with("qch1:")
                 || !v[5..]
                     .bytes()
@@ -1021,7 +1029,7 @@ async fn read_detail_core_data(
             Some(spec_id) => read_specification_metrics(c, company, Some(spec_id)).await?,
             None => Vec::new(),
         },
-        alerts: read_alerts(c, company, Some(id)).await?,
+        alerts: read_alerts(c, company, branch, Some(id)).await?,
         hold,
         product,
         inspections,
@@ -1489,7 +1497,7 @@ pub async fn apply_quality_cancellation(
     require_quality_cancellation_write_locks(c).await?;
     let cancellation = format!("quality-cancel-{}", command.command_key.as_str());
     if let Some(row) = sqlx::query(
-        "SELECT c.hold_id,c.action,c.reason,c.actor_id,c.version FROM inventory_quality_cancellations c JOIN inventory_quality_holds h ON h.id=c.hold_id WHERE c.id=$1 AND h.company_id=$2 AND ($3::text IS NULL OR h.branch_id=$3)",
+        "SELECT c.hold_id,c.action,c.reason,c.actor_id,c.version,h.version hold_version,h.status hold_status FROM inventory_quality_cancellations c JOIN inventory_quality_holds h ON h.id=c.hold_id WHERE c.id=$1 AND h.company_id=$2 AND ($3::text IS NULL OR h.branch_id=$3)",
     )
     .bind(&cancellation)
     .bind(company.as_str())
@@ -1502,10 +1510,23 @@ pub async fn apply_quality_cancellation(
         let reason: String = row.try_get("reason")?;
         let saved_actor: String = row.try_get("actor_id")?;
         let version: i64 = row.try_get("version")?;
+        let hold_version: i64 = row.try_get("hold_version")?;
+        let hold_status: String = row.try_get("hold_status")?;
+        let target_status = match command.action {
+            CancellationAction::Request => HoldStatus::CancelPending,
+            CancellationAction::Approve => HoldStatus::Cancelled,
+            CancellationAction::Reject => HoldStatus::Held,
+        };
         if hold_id != command.hold_id.as_str()
             || action != command.action.as_str()
             || reason != command.reason
             || saved_actor != actor_id.as_str()
+            || command
+                .expected_version
+                .checked_add(1)
+                .is_none_or(|expected| expected != version)
+            || hold_version != version
+            || hold_status != target_status.as_str()
         {
             return Err(cancellation_conflict().into());
         }

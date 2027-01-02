@@ -122,3 +122,34 @@ async fn scheduled_source_lease_observes_inserted_latest_revocation_before_its_f
         writer.commit().await.unwrap();let allowed=fresh.await.unwrap().unwrap();assert!(blocked);assert!(!allowed);
     }).await;
 }
+#[tokio::test]
+async fn scheduled_legal_denies_foreign_company_with_copied_release_and_reviewer() {
+    fixture::with_database(2,|pool|async move {
+        setup(&pool).await;
+        let accepted=inspect(&pool,true).await;
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company-b','company','synthetic-foreign-release','Synthetic Foreign Company',NULL,'company-b',NULL,'active');
+            INSERT INTO company_business_acceptance(company_id,status,version,requested_by,reviewed_by,requested_at,reviewed_at,reason,updated_at) VALUES('company-b','accepted',2,'requester','reviewer',1,1,'Synthetic reviewed setup',1);
+            INSERT INTO company_feature_rollouts(company_id,module_id,rollout_state,reason,changed_by,changed_at) VALUES('company-b','legal','pilot','Synthetic approved pilot','synthetic',1);
+            INSERT INTO company_release_acceptances(id,company_id,scope_version,software_version,configuration_revision,setup_version,evidence_sha256,evidence_json,requested_by,reason,revoked_at,created_at,updated_at) SELECT 'foreign-release-1','company-b','legal-th-operations-v1','synthetic-native-release',revision,2,repeat('c',64),'{}','requester','Synthetic foreign release evidence',NULL,1,1 FROM company_legal_release_revisions WHERE company_id='company-b';
+            INSERT INTO company_release_gate_reviews(company_id,release_id,criterion_id,state,reviewer_id,assignment_id,permission,reason,reviewed_at) SELECT 'company-b','foreign-release-1',criterion_id,state,reviewer_id,assignment_id,permission,reason,reviewed_at FROM company_release_gate_reviews WHERE company_id='company' AND release_id='release-1'")
+            .execute(pool.raw()).await.unwrap();
+        let counts="SELECT (SELECT count(*)::bigint FROM company_release_acceptances)+(SELECT count(*)::bigint FROM company_release_gate_reviews)+(SELECT count(*)::bigint FROM assignments WHERE company_id='company-b')";
+        let before=sqlx::query_scalar::<_,i64>(counts).fetch_one(pool.raw()).await.unwrap();
+        let revision_a=accepted.revision.clone();
+        PgUnitOfWork::new(pool.clone()).run::<(),BusinessError,_>(TransactionOptions::default(),move|c|Box::pin(async move {
+            let foreign=CompanyId::new("company-b").unwrap();
+            let catalogue=current_legal_release_catalogue()?;
+            let scheduled=PgScheduledLegalReader::new(c,ScheduledReleaseMode::Production,ARTIFACT,&catalogue,None).inspect(&foreign,TimestampMillis::new(0)).await?;
+            assert!(!scheduled.allowed);assert_ne!(scheduled.revision,revision_a);
+            let legacy:bool=sqlx::query_scalar(include_str!("../../../fixtures/platform_administration/rust-legal-release/predicate.v1.sql")).bind(foreign.as_str()).fetch_one(c).await?;
+            assert!(!legacy);
+            let mut legal=PgLegalReleaseReader::new(c,ARTIFACT,&catalogue,None)?;
+            let mine=legal.inspect(&company(),TimestampMillis::new(0)).await?;
+            assert!(mine.accepted);assert!(!legal.inspect(&foreign,TimestampMillis::new(0)).await?.accepted);
+            assert!(matches!(legal.revalidate(&foreign,TimestampMillis::new(0),&mine.witness).await,Err(Error::Business(ref e))if e.code=="LEGAL_RELEASE_CHANGED"));
+            Ok(())
+        })).await.unwrap();
+        assert_eq!(before,sqlx::query_scalar::<_,i64>(counts).fetch_one(pool.raw()).await.unwrap());
+        assert_eq!(accepted.revision,inspect(&pool,true).await.revision);
+    }).await;
+}

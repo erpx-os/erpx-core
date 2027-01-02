@@ -9,7 +9,7 @@ use crate::domain::packages::{
     CapabilityPurpose, CommercialCatalogue, CompanyPackageGrant, CompanyPackageHistoryRight,
     PackageDecision, PackageDecisionCode,
 };
-use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId, TimestampMillis};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -36,6 +36,59 @@ impl CapabilityGate {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DelegationGate {
+    actor_company_id: CompanyId,
+    target_company_id: String,
+    revision: String,
+}
+
+impl DelegationGate {
+    pub fn verified(
+        actor_company_id: CompanyId,
+        target_company_id: &str,
+        revision: String,
+    ) -> Option<Self> {
+        if revision.trim().is_empty()
+            || target_company_id.trim().is_empty()
+            || actor_company_id.as_str() == target_company_id
+        {
+            return None;
+        }
+        Some(Self {
+            actor_company_id,
+            target_company_id: target_company_id.to_owned(),
+            revision,
+        })
+    }
+
+    pub fn withheld(actor_company_id: CompanyId, target_company_id: &str) -> Self {
+        Self {
+            actor_company_id,
+            target_company_id: target_company_id.to_owned(),
+            revision: String::new(),
+        }
+    }
+
+    pub fn actor_company_id(&self) -> &CompanyId {
+        &self.actor_company_id
+    }
+
+    pub fn target_company_id(&self) -> &str {
+        &self.target_company_id
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    fn admits(&self, actor_company_id: &str, target_company_id: &str) -> bool {
+        !self.revision.trim().is_empty()
+            && self.actor_company_id.as_str() == actor_company_id
+            && self.target_company_id == target_company_id
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
@@ -57,6 +110,7 @@ pub enum CapabilityDecisionCode {
     ReleaseNotReady,
     AuthorityRequired,
     RecordDenied,
+    DelegationRequired,
 }
 
 impl CapabilityDecisionCode {
@@ -70,6 +124,7 @@ impl CapabilityDecisionCode {
             Self::ReleaseNotReady => "RELEASE_NOT_READY",
             Self::AuthorityRequired => "AUTHORITY_REQUIRED",
             Self::RecordDenied => "RECORD_DENIED",
+            Self::DelegationRequired => "DELEGATION_REQUIRED",
         }
     }
 
@@ -108,6 +163,15 @@ pub struct EffectiveCapabilityInput<'a> {
     pub record: &'a CapabilityGate,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DelegatedInput<'a> {
+    pub base: EffectiveCapabilityInput<'a>,
+    pub actor_company_id: &'a CompanyId,
+    pub actor_grants: &'a [CompanyPackageGrant],
+    pub actor_history: &'a [CompanyPackageHistoryRight],
+    pub delegation: &'a DelegationGate,
+}
+
 /// Apply the retained precedence: purchase first, then release, authority and
 /// the actual record policy. Missing revisions fail closed.
 pub fn effective_capability_decision(
@@ -143,6 +207,46 @@ pub fn effective_capability_decision(
         code,
         revisions,
     }
+}
+
+pub fn effective_capability_decision_delegated(
+    catalogue: &CommercialCatalogue,
+    input: DelegatedInput<'_>,
+) -> EffectiveCapabilityDecision {
+    if input.actor_company_id.as_str() == input.base.company_id {
+        return effective_capability_decision(catalogue, input.base);
+    }
+    let revisions = CapabilityRevisions {
+        release: input.base.release.revision.clone(),
+        authority: input.base.authority.revision.clone(),
+        record: input.base.record.revision.clone(),
+    };
+    if !input
+        .delegation
+        .admits(input.actor_company_id.as_str(), input.base.company_id)
+    {
+        return EffectiveCapabilityDecision {
+            allowed: false,
+            code: CapabilityDecisionCode::DelegationRequired,
+            revisions,
+        };
+    }
+    let actor = catalogue.purchased_capability(
+        input.actor_grants,
+        input.actor_company_id.as_str(),
+        input.base.capability,
+        input.base.purpose,
+        input.base.now.get(),
+        input.actor_history,
+    );
+    if !actor.allowed {
+        return EffectiveCapabilityDecision {
+            allowed: false,
+            code: CapabilityDecisionCode::from_package(actor.code),
+            revisions,
+        };
+    }
+    effective_capability_decision(catalogue, input.base)
 }
 
 /// Exact retained `capabilityRevisionSource` payload. Row order and clock ticks
@@ -205,6 +309,20 @@ pub(crate) fn decision_revision(
     })?;
     Ok(hex::encode(Sha256::digest(
         format!("{source_revision}{wire}").as_bytes(),
+    )))
+}
+
+pub(crate) fn delegated_decision_revision(
+    source_revision: &str,
+    capability: &str,
+    purpose: CapabilityPurpose,
+    decision: &EffectiveCapabilityDecision,
+    actor_company_id: &CompanyId,
+    delegation: &DelegationGate,
+) -> Result<String, BusinessError> {
+    let base = decision_revision(source_revision, capability, purpose, decision)?;
+    Ok(hex::encode(Sha256::digest(
+        format!("{base}:{}:{}", actor_company_id.as_str(), delegation.revision()).as_bytes(),
     )))
 }
 

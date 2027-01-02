@@ -480,15 +480,15 @@ pub async fn expense_detail_with_port<P: ExpenseApprovalPort>(
     port: &mut P,
 ) -> Result<ExpenseDetailFact, Error> {
     actor.validate()?;
-    if let Some(purchase) = scope.purchase {
-        if !purchase.history {
-            return Err(BusinessError::new(
-                FailureKind::Forbidden,
-                "PURCHASE_REQUIRED",
-                "The purchased People Payroll capability is required.",
-            )
-            .into());
-        }
+    if let Some(purchase) = scope.purchase
+        && !purchase.history
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PURCHASE_REQUIRED",
+            "The purchased People Payroll capability is required.",
+        )
+        .into());
     }
     let work_actor = actor.expense_actor();
     let statement = read_statement(RD_EXPENSE_VISIBLE_ROW)
@@ -645,11 +645,11 @@ pub async fn expense_detail_with_port<P: ExpenseApprovalPort>(
         };
 
     // Purchased-read presentation + nativeExpenseDetail filter.
-    if let Some(purchase) = scope.purchase {
-        if !purchase.settle_existing {
-            can_decide = 0;
-            can_post = 0;
-        }
+    if let Some(purchase) = scope.purchase
+        && !purchase.settle_existing
+    {
+        can_decide = 0;
+        can_post = 0;
     }
     let mut permitted = expense_permitted_actions(
         actor,

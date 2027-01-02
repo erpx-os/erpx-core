@@ -1,8 +1,7 @@
-import { headers } from "next/headers";
 import { nativeWorkflowReadAll } from "./native-workflow-read";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { staffSettings } from "@erpx/operations-server/public/staff-settings";
 import { getTask } from "@erpx/operations-server/public/staff-task-read";
 import { getLeave } from "@erpx/people-payroll-server/public/leave-read";
@@ -61,13 +60,13 @@ export async function approvalAdministrationData(
 ) {
   const write = provided ?? (await holdingResources(actor.holdingId)).write;
   const native = nativeWorkflowEvidenceAvailable();
-  let incoming: Awaited<ReturnType<typeof headers>> | undefined;
+  let incoming: Headers | undefined;
   let nativeQueue:
     | Awaited<ReturnType<ReturnType<typeof createNativeWorkflowEvidenceClient>["queue"]>>
     | undefined;
   if (native) {
     try {
-      incoming = await headers();
+      incoming = (await currentSession()).requestHeaders;
       const raw = process.env.ERPX_NATIVE_WORKFLOW_CONFIG;
       const client = createNativeWorkflowEvidenceClient(
         nativeWorkflowEvidenceConfiguration(raw!),

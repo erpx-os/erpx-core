@@ -7,8 +7,7 @@ import { ActionLink as UiActionLink } from "@erpx/platform-ui/components/foundat
 import { Button, Field, Select, TextArea, TextInput } from "@erpx/platform-ui/components/foundation";
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { usePathname } from "next/navigation";
-import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
+import { useDestinationSelection } from "@erpx/platform-shared-ui/lib/destination-search";
 import {
   BookOpen,
   MessageSquare,
@@ -47,8 +46,7 @@ export function WorkspaceAssistantContent({
   assignmentId: string;
   crossContext: boolean;
 }) {
-  const pathname = usePathname(),
-    search = useSearchParams();
+  const { pathname, search } = useDestinationSelection();
   const ready = useHydrated();
   const [open, setOpen] = useState(!!initialIntent),
     [mode, setMode] = useState<"page" | "workspace">("page"),

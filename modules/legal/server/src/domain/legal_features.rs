@@ -121,9 +121,9 @@ pub fn iso8601_millis(value: &str) -> Option<i64> {
     } else {
         return None;
     };
-    let day = i64::from_str_radix(&value[8..10], 10).ok()?;
-    let month = i64::from_str_radix(&value[5..7], 10).ok()?;
-    let year = i64::from_str_radix(&value[..4], 10).ok()?;
+    let day = value[8..10].parse::<i64>().ok()?;
+    let month = value[5..7].parse::<i64>().ok()?;
+    let year = value[..4].parse::<i64>().ok()?;
     Some(
         days_from_civil(year, month, day) * 86_400_000
             + hour * 3_600_000
@@ -138,33 +138,29 @@ pub fn iso8601_millis(value: &str) -> Option<i64> {
 /// `textarea` default.
 pub struct FeatureFieldSpec {
     pub key: &'static str,
-    pub label: &'static str,
     pub field_type: Option<&'static str>,
     pub required: bool,
 }
 
-const fn field(key: &'static str, label: &'static str) -> FeatureFieldSpec {
+const fn field(key: &'static str) -> FeatureFieldSpec {
     FeatureFieldSpec {
         key,
-        label,
         field_type: None,
         required: true,
     }
 }
 
-const fn optional(key: &'static str, label: &'static str) -> FeatureFieldSpec {
+const fn optional(key: &'static str) -> FeatureFieldSpec {
     FeatureFieldSpec {
         key,
-        label,
         field_type: None,
         required: false,
     }
 }
 
-const fn number_field(key: &'static str, label: &'static str) -> FeatureFieldSpec {
+const fn number_field(key: &'static str) -> FeatureFieldSpec {
     FeatureFieldSpec {
         key,
-        label,
         field_type: Some("number"),
         required: false,
     }
@@ -187,13 +183,10 @@ const CASE_EVENT: FeatureSpec = FeatureSpec {
     category: "case_event",
     label: "Hearings, filings and case actions",
     fields: &[
-        field(
-            "eventType",
-            "Hearing / filing / order / appeal / settlement / enforcement",
-        ),
-        field("authority", "Court or authority"),
-        field("details", "Action and requirements"),
-        optional("evidence", "Order, filing receipt or outcome"),
+        field("eventType"),
+        field("authority"),
+        field("details"),
+        optional("evidence"),
     ],
     states: &[
         ("planned", &["in_progress", "cancelled"]),
@@ -213,10 +206,10 @@ const COMPLIANCE_ACTION: FeatureSpec = FeatureSpec {
     category: "compliance_action",
     label: "Controls, findings and remediation",
     fields: &[
-        field("control", "Requirement and control"),
-        field("assessment", "Applicability, assessment and finding"),
-        optional("remediation", "Corrective action"),
-        optional("evidence", "Audit or remediation evidence"),
+        field("control"),
+        field("assessment"),
+        optional("remediation"),
+        optional("evidence"),
     ],
     states: &[
         ("open", &["remediation", "review", "not_applicable"]),
@@ -235,40 +228,22 @@ const PRIVACY_CASE: FeatureSpec = FeatureSpec {
     category: "privacy_case",
     label: "Data-subject requests and breaches",
     fields: &[
-        field("caseType", "subject_request / breach / processing"),
-        field("basis", "Purpose, legal basis and applicable rule"),
-        field("scope", "Data, subjects, systems and recipients"),
-        optional("assessment", "Identity verification or impact assessment"),
-        optional("response", "Response, notification and remediation"),
-        optional("evidence", "Response / notification receipt"),
-        optional("knownAt", "Known event time (ISO 8601 with timezone)"),
-        optional("riskLevel", "Risk: low / medium / high"),
-        optional(
-            "notificationDecision",
-            "Notification: required / not_required / pending",
-        ),
-        optional("notificationBasis", "Notification decision basis"),
-        optional(
-            "identityVerification",
-            "Identity: verified / missing_information / not_verified",
-        ),
-        optional("missingInformation", "Information still required"),
-        optional(
-            "thirdPartyData",
-            "Third-party data: none / present / unknown",
-        ),
-        optional(
-            "thirdPartyHandling",
-            "Third-party handling: redacted / separate_consent / restricted_review",
-        ),
-        optional(
-            "responseDecision",
-            "Response: provide / partial / refuse / notify / no_notification",
-        ),
-        optional(
-            "refusalReason",
-            "Reason for refusing or limiting the response",
-        ),
+        field("caseType"),
+        field("basis"),
+        field("scope"),
+        optional("assessment"),
+        optional("response"),
+        optional("evidence"),
+        optional("knownAt"),
+        optional("riskLevel"),
+        optional("notificationDecision"),
+        optional("notificationBasis"),
+        optional("identityVerification"),
+        optional("missingInformation"),
+        optional("thirdPartyData"),
+        optional("thirdPartyHandling"),
+        optional("responseDecision"),
+        optional("refusalReason"),
     ],
     states: &[
         (
@@ -305,10 +280,10 @@ const CORPORATE_ACTION: FeatureSpec = FeatureSpec {
     category: "corporate_action",
     label: "Corporate filings and permit renewals",
     fields: &[
-        field("actionType", "Meeting / resolution / filing / renewal"),
-        field("authority", "Authority and submission channel"),
-        field("requirements", "Required documents and conditions"),
-        optional("evidence", "Minutes, resolution, receipt or renewed permit"),
+        field("actionType"),
+        field("authority"),
+        field("requirements"),
+        optional("evidence"),
     ],
     states: &[
         ("preparing", &["review", "cancelled"]),
@@ -328,16 +303,10 @@ const IP_ACTION: FeatureSpec = FeatureSpec {
     category: "ip_action",
     label: "IP prosecution, renewal and infringement",
     fields: &[
-        field(
-            "actionType",
-            "Application / response / renewal / infringement",
-        ),
-        field("authority", "Jurisdiction and authority"),
-        field("requirements", "Classes, required action and grounds"),
-        optional(
-            "evidence",
-            "Filing, payment, decision or settlement evidence",
-        ),
+        field("actionType"),
+        field("authority"),
+        field("requirements"),
+        optional("evidence"),
     ],
     states: &[
         ("preparing", &["review", "cancelled"]),
@@ -358,11 +327,11 @@ const COUNSEL_ENTRY: FeatureSpec = FeatureSpec {
     category: "counsel_entry",
     label: "Conflict review, time and fees",
     fields: &[
-        field("entryType", "conflict / time / fee / invoice"),
-        field("description", "Work, related parties and conflict search"),
-        number_field("minutes", "Minutes"),
-        number_field("amount", "Amount in minor currency units"),
-        optional("evidence", "Timesheet, invoice or conflict review evidence"),
+        field("entryType"),
+        field("description"),
+        number_field("minutes"),
+        number_field("amount"),
+        optional("evidence"),
     ],
     states: &[
         ("draft", &["submitted", "cancelled"]),
@@ -382,13 +351,10 @@ const SCHEDULE: FeatureSpec = FeatureSpec {
     category: "schedule",
     label: "Commitments and scheduled deliverables",
     fields: &[
-        field(
-            "scheduleType",
-            "Delivery / payment / notice / guarantee / insurance / renewal",
-        ),
-        field("requirement", "Required action"),
-        number_field("amount", "Amount in minor currency units"),
-        optional("evidence", "Completion evidence"),
+        field("scheduleType"),
+        field("requirement"),
+        number_field("amount"),
+        optional("evidence"),
     ],
     states: &[
         ("pending", &["in_progress", "waiver_review"]),
@@ -406,11 +372,11 @@ const CUSTODY: FeatureSpec = FeatureSpec {
     category: "custody",
     label: "Evidence custody and transfers",
     fields: &[
-        field("documentId", "Document version ID"),
-        field("from", "Transferor and location"),
-        field("to", "Recipient and location"),
-        field("purpose", "Purpose and condition"),
-        optional("evidence", "Receipt and integrity observation"),
+        field("documentId"),
+        field("from"),
+        field("to"),
+        field("purpose"),
+        optional("evidence"),
     ],
     states: &[
         ("prepared", &["transferred", "cancelled"]),
@@ -428,9 +394,9 @@ const POLICY_ACK: FeatureSpec = FeatureSpec {
     category: "policy_ack",
     label: "Policy acknowledgement",
     fields: &[
-        field("documentId", "Policy document version ID"),
-        field("instruction", "Acknowledgement instruction"),
-        optional("evidence", "Acknowledgement statement"),
+        field("documentId"),
+        field("instruction"),
+        optional("evidence"),
     ],
     states: &[("pending", &["acknowledged"]), ("acknowledged", &[])],
     initial: "pending",
@@ -442,9 +408,9 @@ const INTAKE: FeatureSpec = FeatureSpec {
     category: "intake",
     label: "Information requests and responses",
     fields: &[
-        field("question", "Information required"),
-        optional("response", "Response"),
-        optional("evidence", "Response evidence"),
+        field("question"),
+        optional("response"),
+        optional("evidence"),
     ],
     states: &[
         ("requested", &["responded", "cancelled"]),
@@ -609,7 +575,7 @@ pub fn validate_feature_data(
         }
         if !value.is_empty()
             && f.field_type == Some("number")
-            && !(value.len() <= 14 && value.bytes().all(|b| b.is_ascii_digit()))
+            && !(value.chars().count() <= 14 && value.bytes().all(|b| b.is_ascii_digit()))
         {
             return Err(legal_invalid(
                 "Use nonnegative whole units for numeric workflow fields.",

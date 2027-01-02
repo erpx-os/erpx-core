@@ -369,18 +369,33 @@ fn replay<T: serde::de::DeserializeOwned>(result: Option<Value>) -> Result<T, Bu
     }
 }
 
-async fn write_ledger<R: PmsImportCommandRepository>(
-    repository: &mut R,
-    key: &str,
+struct LedgerWrite<'a> {
+    key: &'a str,
     kind: PmsImportCommandKind,
     record_type: &'static str,
-    record_id: &str,
+    record_id: &'a str,
     version: i64,
-    request_hash: &str,
-    result: &Value,
+    request_hash: &'a str,
+    result: &'a Value,
     state: &'static str,
     now: i64,
+}
+
+async fn write_ledger<R: PmsImportCommandRepository>(
+    repository: &mut R,
+    write: LedgerWrite<'_>,
 ) -> Result<(), R::Error> {
+    let LedgerWrite {
+        key,
+        kind,
+        record_type,
+        record_id,
+        version,
+        request_hash,
+        result,
+        state,
+        now,
+    } = write;
     repository
         .ledger(&ImportLedgerEntry {
             key,
@@ -404,7 +419,7 @@ async fn write_ledger<R: PmsImportCommandRepository>(
 /// property carries `config.booking`) from the gated cutover facts.
 /// Deadlines resolve through the jiff-backed `LocalDeadlinePort`
 /// (`domain::import_simulate::JiffLocalDeadline`).
-fn simulation_input<'a>(
+struct Simulation<'a> {
     batch_id: &'a str,
     cutover_date: &'a str,
     user_id: &'a str,
@@ -413,7 +428,19 @@ fn simulation_input<'a>(
     booking_policy: Option<crate::domain::import_simulate::BookingPolicyFacts<'a>>,
     now: i64,
     definition: ImportDefinition<'a>,
-) -> SimulateInput<'a> {
+}
+
+fn simulation_input<'a>(input: Simulation<'a>) -> SimulateInput<'a> {
+    let Simulation {
+        batch_id,
+        cutover_date,
+        user_id,
+        source,
+        pricing,
+        booking_policy,
+        now,
+        definition,
+    } = input;
     static DEADLINE_PORT: crate::domain::import_simulate::JiffLocalDeadline =
         crate::domain::import_simulate::JiffLocalDeadline;
     SimulateInput {
@@ -476,7 +503,7 @@ fn record_delta(initial: &[PmsRecord], simulated: &[PmsRecord]) -> Vec<PmsRecord
         .collect();
     simulated
         .iter()
-        .filter(|record| baseline.get(record.id.as_str()) != Some(&record))
+        .filter(|record| baseline.get(record.id.as_str()) != Some(record))
         .cloned()
         .collect()
 }
@@ -493,14 +520,12 @@ fn stamp_opening_entries(
     for record in records.iter_mut() {
         if record.kind == "entry"
             && record.data.get("reference").and_then(Value::as_str) == Some(batch_id)
-        {
-            if let Some(data) = record.data.as_object_mut() {
+            && let Some(data) = record.data.as_object_mut() {
                 data.insert(
                     "originalId".to_owned(),
                     Value::String(opening_journal_id.unwrap_or_default().to_owned()),
                 );
             }
-        }
     }
 }
 
@@ -614,19 +639,19 @@ pub async fn preview<R: PmsImportCommandRepository>(
     let output = run_simulation(
         repository,
         property_id,
-        &simulation_input(
+        &simulation_input(Simulation {
             batch_id,
-            &definition.cutover_date,
-            &actor.user_id,
-            &definition.source,
-            facts.pricing,
-            facts
+            cutover_date: &definition.cutover_date,
+            user_id: &actor.user_id,
+            source: &definition.source,
+            pricing: facts.pricing,
+            booking_policy: facts
                 .booking
                 .as_ref()
                 .map(|booking| booking.simulate_facts()),
             now,
-            borrowed.definition(),
-        ),
+            definition: borrowed.definition(),
+        }),
     )
     .await?;
     let simulated_json =
@@ -645,15 +670,17 @@ pub async fn preview<R: PmsImportCommandRepository>(
     let result = json!({"id": batch_id, "state": "preview", "version": 1, "report": report_value});
     write_ledger(
         repository,
-        &native_key,
-        PmsImportCommandKind::Preview,
-        "pms_import_batches",
-        batch_id,
-        1,
-        &request_hash,
-        &result,
-        "preview",
-        now,
+        LedgerWrite {
+            key: &native_key,
+            kind: PmsImportCommandKind::Preview,
+            record_type: "pms_import_batches",
+            record_id: batch_id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+            state: "preview",
+            now,
+        },
     )
     .await?;
     repository
@@ -761,19 +788,19 @@ pub async fn approve<R: PmsImportCommandRepository>(
     let output = run_simulation(
         repository,
         &batch.property_id,
-        &simulation_input(
-            id,
-            &batch.cutover_date,
-            &batch.created_by,
-            &definition.source,
-            facts.pricing,
-            facts
+        &simulation_input(Simulation {
+            batch_id: id,
+            cutover_date: &batch.cutover_date,
+            user_id: &batch.created_by,
+            source: &definition.source,
+            pricing: facts.pricing,
+            booking_policy: facts
                 .booking
                 .as_ref()
                 .map(|booking| booking.simulate_facts()),
             now,
-            borrowed.definition(),
-        ),
+            definition: borrowed.definition(),
+        }),
     )
     .await?;
     if !output.report.can_approve {
@@ -799,15 +826,17 @@ pub async fn approve<R: PmsImportCommandRepository>(
     let result = json!({"id": id, "state": "approved", "version": version});
     write_ledger(
         repository,
-        &native_key,
-        PmsImportCommandKind::Approve,
-        "pms_import_batches",
-        id,
-        version,
-        &request_hash,
-        &result,
-        "approved",
-        now,
+        LedgerWrite {
+            key: &native_key,
+            kind: PmsImportCommandKind::Approve,
+            record_type: "pms_import_batches",
+            record_id: id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+            state: "approved",
+            now,
+        },
     )
     .await?;
     repository
@@ -859,15 +888,17 @@ pub async fn balance<R: PmsImportCommandRepository>(
     let result = json!({"id": id, "state": "applied", "version": 1});
     write_ledger(
         repository,
-        &native_key,
-        PmsImportCommandKind::Balance,
-        "pms_import_balances",
-        id,
-        1,
-        &request_hash,
-        &result,
-        "applied",
-        0,
+        LedgerWrite {
+            key: &native_key,
+            kind: PmsImportCommandKind::Balance,
+            record_type: "pms_import_balances",
+            record_id: id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+            state: "applied",
+            now: 0,
+        },
     )
     .await?;
     repository
@@ -920,15 +951,17 @@ pub async fn document<R: PmsImportCommandRepository>(
     let result = json!({"id": id, "state": "applied", "version": 1});
     write_ledger(
         repository,
-        &native_key,
-        PmsImportCommandKind::Document,
-        "pms_documents",
-        id,
-        1,
-        &request_hash,
-        &result,
-        "applied",
-        now,
+        LedgerWrite {
+            key: &native_key,
+            kind: PmsImportCommandKind::Document,
+            record_type: "pms_documents",
+            record_id: id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+            state: "applied",
+            now,
+        },
     )
     .await?;
     repository
@@ -970,15 +1003,17 @@ pub async fn property<R: PmsImportCommandRepository>(
     let result = json!({"id": property_id, "state": "bumped", "version": 1});
     write_ledger(
         repository,
-        &native_key,
-        PmsImportCommandKind::Property,
-        "pms_properties",
-        property_id,
-        1,
-        &request_hash,
-        &result,
-        "bumped",
-        now,
+        LedgerWrite {
+            key: &native_key,
+            kind: PmsImportCommandKind::Property,
+            record_type: "pms_properties",
+            record_id: property_id,
+            version: 1,
+            request_hash: &request_hash,
+            result: &result,
+            state: "bumped",
+            now,
+        },
     )
     .await?;
     repository
@@ -1075,19 +1110,19 @@ pub async fn applied<R: PmsImportCommandRepository>(
     let (initial, mut output) = run_simulation_with_initial(
         repository,
         &batch.property_id,
-        &simulation_input(
-            id,
-            &batch.cutover_date,
-            &batch.created_by,
-            &definition.source,
-            facts.pricing,
-            facts
+        &simulation_input(Simulation {
+            batch_id: id,
+            cutover_date: &batch.cutover_date,
+            user_id: &batch.created_by,
+            source: &definition.source,
+            pricing: facts.pricing,
+            booking_policy: facts
                 .booking
                 .as_ref()
                 .map(|booking| booking.simulate_facts()),
             now,
-            borrowed.definition(),
-        ),
+            definition: borrowed.definition(),
+        }),
     )
     .await?;
     if !output.report.can_approve {
@@ -1277,15 +1312,17 @@ pub async fn applied<R: PmsImportCommandRepository>(
     let result = json!({"id": id, "state": "applied", "version": version, "propertyId": batch.property_id, "propertyVersion": facts.property_version + 1});
     write_ledger(
         repository,
-        &native_key,
-        PmsImportCommandKind::Applied,
-        "pms_import_batches",
-        id,
-        version,
-        &request_hash,
-        &result,
-        "applied",
-        now,
+        LedgerWrite {
+            key: &native_key,
+            kind: PmsImportCommandKind::Applied,
+            record_type: "pms_import_batches",
+            record_id: id,
+            version,
+            request_hash: &request_hash,
+            result: &result,
+            state: "applied",
+            now,
+        },
     )
     .await?;
     // The retained execute effects (`application/import.ts:376-379`), in
@@ -1391,19 +1428,19 @@ mod tests {
             guests: &[],
             reservations: &[],
         };
-        let input = simulation_input(
-            "batch-1",
-            "2026-01-01",
-            "user-1",
-            "legacy",
-            facts.pricing,
-            facts
+        let input = simulation_input(Simulation {
+            batch_id: "batch-1",
+            cutover_date: "2026-01-01",
+            user_id: "user-1",
+            source: "legacy",
+            pricing: facts.pricing,
+            booking_policy: facts
                 .booking
                 .as_ref()
                 .map(|booking| booking.simulate_facts()),
-            42,
+            now: 42,
             definition,
-        );
+        });
         let booking = input.booking_policy.expect("booking facts threaded");
         assert_eq!(booking.timezone, "Asia/Bangkok");
         assert_eq!(booking.check_in, "14:00");
@@ -1420,18 +1457,19 @@ mod tests {
         );
         // No `config.booking` on the property keeps the no-policy path.
         let bare = cutover_facts();
-        let input = simulation_input(
-            "batch-1",
-            "2026-01-01",
-            "user-1",
-            "legacy",
-            bare.pricing,
-            bare.booking
+        let input = simulation_input(Simulation {
+            batch_id: "batch-1",
+            cutover_date: "2026-01-01",
+            user_id: "user-1",
+            source: "legacy",
+            pricing: bare.pricing,
+            booking_policy: bare
+                .booking
                 .as_ref()
                 .map(|booking| booking.simulate_facts()),
-            42,
+            now: 42,
             definition,
-        );
+        });
         assert_eq!(input.booking_policy, None);
     }
 

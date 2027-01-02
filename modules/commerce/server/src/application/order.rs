@@ -6,14 +6,16 @@
 //! expected-version transition, write receipt/audit/outbox in the same unit and
 //! validate persisted readback before returning.
 use crate::domain::order::{
-    CommerceOrderActor, CommerceOrderReceipt, ConvertedReadback, OrderCommandReceipt, OrderKind,
-    OrderState, PurchaseCapabilityScope, SalesOrderDocument, SalesOrderLineRow, SalesOrderRow,
+    CommerceOrderActor, CommerceOrderReceipt, ConvertedReadback, FULFILLMENTS_LIMIT,
+    OrderCommandReceipt, OrderKind, OrderState, PurchaseCapabilityScope, SalesFulfillmentRow,
+    SalesOrderDocument, SalesOrderLineRow, SalesOrderRow,
     SaveOrderCommand, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceList, SaveOrderProduct,
     SaveOrderReceipt, SaveOrderWarehouse, TransitionCommand, TransitionGuardMode, TransitionPlan,
     authorize_transition_with_guard_mode, build_save_plan_deferred, idempotency_conflict,
     not_found, order_reversal_required, package_required, permission_required, readback_invalid,
     replay, replay_save, request_invalid, sales_approval_finance_guard,
-    sales_credit_limit_exceeded, save_identity, save_purchase_scopes, transition_conflict,
+    sales_credit_limit_exceeded, save_identity, save_purchase_scopes, source_invalid,
+    transition_conflict,
     transition_identity, transition_purchase_scopes, validate_conversion_readback,
     validate_document, validate_hash, validate_readback, validate_save_readback,
     validate_transition_actor, validate_transition_approval_reason, version_conflict,
@@ -75,6 +77,14 @@ pub trait CommerceOrderReadRepository: Send {
         company: &'a CompanyId,
         order_id: &'a str,
     ) -> CommerceOrderFuture<'a, Vec<SalesOrderLineRow>, Self::Error>;
+
+    fn fulfillments<'a>(
+        &'a mut self,
+        _actor: &'a CommerceOrderActor,
+        _order_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Vec<SalesFulfillmentRow>, Self::Error> {
+        Box::pin(async move { Err(source_invalid().into()) })
+    }
 }
 
 pub trait CommerceOrderCommandRepository: Send {
@@ -270,6 +280,34 @@ pub async fn order_detail<R: CommerceOrderReadRepository>(
     let order = repository.order(actor, id).await?.ok_or_else(not_found)?;
     let lines = repository.lines(&actor.company_id, id).await?;
     validate_document(actor, order, lines, now).map_err(Into::into)
+}
+
+pub async fn order_fulfillments<R: CommerceOrderReadRepository>(
+    actor: &CommerceOrderActor,
+    id: &str,
+    repository: &mut R,
+    now: TimestampMillis,
+) -> Result<Vec<SalesFulfillmentRow>, R::Error> {
+    actor.require_read(now)?;
+    if !repository
+        .current_authority(actor, false, false, now)
+        .await?
+    {
+        return Err(permission_required().into());
+    }
+    let order = repository.order(actor, id).await?.ok_or_else(not_found)?;
+    if order.kind != OrderKind::Sales.as_str() {
+        return Err(not_found().into());
+    }
+    order.validate(actor).map_err(Into::into)?;
+    let rows = repository.fulfillments(actor, id).await?;
+    if rows.len() > FULFILLMENTS_LIMIT {
+        return Err(source_invalid().into());
+    }
+    for row in &rows {
+        row.validate(&order).map_err(Into::into)?;
+    }
+    Ok(rows)
 }
 
 /// Apply one safe owner-local order transition.

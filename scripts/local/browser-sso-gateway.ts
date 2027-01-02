@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { createServer as createPortProbe } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { accountNativeRoute, browserAccountTransportOptions, proxyNativeAccount } from './native-account-cutover';
+import { accountGatewayRoute, browserAccountTransportOptions, proxyNativeAccount } from './native-account-cutover';
 import { nativeApiError } from './native-api-proxy';
 
 const port = Number(process.env.ERPX_BROWSER_SIMULATION_PORT);
@@ -22,7 +22,7 @@ await new Promise<void>((resolve, reject) => probe.close(error => error ? reject
 
 const upgraded = new Set<Duplex>();
 const server = createServer((req, res) => {
-  if (accountNativeRoute(req.url ?? '/')) {
+  if (accountGatewayRoute(req.url ?? '/', process.env)) {
     if (req.headers.host !== new URL(sso.browserLoopbackOrigin).host) {
       return nativeApiError(res, 404, 'NOT_FOUND', 'Not found.');
     }
@@ -48,7 +48,7 @@ const server = createServer((req, res) => {
   req.pipe(upstream);
 });
 server.on('upgrade', (req, downstream, head) => {
-  if (accountNativeRoute(req.url ?? '/')) {
+  if (accountGatewayRoute(req.url ?? '/', process.env)) {
     downstream.end('HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n');
     return;
   }

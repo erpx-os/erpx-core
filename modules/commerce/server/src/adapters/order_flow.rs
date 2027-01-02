@@ -448,7 +448,7 @@ async fn order_record(
 /// record (lane-14 document plan), `readServiceOrder`, and the
 /// pending/ready/stock-GL fulfillment witnesses. Callers run
 /// [`require_order_flow_read`] first, as the retained adapter does;
-/// the witnesses bind the order id only, exactly as retained.
+/// the witnesses bind the order id and company id.
 pub async fn read_order_flow_facts(
     connection: &mut PgConnection,
     company_id: &str,
@@ -468,17 +468,21 @@ pub async fn read_order_flow_facts(
         fulfillment_pending: witness(
             connection,
             RD_FLOW_FULFILLMENT_PENDING,
-            std::slice::from_ref(&order_id),
+            &[order_id.clone(), Some(company_id.to_owned())],
         )
         .await?,
         fulfillment_ready: witness(
             connection,
             RD_FLOW_DEFINITIONS_READY,
-            std::slice::from_ref(&order_id),
+            &[order_id.clone(), Some(company_id.to_owned())],
         )
         .await?,
-        fulfillment_stock_gl: witness(connection, RD_FLOW_DEFINITIONS_STOCK_GL, &[order_id])
-            .await?,
+        fulfillment_stock_gl: witness(
+            connection,
+            RD_FLOW_DEFINITIONS_STOCK_GL,
+            &[order_id, Some(company_id.to_owned())],
+        )
+        .await?,
         record: Some(record),
     })
 }

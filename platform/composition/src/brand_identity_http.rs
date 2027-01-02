@@ -35,7 +35,7 @@ pub struct BrandIdentityTarget<C> {
 struct BrandState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String), BrandIdentityTarget<C>>,
+    targets: BTreeMap<(String, String, String), BrandIdentityTarget<C>>,
 }
 
 pub fn brand_identity_router<C: Clock + Send + Sync + 'static>(
@@ -53,7 +53,14 @@ pub fn brand_identity_router<C: Clock + Send + Sync + 'static>(
             .is_some_and(|holding| holding.slug == target.holding_slug);
         if !valid
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.service.company_id().as_str().to_owned(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -127,10 +134,40 @@ async fn read<C: Clock + Send + Sync + 'static>(
         let host = unique_request_header(request.headers(), "host")?
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let requested = unique_request_header(request.headers(), "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            state
+                .targets
+                .get(&(host.clone(), slug.clone(), company.to_owned()))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = state
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == &host && s == &slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                        .into()
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                        .into()
+                    });
+                }
+                target
+            }
+        };
         let inbound = parse_inbound_account_request(&state.policy, request.headers())?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -162,10 +199,40 @@ async fn command<C: Clock + Send + Sync + 'static>(
         let host = unique_request_header(request.headers(), "host")?
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let requested = unique_request_header(request.headers(), "x-erpx-context-company")?;
+        let selected = requested.and_then(|company| {
+            state
+                .targets
+                .get(&(host.clone(), slug.clone(), company.to_owned()))
+        });
+        let target = match selected {
+            Some(target) => target,
+            None => {
+                let mut candidates = state
+                    .targets
+                    .iter()
+                    .filter(|((h, s, _), _)| h == &host && s == &slug);
+                let (_, target) = candidates.next().ok_or_else(missing)?;
+                if candidates.next().is_some() {
+                    return Err(if requested.is_some() {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_CONTEXT_CHANGED",
+                            "Your work role changed. Reload and review before submitting.",
+                        )
+                        .into()
+                    } else {
+                        BusinessError::new(
+                            FailureKind::Conflict,
+                            "WORK_COMPANY_REQUIRED",
+                            "Select the Company before reading this Holding workspace.",
+                        )
+                        .into()
+                    });
+                }
+                target
+            }
+        };
         let inbound = parse_inbound_account_request(&state.policy, request.headers())?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());

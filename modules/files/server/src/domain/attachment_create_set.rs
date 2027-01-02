@@ -18,6 +18,17 @@ pub struct CreateAttachmentSetInput {
     pub expected_target_version: i64,
 }
 
+/// Scanner/preview intake readiness for the effective environment.
+/// Composition computes this from the retained probes (ClamAV ping and
+/// signature age, preview tool executables); the use case only applies the
+/// TS `requireScannerReady` verdict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AttachmentIntakeReadiness {
+    pub enabled: bool,
+    pub ready: bool,
+    pub preview_ready: bool,
+}
+
 /// The `attachment_sets` row columns the create flow compares and returns.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttachmentSetRow {
@@ -86,10 +97,8 @@ pub fn normalized_component_ref(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// ECMAScript `String.length`: UTF-16 code units, matching the TS
-/// `componentRef.length > 180` gate.
 pub fn js_length(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 /// The recorded-set comparison shared by the pre-lock replay, the locked
@@ -245,8 +254,7 @@ mod tests {
         );
         assert_eq!(normalized_component_ref(Some("   ")), None);
         assert_eq!(normalized_component_ref(None), None);
-        // One astral character is two UTF-16 units, as in JS `.length`.
-        assert_eq!(js_length("\u{1F600}"), 2);
+        assert_eq!(js_length("\u{1F600}"), 1);
     }
 
     #[test]

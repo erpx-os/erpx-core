@@ -486,7 +486,7 @@ fn currency3(text: &str, message: &'static str) -> Result<String, BusinessError>
 }
 
 fn valid_context_key(text: &str) -> bool {
-    text.len() == 64
+    text.chars().count() == 64
         && text
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -692,10 +692,10 @@ fn valid_rate_quote(text: &str) -> bool {
         Some((whole, frac)) => (whole, Some(frac)),
         None => (text, None),
     };
-    (1..=20).contains(&whole.len())
+    (1..=20).contains(&whole.chars().count())
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && frac.is_none_or(|frac| {
-            (1..=18).contains(&frac.len()) && frac.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=18).contains(&frac.chars().count()) && frac.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -708,7 +708,7 @@ fn valid_amount(text: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && frac.is_none_or(|frac| {
-            (1..=2).contains(&frac.len()) && frac.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=2).contains(&frac.chars().count()) && frac.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -754,7 +754,7 @@ fn parse_rate(value: &Value) -> Result<RateInput, BusinessError> {
 }
 
 fn valid_currency_code(text: &str) -> bool {
-    text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_uppercase())
+    text.chars().count() == 3 && text.bytes().all(|byte| byte.is_ascii_uppercase())
 }
 
 /// The 11 mapping fields in TS `columns` order.
@@ -1207,7 +1207,7 @@ impl StartupCommandResult {
     /// receipt id is the Company).
     pub fn valid_for(&self, action: StartupAction, company_id: &str, key: &str) -> bool {
         fn id_ok(id: &str) -> bool {
-            !id.is_empty() && id.len() <= 200
+            !id.is_empty() && id.chars().count() <= 200
         }
         match (action, self) {
             (StartupAction::Charts, Self::Chart(result)) => {

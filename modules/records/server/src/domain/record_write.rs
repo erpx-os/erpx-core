@@ -131,7 +131,7 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn text_units(value: &str) -> usize {
-    value.encode_utf16().count()
+    value.chars().count()
 }
 
 /// A section is an opaque, bounded identifier chosen by the owning module.
@@ -313,10 +313,10 @@ pub fn validate_reference(
     input: &ReferenceRecordInput,
 ) -> Result<(), BusinessError> {
     if record_id.is_empty()
-        || record_id.len() > 180
+        || record_id.chars().count() > 180
         || record_id.contains('\0')
         || input.target_id.is_empty()
-        || input.target_id.len() > 180
+        || input.target_id.chars().count() > 180
         || input.target_id.contains('\0')
         || !REFERENCE_KINDS.contains(&input.kind.as_str())
     {
@@ -362,4 +362,57 @@ pub fn validate_transition(
         }
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(title: String, description: String) -> CreateRecordInput {
+        CreateRecordInput {
+            section_id: "overview".into(),
+            title,
+            description,
+            fields: vec![RecordFieldInput {
+                key: "amount".into(),
+                label: "Amount".into(),
+                field_type: "money".into(),
+                value: serde_json::json!(3),
+                options: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn text_bounds_count_unicode_scalars() {
+        assert!(validate_create(
+            "finance",
+            "k1",
+            &input("ก".repeat(MAX_TITLE), "😀".repeat(MAX_DESCRIPTION))
+        )
+        .is_ok());
+        assert!(validate_create(
+            "finance",
+            "k1",
+            &input("😀".repeat(MAX_TITLE + 1), String::new())
+        )
+        .is_err());
+        assert!(validate_create(
+            "finance",
+            "k1",
+            &input("Desk".into(), "ก".repeat(MAX_DESCRIPTION + 1))
+        )
+        .is_err());
+        let reference = ReferenceRecordInput {
+            target_module: "finance".into(),
+            target_id: "ก".repeat(180),
+            kind: "dependsOn".into(),
+        };
+        assert!(validate_reference("finance", "rec-1", &reference).is_ok());
+        let reference = ReferenceRecordInput {
+            target_id: "😀".repeat(181),
+            ..reference
+        };
+        assert!(validate_reference("finance", "rec-1", &reference).is_err());
+    }
 }

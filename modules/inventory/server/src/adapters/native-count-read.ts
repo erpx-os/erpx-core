@@ -1,5 +1,6 @@
 import 'server-only';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
+import type { CountRow } from '@erpx/inventory-server/domain/counts';
 
 /**
  * Native generic stock-count GET reads (`native_count_reads` Rust router:
@@ -26,16 +27,24 @@ type Settings = Readonly<{
   production: boolean;
 }>;
 
+export type NativeCountRow = Readonly<Record<string, string | number | boolean | null>>;
+export type NativeCountOptions = Readonly<{
+  warehouses: CountRow[];
+  products: CountRow[];
+  stock: CountRow[];
+  lots: CountRow[];
+  currency: string;
+}>;
 export type NativeCountList = Readonly<{
-  counts: unknown[];
-  options: Record<string, unknown>;
+  counts: NativeCountRow[];
+  options: NativeCountOptions;
 }>;
 export type NativeCountDetail = Readonly<{
-  count: Record<string, unknown>;
-  lines: unknown[];
-  lotLines: unknown[];
-  history: unknown[];
-  decisions: unknown[];
+  count: NativeCountRow;
+  lines: NativeCountRow[];
+  lotLines: NativeCountRow[];
+  history: NativeCountRow[];
+  decisions: NativeCountRow[];
 }>;
 /** Retained `countsPage` query (`{q?, status?, cursor?}`). */
 export type NativeCountPageQuery = Readonly<{
@@ -45,7 +54,7 @@ export type NativeCountPageQuery = Readonly<{
 }>;
 /** Retained `readListPage` payload for `countsPage`. */
 export type NativeCountPage = Readonly<{
-  items: unknown[];
+  items: NativeCountRow[];
   nextCursor: string | null;
   previousCursor: string | null;
   hasMore: boolean;
@@ -59,6 +68,20 @@ const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const identity = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200 && /^[a-z0-9._:-]+$/i.test(value);
+const nativeRow = (value: unknown): value is NativeCountRow =>
+  record(value) &&
+  Object.values(value).every(
+    (cell) => cell === null || typeof cell === 'string' || typeof cell === 'number' || typeof cell === 'boolean',
+  );
+const nativeRows = (value: unknown): value is NativeCountRow[] =>
+  Array.isArray(value) && value.every(nativeRow);
+const optionRow = (value: unknown): value is CountRow =>
+  record(value) &&
+  Object.values(value).every(
+    (cell) => cell === null || typeof cell === 'string' || typeof cell === 'number',
+  );
+const optionRows = (value: unknown): value is CountRow[] =>
+  Array.isArray(value) && value.every(optionRow);
 
 function settings(raw: string): Settings {
   let value: unknown;
@@ -191,8 +214,21 @@ async function read(request: Request, holdingSlug: string, segment?: string, sea
 /** Native `{counts, options}` collection read. Fails closed 503 without a target. */
 export async function nativeCountList(request: Request, holdingSlug: string): Promise<NativeCountList> {
   const data = await read(request, holdingSlug);
-  if (!record(data) || !Array.isArray(data.counts) || !record(data.options)) return unavailable();
-  return data as NativeCountList;
+  if (!record(data)) return unavailable();
+  const counts = data.counts,
+    options = data.options;
+  if (!nativeRows(counts) || !record(options)) return unavailable();
+  const { warehouses, products, stock, lots, currency } = options;
+  if (
+    !optionRows(warehouses) ||
+    !optionRows(products) ||
+    !optionRows(stock) ||
+    !optionRows(lots) ||
+    typeof currency !== 'string'
+  ) {
+    return unavailable();
+  }
+  return { counts, options: { warehouses, products, stock, lots, currency } };
 }
 
 /**
@@ -211,30 +247,32 @@ export async function nativeCountPage(
   if (query.status !== undefined) params.set('status', query.status);
   if (query.cursor !== undefined) params.set('cursor', query.cursor);
   const data = await read(request, holdingSlug, 'page', params.toString() || undefined);
+  if (!record(data)) return unavailable();
+  const { items, nextCursor, previousCursor, hasMore } = data;
   if (
-    !record(data) ||
-    !Array.isArray(data.items) ||
-    !(data.nextCursor === null || typeof data.nextCursor === 'string') ||
-    !(data.previousCursor === null || typeof data.previousCursor === 'string') ||
-    typeof data.hasMore !== 'boolean'
+    !nativeRows(items) ||
+    !(nextCursor === null || typeof nextCursor === 'string') ||
+    !(previousCursor === null || typeof previousCursor === 'string') ||
+    typeof hasMore !== 'boolean'
   ) {
     return unavailable();
   }
-  return data as NativeCountPage;
+  return { items, nextCursor, previousCursor, hasMore };
 }
 
 /** Native `{count, lines, lotLines, history, decisions}` detail read. Fails closed 503 without a target. */
 export async function nativeCountDetail(request: Request, holdingSlug: string, id: string): Promise<NativeCountDetail> {
   const data = await read(request, holdingSlug, id);
+  if (!record(data)) return unavailable();
+  const { count, lines, lotLines, history, decisions } = data;
   if (
-    !record(data) ||
-    !record(data.count) ||
-    !Array.isArray(data.lines) ||
-    !Array.isArray(data.lotLines) ||
-    !Array.isArray(data.history) ||
-    !Array.isArray(data.decisions)
+    !nativeRow(count) ||
+    !nativeRows(lines) ||
+    !nativeRows(lotLines) ||
+    !nativeRows(history) ||
+    !nativeRows(decisions)
   ) {
     return unavailable();
   }
-  return data as NativeCountDetail;
+  return { count, lines, lotLines, history, decisions };
 }

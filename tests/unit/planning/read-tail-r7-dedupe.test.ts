@@ -46,12 +46,15 @@ describe('Planning read-tail r7 parameterized command-source guard family', () =
     expect(existsSync(resolve(srcRoot, 'adapters/planning-guard-sql.ts'))).toBe(false);
     expect(readdirSync(resolve(srcRoot, 'adapters'))).not.toContain('planning-guard-sql.ts');
     expect(src('native-planning-read.ts')).not.toContain('resources.guard-calendar-version');
-    expect(src('executive-metric-projections.ts')).not.toContain('planningBranchDisplayLabelSql');
-    expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
-    expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
+    const executiveMetrics = readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/metrics.ts'), 'utf8');
+    expect(executiveMetrics).not.toContain('planningBranchDisplayLabelSql');
+    expect(executiveMetrics).not.toContain('metricLabelCountProjection');
+    expect(executiveMetrics).toContain('execMetricKind');
     expect(existsSync(resolve(srcRoot, 'adapters/planning-attachment-target-sql.ts'))).toBe(false);
     expect(readdirSync(resolve(srcRoot, 'adapters'))).not.toContain('planning-attachment-target-sql.ts');
-    expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
+    const purchaseLocks = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
   });
 
   test('retirement:ts-statements stays strictly below the r7 BEFORE=37 baseline', () => {

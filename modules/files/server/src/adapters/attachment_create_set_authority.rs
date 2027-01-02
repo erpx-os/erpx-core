@@ -25,8 +25,10 @@ use crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness;
 use crate::adapters::attachment_link_postgres::AttachmentLinkAuthority;
 use crate::adapters::portal_attachment_authority::{AttachmentIntakeProbe, system_clock};
 use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
+use crate::public::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
 };
 use crate::domain::attachment_read::{
     AttachmentReader, AttachmentTarget, AttachmentTargetScope,
@@ -494,14 +496,17 @@ mod fixture;
 mod tests {
     use super::*;
     use crate::adapters::portal_attachment_authority::UnavailableFacts;
-    use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
-    use crate::application::leave_request_policy::{LeaveRequestFactsPort, LeaveRequestQuery};
+    use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
+    use crate::application::leave_request_policy::{LeaveRequestQuery};
+use crate::public::leave_request_policy::{LeaveRequestFactsPort};
     use crate::application::portal_attachment_commands::{
         PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE,
     };
     use crate::application::portal_collaboration_policy::{
-        PortalBindingFacts, PortalBindingFactsPort, PortalBindingQuery,
+        PortalBindingQuery,
     };
+use crate::public::portal_collaboration_policy::{PortalBindingFactsPort};
+    use crate::domain::portal_collaboration_policy::PortalBindingFacts;
     use crate::domain::current_attachment_actor::{
         AttachmentActorView, CurrentAssignmentFacts,
     };
@@ -575,7 +580,7 @@ mod tests {
         current: FakeCurrent,
         binding: FakeBinding,
         leave: FakeLeave,
-        support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+        support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
         unavailable: UnavailableFacts,
     }
 
@@ -640,7 +645,7 @@ mod tests {
         unavailable_port!(CrmAccount, crm_account);
         unavailable_port!(CrmOpportunity, crm_opportunity);
         unavailable_port!(Marketing, marketing);
-        type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+        type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
         fn support(&self) -> &Self::Support {
             &self.support
         }
@@ -692,6 +697,10 @@ mod tests {
             assignment_scope: "holding".into(),
             scope_kind: "holding".into(),
             person_user_ids: Vec::new(),
+            session_id: "session-1".into(),
+            branch_slug: None,
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
         }
     }
 
@@ -893,15 +902,24 @@ mod tests {
                 purpose_key: PORTAL_PURPOSE_KEY,
                 component_kind: PORTAL_COMPONENT_KIND,
             };
-            let scope = auth
-                .authorize_read(&mut connection, &customer_reader, &portal_target)
-                .await
-                .unwrap();
+            let scope = <_ as AttachmentCreateSetAuthority>::authorize_read(
+                &auth,
+                &mut connection,
+                &customer_reader,
+                &portal_target,
+            )
+            .await
+            .unwrap();
             assert_eq!(scope.version, 4);
             assert_eq!(scope.branch_id.as_deref(), Some("branch-1"));
-            auth.authorize_write(&mut connection, &customer_reader, &portal_target)
-                .await
-                .unwrap();
+            <_ as AttachmentCreateSetAuthority>::authorize_write(
+                &auth,
+                &mut connection,
+                &customer_reader,
+                &portal_target,
+            )
+            .await
+            .unwrap();
             assert_eq!(*current_calls.lock().unwrap(), 0);
 
             // Leave: row lock first, then dispatcher reauthorize at
@@ -942,17 +960,27 @@ mod tests {
                     calls: lock_calls.clone(),
                 },
             );
-            let locked = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &leave_target, 7)
-                .await
-                .unwrap();
+            let locked = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &leave_target,
+                7,
+            )
+            .await
+            .unwrap();
             assert_eq!(locked.unwrap().version, 7);
             assert_eq!(*lock_calls.lock().unwrap(), 1);
 
-            let error = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &leave_target, 3)
-                .await
-                .unwrap_err();
+            let error = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &leave_target,
+                3,
+            )
+            .await
+            .unwrap_err();
             assert_eq!(business_code(error), "ATTACHMENT_TARGET_CHANGED");
 
             // Missing Leave row: retained 404, dispatcher unreached.
@@ -964,10 +992,15 @@ mod tests {
                     calls: Arc::new(Mutex::new(0)),
                 },
             );
-            let error = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &leave_target, 7)
-                .await
-                .unwrap_err();
+            let error = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &leave_target,
+                7,
+            )
+            .await
+            .unwrap_err();
             match error {
                 PgTransactionError::Business(error) => {
                     assert_eq!(error.code, "NOT_FOUND");
@@ -990,10 +1023,15 @@ mod tests {
                 target_type: "supplier_bill",
                 ..leave_target
             };
-            let none = auth
-                .lock_leave_mutation(&mut connection, &staff_reader, &other, 7)
-                .await
-                .unwrap();
+            let none = <_ as AttachmentCreateSetAuthority>::lock_leave_mutation(
+                &auth,
+                &mut connection,
+                &staff_reader,
+                &other,
+                7,
+            )
+            .await
+            .unwrap();
             assert!(none.is_none());
             assert_eq!(*lock_calls.lock().unwrap(), 0);
         })

@@ -48,7 +48,7 @@ const unavailable = (code: string, message: string): never => {
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && new TextEncoder().encode(value).length <= max;
+  typeof value === 'string' && [...value].length <= max;
 
 /** Strict private configuration. Only loopback, non-reserved ports are trusted. */
 function nativeBenefitsLane32Configuration(

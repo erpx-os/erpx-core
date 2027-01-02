@@ -8,8 +8,9 @@ use erpx_commerce_server::public::ecommerce_listing_source::{
     EcommerceListingCurrency, active_product, functional_currency,
 };
 use erpx_ecommerce_server::public::ecommerce_http::{
-    EcommerceHttpFuture, EcommerceHttpResponse, EcommerceListingChangeHttpRequest,
-    EcommerceListingCreateHttpRequest, EcommerceListingHttpBackend,
+    EcommerceHttpFuture, EcommerceHttpResponse, EcommerceListingAuthHttpRequest,
+    EcommerceListingChangeHttpRequest, EcommerceListingCreateHttpRequest,
+    EcommerceListingHttpBackend,
 };
 use erpx_ecommerce_server::public::listing::{
     ChangeListing, CreateListing, EcommerceActor, EcommerceFunctionalCurrency,
@@ -433,6 +434,24 @@ impl<C: Clock + Send + Sync + 'static> EcommerceListingBackend<C> {
     }
 }
 
+const AUTH_PROBED: &str = "ECOMMERCE_AUTHENTICATION_PROBED";
+
+fn authentication_probed<'c>(
+    _: &'c mut PgConnection,
+    _: &'c AuthorizedWorkContext,
+) -> PgWorkFuture<'c, (), BusinessError> {
+    Box::pin(async { Ok(()) })
+}
+
+fn probed(result: Result<(), Error>) -> Result<(), BusinessError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(PgTransactionError::Business(error)) if error.code == AUTH_PROBED => Ok(()),
+        Err(PgTransactionError::Business(error)) => Err(error),
+        Err(PgTransactionError::Persistence(_)) => Err(unavailable()),
+    }
+}
+
 impl<C: Clock + Send + Sync + 'static> EcommerceListingHttpBackend for EcommerceListingBackend<C> {
     fn create_listing<'a>(
         &'a self,
@@ -472,5 +491,65 @@ impl<C: Clock + Send + Sync + 'static> EcommerceListingHttpBackend for Ecommerce
                 .await
                 .map_err(business)
         })
+    }
+
+    fn authenticate<'a>(
+        &'a self,
+        request: EcommerceListingAuthHttpRequest<'a>,
+    ) -> EcommerceHttpFuture<'a, ()> {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            probed(
+                self.service
+                    .authorizer
+                    .execute_with_sources_deferred(
+                        request.host,
+                        inbound.into_proof(),
+                        move || {
+                            Err::<HoldingWorkspaceRequest, BusinessError>(BusinessError::new(
+                                FailureKind::Conflict,
+                                AUTH_PROBED,
+                                "Authentication verified.",
+                            ))
+                        },
+                        EcommerceListingService::<C>::access(),
+                        ListingSources,
+                        authentication_probed,
+                    )
+                    .await,
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn business_error(kind: FailureKind, code: &'static str) -> Result<(), Error> {
+        Err(PgTransactionError::Business(BusinessError::new(
+            kind, code, "test",
+        )))
+    }
+
+    #[test]
+    fn probed_ok() {
+        assert!(probed(Ok(())).is_ok());
+    }
+
+    #[test]
+    fn probed_sentinel_is_authenticated() {
+        assert!(probed(business_error(FailureKind::Conflict, AUTH_PROBED)).is_ok());
+    }
+
+    #[test]
+    fn probed_denial_is_unchanged() {
+        let error = probed(business_error(FailureKind::Unauthenticated, "UNAUTHENTICATED"))
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(error.code, "UNAUTHENTICATED");
     }
 }

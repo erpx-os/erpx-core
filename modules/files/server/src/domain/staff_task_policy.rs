@@ -84,6 +84,17 @@ pub fn target_kind(target_type: &str) -> Option<StaffTaskTargetKind> {
 pub struct StaffTaskActor {
     pub user_id: String,
     pub company_id: String,
+    pub assignment_id: String,
+    pub role: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub permissions: Vec<String>,
+    pub modules: Vec<String>,
+    pub holding_id: String,
+    pub session_id: String,
+    pub branch_slug: Option<String>,
+    pub department_slug: Option<String>,
+    pub expires_at: i64,
 }
 
 /// Owner result projected to the facts this branch reads (TypeScript

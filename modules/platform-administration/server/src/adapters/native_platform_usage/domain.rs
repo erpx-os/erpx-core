@@ -16,7 +16,7 @@ pub const MAX_USAGE: i64 = 1_000_000_000;
 
 pub fn valid_company(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_COMPANY
+        && value.chars().count() <= MAX_COMPANY
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
@@ -24,18 +24,18 @@ pub fn valid_company(value: &str) -> bool {
 
 /// UTC month exactly as `to_char(...,'YYYY-MM')` renders it.
 pub fn valid_month(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != MAX_MONTH
-        || bytes[4] != b'-'
-        || !bytes[..4]
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() != MAX_MONTH
+        || chars[4] != '-'
+        || !chars
             .iter()
-            .chain(&bytes[5..])
-            .all(|byte| byte.is_ascii_digit())
+            .enumerate()
+            .all(|(index, character)| index == 4 || character.is_ascii_digit())
     {
         return false;
     }
-    let month = (bytes[5] - b'0') * 10 + (bytes[6] - b'0');
-    bytes[0] != b'0' && (1..=12).contains(&month)
+    let month = (chars[5] as u32 - '0' as u32) * 10 + (chars[6] as u32 - '0' as u32);
+    chars[0] != '0' && (1..=12).contains(&month)
 }
 
 #[derive(Clone, Debug, Serialize, Eq, PartialEq)]

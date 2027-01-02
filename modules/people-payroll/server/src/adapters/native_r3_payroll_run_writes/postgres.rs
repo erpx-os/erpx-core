@@ -25,7 +25,7 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
-use sqlx::{AssertSqlSafe, Column, Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 /// `finance_rd_payroll_post_periods` (finance owner registry, verbatim).
 pub const SQL_POST_PERIODS: &str = "SELECT id,start_date FROM finance_periods WHERE company_id=$1 AND state='open' AND start_date<=$2 AND end_date>=$3 ORDER BY start_date";
@@ -106,6 +106,25 @@ fn bind_all(query: BoundQuery<'_>, values: Vec<Value>) -> BoundQuery<'_> {
 
 fn db_error() -> BusinessError {
     unavailable()
+}
+
+fn idempotency_conflict() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "IDEMPOTENCY_CONFLICT",
+        "This command key was already used with different request data.",
+    )
+}
+
+fn receipt_matches(
+    stored_operation: &str,
+    stored_record: &str,
+    stored_hash: &str,
+    operation: &str,
+    record_id: &str,
+    request_hash: &str,
+) -> bool {
+    stored_operation == operation && stored_record == record_id && stored_hash == request_hash
 }
 
 fn text_of(row: &Value, field: &str) -> Result<String, BusinessError> {
@@ -327,11 +346,7 @@ impl<'c> PgRunWriteStore<'c> {
         .map_err(|_| db_error())?
         .rows_affected();
         if changed != 1 {
-            return Err(BusinessError::new(
-                FailureKind::Conflict,
-                "IDEMPOTENCY_CONFLICT",
-                "This command key was already used with different request data.",
-            ));
+            return Err(idempotency_conflict());
         }
         Ok(())
     }
@@ -395,8 +410,8 @@ impl RunWriteStore for PgRunWriteStore<'_> {
     fn replay<'a>(
         &'a mut self,
         key: &'a str,
-        _operation: &'a str,
-        _record_id: &'a str,
+        operation: &'a str,
+        record_id: &'a str,
         request_hash: &'a str,
     ) -> RunWriteFuture<'a, Option<Value>> {
         Box::pin(async move {
@@ -404,7 +419,8 @@ impl RunWriteStore for PgRunWriteStore<'_> {
                 return Err(db_error());
             }
             let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
+                "SELECT operation,record_id,request_hash,result_json FROM command_receipts \
+                 WHERE command_id=$1",
             )
             .bind(key)
             .fetch_optional(&mut *self.connection)
@@ -413,15 +429,22 @@ impl RunWriteStore for PgRunWriteStore<'_> {
             let Some(row) = row else {
                 return Ok(None);
             };
+            let stored_operation: String = row.try_get("operation").map_err(|_| db_error())?;
+            let stored_record: String = row.try_get("record_id").map_err(|_| db_error())?;
             let stored_hash: String = row.try_get("request_hash").map_err(|_| db_error())?;
-            if stored_hash != request_hash {
-                return Err(BusinessError::new(
-                    FailureKind::Conflict,
-                    "IDEMPOTENCY_CONFLICT",
-                    "This command key was already used with different request data.",
-                ));
+            if !receipt_matches(
+                &stored_operation,
+                &stored_record,
+                &stored_hash,
+                operation,
+                record_id,
+                request_hash,
+            ) {
+                return Err(idempotency_conflict());
             }
-            let result_json: String = row.try_get("result_json").map_err(|_| db_error())?;
+            let result_json: Option<String> =
+                row.try_get("result_json").map_err(|_| db_error())?;
+            let result_json = result_json.ok_or_else(db_error)?;
             Ok(Some(
                 serde_json::from_str(&result_json).map_err(|_| db_error())?,
             ))
@@ -1087,6 +1110,44 @@ mod tests {
         for kind in STATEMENT_KINDS {
             assert!(statement(kind).is_some(), "{kind}");
         }
+    }
+
+    #[test]
+    fn replay_requires_bound_operation_record_and_hash() {
+        let generated = "payrun-adjustment-replay-key-01";
+        assert!(receipt_matches(
+            "people.payroll.adjustment.create",
+            generated,
+            "hash-a",
+            "people.payroll.adjustment.create",
+            generated,
+            "hash-a",
+        ));
+        assert!(!receipt_matches(
+            "people.payroll.adjustment.create",
+            generated,
+            "hash-a",
+            "people.payroll.correction.request",
+            generated,
+            "hash-a",
+        ));
+        assert!(!receipt_matches(
+            "people.payroll.adjustment.create",
+            generated,
+            "hash-a",
+            "people.payroll.adjustment.create",
+            "payrun-adjustment-other-key-02",
+            "hash-a",
+        ));
+        assert!(!receipt_matches(
+            "people.payroll.submit-review",
+            "run-1",
+            "hash-a",
+            "people.payroll.submit-review",
+            "run-1",
+            "hash-b",
+        ));
+        assert_eq!(idempotency_conflict().code, "IDEMPOTENCY_CONFLICT");
     }
 
     #[test]

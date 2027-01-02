@@ -220,6 +220,10 @@ fn input_json<T: serde::Serialize>(input: &T) -> Result<CommandJson, BusinessErr
     CommandJson::from_serializable(input)
 }
 
+fn targeted_json<T: serde::Serialize>(id: &str, input: &T) -> Result<CommandJson, BusinessError> {
+    input_json(&json!({"assignmentId": id, "input": input}))
+}
+
 fn conflict() -> BusinessError {
     rule(
         FailureKind::Conflict,
@@ -487,14 +491,14 @@ pub async fn delegate_agent_assignment<P: AgentGovernancePorts>(
     ports.authorize(true).await?;
     let input = AgentAssignmentDelegateInput::parse(raw)?;
     let operation = "agent.assignment.delegate";
-    let canonical = input_json(&input)?;
-    if let Some(prior) = ports.replay(key, operation, id, &canonical).await? {
+    let canonical = targeted_json(id, &input)?;
+    let replacement = format!("agent-assignment-{key}");
+    if let Some(prior) = ports.replay(key, operation, &replacement, &canonical).await? {
         return Ok(prior);
     }
     let current = current_assignment(ports, id, input.expected_version).await?;
-    let replacement = format!("agent-assignment-{key}");
     let result = json!({
-        "id": replacement,
+        "id": replacement.clone(),
         "previousId": id,
         "status": "active",
         "version": 1,
@@ -505,7 +509,7 @@ pub async fn delegate_agent_assignment<P: AgentGovernancePorts>(
                 common: AgentMutationCommon {
                     key: key.to_owned(),
                     operation,
-                    record_id: id.to_owned(),
+                    record_id: replacement,
                     version: 1,
                     input: canonical,
                     now: ports.now(),
@@ -540,8 +544,9 @@ pub async fn retry_agent_assignment<P: AgentGovernancePorts>(
     ports.authorize(true).await?;
     let input = AgentAssignmentActionInput::parse(raw)?;
     let operation = "agent.assignment.retry";
-    let canonical = input_json(&input)?;
-    if let Some(prior) = ports.replay(key, operation, id, &canonical).await? {
+    let canonical = targeted_json(id, &input)?;
+    let replacement = format!("agent-assignment-{key}");
+    if let Some(prior) = ports.replay(key, operation, &replacement, &canonical).await? {
         return Ok(prior);
     }
     let current = ports.assignment(id).await?.ok_or_else(record_not_found)?;
@@ -550,9 +555,8 @@ pub async fn retry_agent_assignment<P: AgentGovernancePorts>(
     {
         return Err(conflict().into());
     }
-    let replacement = format!("agent-assignment-{key}");
     let result = json!({
-        "id": replacement,
+        "id": replacement.clone(),
         "previousId": id,
         "status": "active",
         "version": 1,
@@ -563,7 +567,7 @@ pub async fn retry_agent_assignment<P: AgentGovernancePorts>(
                 common: AgentMutationCommon {
                     key: key.to_owned(),
                     operation,
-                    record_id: id.to_owned(),
+                    record_id: replacement,
                     version: 1,
                     input: canonical,
                     now: ports.now(),
@@ -767,4 +771,266 @@ pub async fn validate_assistant_governance<P: AgentGovernancePorts>(
         return Err(session_expired().into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, UserId};
+    use erpx_workflow_server::public::commands::{CommandField, WorkAuthority};
+    use std::collections::HashMap;
+
+    struct Fake {
+        actor: AgentActor,
+        assignment: Option<AssignmentState>,
+        commits: Vec<AgentMutation>,
+        replays: Vec<String>,
+        receipts: HashMap<String, (String, String, String, Value)>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            let command = CommandActor {
+                user_id: UserId::new("manager").unwrap(),
+                assignment_id: AssignmentId::new("assign-1").unwrap(),
+                role: "holding_owner".into(),
+                company_id: CompanyId::new("company").unwrap(),
+                branch_id: CommandField::Omitted,
+                department_id: CommandField::Omitted,
+                authority: CommandField::Value(WorkAuthority {
+                    session_id: "session".into(),
+                    revision: 1,
+                    assignment_version: 1,
+                }),
+                iam: CommandField::Value(
+                    CommandJson::parse(
+                        r#"{"roleRevision":1,"identityVersion":1,"permissions":[],"grantablePermissions":[],"principalId":"principal","personId":null,"personUserIds":[],"freshUntil":null}"#,
+                    )
+                    .unwrap(),
+                ),
+                assignment_scope_kind: "holding".into(),
+                assignment_scope_node_id: None,
+            };
+            Self {
+                actor: AgentActor::new(
+                    "h001",
+                    command,
+                    vec!["agent".into()],
+                    vec!["ai.manage".into()],
+                ),
+                assignment: Some(AssignmentState {
+                    status: "active".into(),
+                    version: 1,
+                    agent_version_id: "version-1".into(),
+                    pool_id: Some("pool-1".into()),
+                    user_id: None,
+                    scope_path: "/finance".into(),
+                }),
+                commits: Vec::new(),
+                replays: Vec::new(),
+                receipts: HashMap::new(),
+            }
+        }
+    }
+
+    impl AgentGovernancePorts for Fake {
+        type Error = BusinessError;
+
+        fn actor(&self) -> &AgentActor {
+            &self.actor
+        }
+
+        fn now(&self) -> i64 {
+            1_000
+        }
+
+        async fn authorize(&mut self, _write: bool) -> Result<(), Self::Error> {
+            Ok(())
+        }
+
+        async fn replay(
+            &mut self,
+            key: &str,
+            operation: &str,
+            record_id: &str,
+            input: &CommandJson,
+        ) -> Result<Option<Value>, Self::Error> {
+            self.replays.push(record_id.to_owned());
+            let Some((saved_operation, saved_record, saved_input, result)) =
+                self.receipts.get(key)
+            else {
+                return Ok(None);
+            };
+            if saved_operation != operation
+                || saved_record != record_id
+                || saved_input != input.as_str()
+            {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "IDEMPOTENCY_CONFLICT",
+                    "This command key belongs to a different request.",
+                ));
+            }
+            Ok(Some(result.clone()))
+        }
+
+        async fn commit(
+            &mut self,
+            mutation: &AgentMutation,
+            result: &Value,
+        ) -> Result<(), Self::Error> {
+            self.commits.push(mutation.clone());
+            self.receipts.insert(
+                mutation.common.key.clone(),
+                (
+                    mutation.common.operation.to_owned(),
+                    mutation.common.record_id.clone(),
+                    mutation.common.input.as_str().to_owned(),
+                    result.clone(),
+                ),
+            );
+            Ok(())
+        }
+
+        async fn next_version_number(
+            &mut self,
+            _agent_id: &str,
+        ) -> Result<Option<i64>, Self::Error> {
+            Ok(Some(0))
+        }
+
+        async fn record(
+            &mut self,
+            _kind: RecordKind,
+            _id: &str,
+        ) -> Result<Option<RecordState>, Self::Error> {
+            Ok(None)
+        }
+
+        async fn assignment(
+            &mut self,
+            _id: &str,
+        ) -> Result<Option<AssignmentState>, Self::Error> {
+            Ok(self.assignment.clone())
+        }
+
+        async fn policy_candidates(
+            &mut self,
+        ) -> Result<Vec<PolicyCandidate>, Self::Error> {
+            Ok(Vec::new())
+        }
+
+        async fn active_private_session(
+            &mut self,
+            _session_id: &str,
+            _assignment_id: Option<&str>,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_and_retry_commit_the_replacement_record() {
+        let mut ports = Fake::new();
+        let raw = json!({
+            "expectedVersion": 1,
+            "userId": "user-2",
+            "scopePath": "/finance",
+            "reason": "Delegate the finance scope",
+        });
+        let result = delegate_agent_assignment(&mut ports, "assignment-1", &raw, "delegate-key")
+            .await
+            .unwrap();
+        assert_eq!(result["id"], "agent-assignment-delegate-key");
+        assert_eq!(ports.replays, ["agent-assignment-delegate-key"]);
+        assert_eq!(ports.commits.len(), 1);
+        assert_eq!(
+            ports.commits[0].common.record_id,
+            "agent-assignment-delegate-key"
+        );
+        let AgentMutationAction::DelegateAssignment {
+            prior_id, binding, ..
+        } = &ports.commits[0].action
+        else {
+            panic!("delegate action");
+        };
+        assert_eq!(prior_id, "assignment-1");
+        assert_eq!(binding.agent_version_id, "version-1");
+        assert_eq!(binding.user_id.as_deref(), Some("user-2"));
+
+        ports.assignment.as_mut().unwrap().status = "revoked".into();
+        let retried = retry_agent_assignment(
+            &mut ports,
+            "assignment-1",
+            &json!({"expectedVersion": 1, "reason": "Retry the finance scope"}),
+            "retry-key",
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried["id"], "agent-assignment-retry-key");
+        assert_eq!(ports.replays[1], "agent-assignment-retry-key");
+        assert_eq!(ports.commits[1].common.record_id, "agent-assignment-retry-key");
+        let AgentMutationAction::RetryAssignment {
+            prior_id,
+            prior_status,
+            binding,
+            ..
+        } = &ports.commits[1].action
+        else {
+            panic!("retry action");
+        };
+        assert_eq!(prior_id, "assignment-1");
+        assert_eq!(prior_status, "revoked");
+        assert_eq!(binding.agent_version_id, "version-1");
+        assert_eq!(binding.pool_id.as_deref(), Some("pool-1"));
+        assert_eq!(binding.scope_path, "/finance");
+    }
+
+    #[tokio::test]
+    async fn delegate_and_retry_replay_bind_the_target_assignment() {
+        let mut ports = Fake::new();
+        let raw = json!({
+            "expectedVersion": 1,
+            "userId": "user-2",
+            "scopePath": "/finance",
+            "reason": "Delegate the finance scope",
+        });
+        let first = delegate_agent_assignment(&mut ports, "assignment-1", &raw, "delegate-key")
+            .await
+            .unwrap();
+        let replayed =
+            delegate_agent_assignment(&mut ports, "assignment-1", &raw, "delegate-key")
+                .await
+                .unwrap();
+        assert_eq!(replayed, first);
+        assert_eq!(ports.commits.len(), 1);
+        assert_eq!(
+            delegate_agent_assignment(&mut ports, "assignment-2", &raw, "delegate-key")
+                .await
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(ports.commits.len(), 1);
+
+        let retry_raw = json!({"expectedVersion": 1, "reason": "Retry the finance scope"});
+        let retried = retry_agent_assignment(&mut ports, "assignment-1", &retry_raw, "retry-key")
+            .await
+            .unwrap();
+        assert_eq!(
+            retry_agent_assignment(&mut ports, "assignment-1", &retry_raw, "retry-key")
+                .await
+                .unwrap(),
+            retried
+        );
+        assert_eq!(ports.commits.len(), 2);
+        assert_eq!(
+            retry_agent_assignment(&mut ports, "assignment-2", &retry_raw, "retry-key")
+                .await
+                .unwrap_err()
+                .code,
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(ports.commits.len(), 2);
+    }
 }

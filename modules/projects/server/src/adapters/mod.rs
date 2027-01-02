@@ -25,6 +25,8 @@ pub(crate) mod project_read_http;
 pub(crate) mod project_catchall_backend;
 pub(crate) mod project_catchall_http;
 pub(crate) mod project_catchall_receipt;
+pub(crate) mod project_plan_execute;
+pub(crate) mod project_task_creation_http;
 
 pub(crate) mod staff_facts;
 pub mod canonical_read_heads;
@@ -34,3 +36,5 @@ pub mod native_guard_sql;
 pub mod native_lock_sql;
 pub mod native_read_sql;
 pub mod native_lane_27;
+pub mod native_read_plan;
+pub mod project_read_plan_http;

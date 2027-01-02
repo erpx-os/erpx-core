@@ -31,7 +31,7 @@ pub const AUTHORITY_SQL: &str = concat!(
     " AND valid_from<=$4 AND valid_until>$5",
 );
 pub const RECEIPT_READ_SQL: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE";
+    "SELECT operation,actor_id,record_id,request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE";
 pub const RECEIPT_INSERT_SQL: &str = "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(command_id) DO NOTHING";
 /// The retained commit operation for this save (`nativePpLedgerCommit`).
 pub const OPERATION: &str = "spending.template.save";
@@ -72,6 +72,18 @@ pub fn fingerprint(query: &SpendingQuery, input: &SpendingInput) -> String {
     })
     .to_string();
     format!("{:x}", Sha256::digest(source.as_bytes()))
+}
+
+fn receipt_bound(
+    operation: &str,
+    actor: &str,
+    record: &str,
+    hash: &str,
+    user: &str,
+    company: &str,
+    digest: &str,
+) -> bool {
+    operation == OPERATION && actor == user && record == company && hash == digest
 }
 
 fn idempotency_conflict() -> BusinessError {
@@ -206,18 +218,34 @@ impl SpendingStore for PgSpendingTemplate {
                         }
                     }
                     // Idempotent replay read-back, as in the retained
-                    // commit's `replayCommand` before its version guard: an
-                    // exact fingerprint returns the stored result, a
-                    // different fingerprint under this key conflicts.
+                    // commit's `replayCommand` before its version guard: the
+                    // persisted operation, actor and Company record plus an
+                    // exact fingerprint return the stored result; any other
+                    // persisted context under this key conflicts before the
+                    // stored result is decoded.
                     let receipt = sqlx::query(RECEIPT_READ_SQL)
                         .bind(key.as_str())
                         .fetch_optional(&mut *connection)
                         .await
                         .map_err(|_| unavailable())?;
                     if let Some(row) = receipt {
+                        let operation: String =
+                            row.try_get("operation").map_err(|_| unavailable())?;
+                        let actor: String =
+                            row.try_get("actor_id").map_err(|_| unavailable())?;
+                        let record: String =
+                            row.try_get("record_id").map_err(|_| unavailable())?;
                         let saved: String =
                             row.try_get("request_hash").map_err(|_| unavailable())?;
-                        if saved != digest {
+                        if !receipt_bound(
+                            &operation,
+                            &actor,
+                            &record,
+                            &saved,
+                            &user,
+                            &company,
+                            &digest,
+                        ) {
                             return Err(idempotency_conflict().into());
                         }
                         let raw: Option<String> =
@@ -372,5 +400,56 @@ mod tests {
         let mut changed_version = input();
         changed_version.expected_version = 3;
         assert_ne!(digest, fingerprint(&query(), &changed_version));
+    }
+
+    #[test]
+    fn replay_requires_persisted_actor_company_operation_and_digest() {
+        assert!(RECEIPT_READ_SQL.contains("operation,actor_id,record_id,request_hash,result_json"));
+        assert!(RECEIPT_READ_SQL.contains("FOR UPDATE"));
+        let (given, digest) = (query(), fingerprint(&query(), &input()));
+        assert!(receipt_bound(
+            OPERATION,
+            &given.user,
+            &given.company,
+            &digest,
+            &given.user,
+            &given.company,
+            &digest,
+        ));
+        for (operation, actor, record, hash) in [
+            (OPERATION, "user-2", given.company.as_str(), digest.as_str()),
+            (OPERATION, given.user.as_str(), "other-co", digest.as_str()),
+            ("other.operation", given.user.as_str(), given.company.as_str(), digest.as_str()),
+        ] {
+            assert!(!receipt_bound(
+                operation,
+                actor,
+                record,
+                hash,
+                &given.user,
+                &given.company,
+                &digest,
+            ));
+        }
+        let mut other = query();
+        other.user = "user-2".into();
+        assert!(!receipt_bound(
+            OPERATION,
+            &given.user,
+            &given.company,
+            &digest,
+            &other.user,
+            &other.company,
+            &digest,
+        ));
+        assert!(!receipt_bound(
+            OPERATION,
+            &given.user,
+            &given.company,
+            &"0".repeat(64),
+            &given.user,
+            &given.company,
+            &digest,
+        ));
     }
 }

@@ -78,7 +78,8 @@ describe('billing read-tail r17 alias-parameterized family dedupe', () => {
     for (const kind of [
       'billing_rd_evidence_readiness_counts',
       'billing_rd_evidence_latest_final_reconciliation',
-      'billing_rd_evidence_sources',
+      'billing_rd_evidence_sources_page',
+      'billing_rd_evidence_sources_snapshot',
       'billing_rd_evidence_source_ledger',
       'billing_rd_evidence_stored_totals',
       'billing_rd_evidence_pending_scans',

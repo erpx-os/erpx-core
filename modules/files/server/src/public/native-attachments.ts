@@ -128,6 +128,7 @@ export class NativeAttachmentReadError extends Error {
 export class NativeProjectLinkContentError extends NativeAttachmentReadError {}
 export class NativeSupplierBillLinkContentError extends NativeAttachmentReadError {}
 export class NativeMessagingLinkContentError extends NativeAttachmentReadError {}
+export class NativeTalentLinkContentError extends NativeAttachmentReadError {}
 export class NativeIncidentLinkContentError extends NativeAttachmentReadError {}
 export class NativeSupportTicketLinkContentError extends NativeAttachmentReadError {}
 export class NativeBrandLinkContentError extends NativeAttachmentReadError {}
@@ -517,7 +518,7 @@ async function boundedJson(response: Response, preserveFreeze = false): Promise<
 }
 
 type DirectLinkContent = {
-  owner: 'supplier-bill' | 'messaging' | 'incident' | 'ticket' | 'brand';
+  owner: 'supplier-bill' | 'messaging' | 'talent' | 'incident' | 'ticket' | 'brand';
   expectedAttachmentId: string;
 };
 type LinkContentRoute = { owner: 'shared' } | DirectLinkContent;
@@ -553,6 +554,7 @@ function outgoing(
     if (!attachmentsV2Readable()) {
       headers.set('x-erpx-supplier-bill-link-disabled', '1');
       headers.set('x-erpx-messaging-link-disabled', '1');
+      headers.set('x-erpx-talent-link-disabled', '1');
       headers.set('x-erpx-incident-link-disabled', '1');
       headers.set('x-erpx-ticket-link-disabled', '1');
       headers.set('x-erpx-brand-link-disabled', '1');
@@ -795,6 +797,7 @@ export function createNativeAttachmentReadClient(
       }
       if (owner === 'supplier-bill') return verifiedOwnerLinkContent(response, NativeSupplierBillLinkContentError);
       if (owner === 'messaging') return verifiedOwnerLinkContent(response, NativeMessagingLinkContentError);
+      if (owner === 'talent') return verifiedOwnerLinkContent(response, NativeTalentLinkContentError);
       if (owner === 'support-incident') return verifiedOwnerLinkContent(response, NativeIncidentLinkContentError);
       if (owner === 'support-ticket') return verifiedOwnerLinkContent(response, NativeSupportTicketLinkContentError);
       if (owner === 'brand') return verifiedOwnerLinkContent(response, NativeBrandLinkContentError);
@@ -824,6 +827,17 @@ export function createNativeAttachmentReadClient(
     ) => directLinkContent(
       incoming, actor, holdingSlug, linkId, variant,
       { owner: 'messaging', expectedAttachmentId }, NativeMessagingLinkContentError,
+    ),
+    talentLinkContent: (
+      incoming: Pick<Headers, 'get'>,
+      actor: NativeAttachmentPageContext,
+      holdingSlug: string,
+      linkId: string,
+      variant: NativeAttachmentContentVariant,
+      expectedAttachmentId: string,
+    ) => directLinkContent(
+      incoming, actor, holdingSlug, linkId, variant,
+      { owner: 'talent', expectedAttachmentId }, NativeTalentLinkContentError,
     ),
     incidentLinkContent: (
       incoming: Pick<Headers, 'get'>,

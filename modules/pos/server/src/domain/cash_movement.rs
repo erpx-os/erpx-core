@@ -279,7 +279,7 @@ impl ValidatedCashMovement {
 
 pub fn valid_uuid(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 36 {
+    if value.chars().count() != 36 {
         return false;
     }
     for (index, byte) in bytes.iter().enumerate() {
@@ -296,7 +296,7 @@ pub fn valid_uuid(value: &str) -> bool {
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    bytes.len() == 10
+    value.chars().count() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
         && bytes
@@ -337,7 +337,7 @@ pub fn receipt_identity(actor: &CashMovementActor, movement: &ValidatedCashMovem
 pub fn parse_receipt_result(value: &str) -> Result<CashMovementReceipt, BusinessError> {
     // The stored result is owner-written. Reject anything that is not exactly
     // one nonempty UUID id so a corrupt receipt cannot be presented as success.
-    if value.len() > 4_096 {
+    if value.chars().count() > 4_096 {
         return Err(source_invalid());
     }
     let parsed: serde_json::Value = serde_json::from_str(value).map_err(|_| source_invalid())?;

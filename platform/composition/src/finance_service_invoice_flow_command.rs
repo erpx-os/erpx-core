@@ -40,6 +40,9 @@ fn invalid() -> BusinessError {
         "Check the workflow responsibility, versions and reason.",
     )
 }
+fn event_id(key: &str) -> String {
+    format!("invoice-flow-event-{key}")
+}
 fn whitespace(v: u16) -> bool {
     matches!(v,0x0009..=0x000d|0x0020|0x00a0|0x1680|0x2000..=0x200a|0x2028|0x2029|0x202f|0x205f|0x3000|0xfeff)
 }
@@ -203,7 +206,7 @@ impl<C: Clock + Send + Sync> PgOwnerCommandEffects for Effects<'_, C> {
             .map(|p| p.name)
             .unwrap_or_else(|| self.current.user_id().as_str().into());
         self.before = flow.view.clone();
-        let event = uuid::Uuid::new_v4().to_string();
+        let event = event_id(&r.key);
         let plan = flow.plan_assignment(ServiceInvoiceFlowAssignmentInput {
             step: &self.input.step,
             user: &self.input.user,
@@ -377,4 +380,15 @@ where
             },
         )
         .await
+}
+#[cfg(test)]
+mod tests {
+    use super::event_id;
+
+    #[test]
+    fn event_id_replays_same_key_and_differs_by_key() {
+        assert_eq!(event_id("cmd-1"), "invoice-flow-event-cmd-1");
+        assert_eq!(event_id("cmd-1"), event_id("cmd-1"));
+        assert_ne!(event_id("cmd-1"), event_id("cmd-2"));
+    }
 }

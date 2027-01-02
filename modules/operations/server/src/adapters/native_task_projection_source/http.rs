@@ -79,7 +79,7 @@ fn bounded(body: serde_json::Value) -> Response {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
@@ -104,7 +104,7 @@ struct ReadBody {
 fn read_body(body: &[u8]) -> Result<String, BusinessError> {
     let parsed: ReadBody = serde_json::from_slice(body).map_err(|_| invalid())?;
     let id = parsed.id.trim();
-    if id.is_empty() || id.len() > MAX_ID_BYTES {
+    if id.is_empty() || id.chars().count() > MAX_ID_BYTES {
         return Err(invalid());
     }
     Ok(id.to_owned())

@@ -80,7 +80,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
@@ -88,7 +88,7 @@ fn valid_slug(slug: &str) -> bool {
 
 fn valid_scope(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -189,16 +189,16 @@ fn router_with_readers(
     router_with_maps(configured, BTreeMap::new(), BTreeMap::new())
 }
 
+type RouterTarget = (
+    LaneTarget,
+    Arc<dyn DirectoryHierarchyRead>,
+    Arc<dyn NodeReferenceRead>,
+    Arc<dyn ExecutiveEvidenceRead>,
+);
+
 /// Full injection path: one reader for each family, keyed by the same
 /// `(host, holding_slug)` pair so a Holding cannot reach another Holding's pool.
-fn router_with_all(
-    targets: Vec<(
-        LaneTarget,
-        Arc<dyn DirectoryHierarchyRead>,
-        Arc<dyn NodeReferenceRead>,
-        Arc<dyn ExecutiveEvidenceRead>,
-    )>,
-) -> Result<Router, BusinessError> {
+fn router_with_all(targets: Vec<RouterTarget>) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     let mut references = BTreeMap::new();
     let mut executives = BTreeMap::new();

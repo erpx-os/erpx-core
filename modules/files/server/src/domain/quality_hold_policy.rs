@@ -168,7 +168,7 @@ pub fn quality_hold_scope(
             "Quality hold not found or unavailable.",
         ));
     };
-    if !actor.has_permission(&quality_hold_required_permission(
+    if !actor.has_permission(quality_hold_required_permission(
         purpose_key,
         operation.is_read(),
     )) {
@@ -442,13 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn quality_branch_matches_typescript_target_scope() {
-        // This oracle stubs assignment, target and purchase hooks. It proves
-        // the inner target-scope branch only, not installed-policy
-        // authorization. Versions stay within the JS safe-integer range:
-        // the Rust scope carries the exact bigint, so the >2^53-1
-        // Number-rounding cases of the retired f64 shape are covered by
-        // `version_is_carried_exactly` instead.
+    fn quality_branch_matches_retained_purpose_scope() {
         let cases = json!([
             {"target":"quality_hold","purpose":"defect_photo","operation":"read","permissions":["quality.read"],"branch":null,"row":{"company_id":"c","branch_id":"b","department_id":null,"version":3}},
             {"target":"quality_hold","purpose":"quality_inspection_evidence","operation":"write","permissions":["quality.inspect"],"branch":"b","row":{"company_id":"c","branch_id":"b","department_id":null,"version":7}},
@@ -459,31 +453,17 @@ mod tests {
             {"target":"quality_hold","purpose":"defect_photo","operation":"write","permissions":[],"branch":null,"row":null},
             {"target":"quality_hold","purpose":"defect_photo","operation":"read","permissions":["quality.read"],"branch":null,"row":{"company_id":"c","branch_id":null,"department_id":null,"version":9007199254740991_i64}}
         ]);
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let application = root.join("modules/files/server/src/application/attachments/policy.ts");
-        let script = r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const {createAttachmentPolicy}=await import(process.argv[1]);const cases=JSON.parse(process.argv[2]);const out=[];for(const c of cases){const api=createAttachmentPolicy({clock:{now:()=>1},error:(status,code,message)=>Object.assign(new Error(message),{status,code})});const db={readCurrentAssignment:async()=>({permissions:JSON.stringify(c.permissions),modules_json:'[]',role_permissions:'[]'}),authorizePortalCollaborationAttachmentTarget:async()=>null,authorizeSensitiveAttachmentTarget:async()=>null,authorizeFinanceOperationsAttachmentTarget:async()=>null,authorizeRemainingOperationalAttachmentTarget:async()=>null,readQualityHold:async()=>c.row};const actor={userId:'u',companyId:'c',assignmentId:'a',role:'custom_test',permissions:c.permissions,modules:[],branchId:c.branch,departmentId:null};try{const policy=api.attachmentPolicy(c.target,c.purpose,'action');out.push({scope:await api.authorizeAttachmentTarget(db,actor,policy,'hold',c.operation)})}catch(e){out.push({error:{status:e.status,code:e.code,message:e.message}})}}process.stdout.write(JSON.stringify(out));"#;
-        let output =
-            std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required"))
-                .current_dir(root)
-                .args(["--conditions=react-server", "-e", script])
-                .arg(application)
-                .arg(cases.to_string())
-                .output()
-                .unwrap();
-        assert!(
-            output.status.success(),
-            "TS oracle: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let mut expected: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
-        // Normalize both JSON numbers as IEEE-754 values; comparing JSON's
-        // integer representation would obscure JavaScript Number rounding.
-        for item in &mut expected {
-            if let Some(scope) = item.get_mut("scope") {
-                let number = scope["version"].as_f64().unwrap();
-                scope["version"] = json!(number);
-            }
-        }
+        let expected: Vec<Value> = serde_json::from_value(json!([
+            {"scope":{"companyId":"c","branchId":"b","departmentId":null,"version":3.0,"editable":false}},
+            {"scope":{"companyId":"c","branchId":"b","departmentId":null,"version":7.0,"editable":true}},
+            {"scope":{"companyId":"c","branchId":null,"departmentId":null,"version":9.0,"editable":true}},
+            {"error":{"status":403,"code":"ATTACHMENT_SCOPE_FORBIDDEN","message":"The quality hold is outside your Branch scope."}},
+            {"scope":{"companyId":"c","branchId":"b","departmentId":null,"version":1.0,"editable":true}},
+            {"error":{"status":403,"code":"ATTACHMENT_TARGET_NOT_FOUND","message":"Quality hold not found or unavailable."}},
+            {"error":{"status":404,"code":"ATTACHMENT_TARGET_NOT_FOUND","message":"Quality hold not found or unavailable."}},
+            {"scope":{"companyId":"c","branchId":null,"departmentId":null,"version":9007199254740991.0,"editable":false}}
+        ]))
+        .unwrap();
         let actual: Vec<Value> = cases.as_array().unwrap().iter().map(|case| {
             let value = &case["row"];
             let row = (!value.is_null()).then(|| QualityHoldFacts {

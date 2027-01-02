@@ -104,7 +104,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -155,7 +155,7 @@ fn target<'a>(
 
 fn page(query: Option<&str>) -> Result<Option<String>, BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(malformed());
     }
     let mut value = None;
@@ -242,7 +242,7 @@ async fn read_detail(
 /// retained Next `record-details` route rejection.
 fn legacy_target(query: Option<&str>) -> Result<(String, String, Option<String>), BusinessError> {
     let raw = query.unwrap_or_default();
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(record_target_required());
     }
     let (mut kind, mut id, mut page) = (None, None, None);
@@ -262,7 +262,7 @@ fn legacy_target(query: Option<&str>) -> Result<(String, String, Option<String>)
         (Some(kind), Some(id)) => (kind, id),
         _ => return Err(record_target_required()),
     };
-    if !is_record_kind(&kind) || id.is_empty() || id.len() > MAX_RECORD_ID {
+    if !is_record_kind(&kind) || id.is_empty() || id.chars().count() > MAX_RECORD_ID {
         return Err(record_target_required());
     }
     Ok((kind, id, page))

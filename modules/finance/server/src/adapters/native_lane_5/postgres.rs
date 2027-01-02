@@ -18,7 +18,7 @@ use super::domain::{
     NOTE_CUSTOMER_SQL, PAGE_SIZE, PRICING_CUSTOMER_VALID_SQL, PRICING_CUSTOMERS_SQL,
     RF_ACCOUNT_SQL, RF_KIND_ACCOUNT, RF_KIND_PARTY, RF_KIND_PERIOD, RF_KIND_ROWS, RF_PARTY_SQL,
     RF_PERIOD_SQL, RF_ROWS_SQL, RecordFactsRequest, SALES_INVOICES_SQL, SALES_RECEIPTS_SQL,
-    SW_KIND_INVOICES, SW_KIND_RECEIPTS, SalesListRequest,
+    SW_KIND_INVOICES, SW_KIND_RECEIPTS, SalesListRequest, SalesScope,
 };
 
 /// Convert the byte-identical `?` binds into sequential sqlx placeholders.
@@ -344,6 +344,36 @@ async fn record_fact_rows(
     ))
 }
 
+fn exclude_close_bind(exclude_close: bool) -> &'static str {
+    if exclude_close { "1" } else { "0" }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn record_fact_rows_for_account(
+    connection: &mut sqlx::PgConnection,
+    company: &str,
+    account_id: &str,
+    chart_id: &str,
+    exclude_close: bool,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    offset: i64,
+) -> Result<Value, PgTransactionError<BusinessError>> {
+    let request = RecordFactsRequest {
+        kind: RF_KIND_ROWS.to_owned(),
+        id: Some(account_id.to_owned()),
+        chart_id: Some(chart_id.to_owned()),
+        value: Some(exclude_close_bind(exclude_close).to_owned()),
+        value2: start_date.map(str::to_owned),
+        value3: start_date.map(str::to_owned),
+        value4: end_date.map(str::to_owned),
+        value5: end_date.map(str::to_owned),
+        offset: Some(offset),
+    };
+    domain::validate_record_facts(&request).map_err(PgTransactionError::Business)?;
+    record_fact_rows(connection, &request, company).await
+}
+
 pub struct PgRecordFactsRead {
     pool: DatabasePool,
 }
@@ -547,18 +577,18 @@ async fn sales_list_page(
     request: &SalesListRequest,
     tab: &str,
 ) -> Result<Value, PgTransactionError<BusinessError>> {
-    let scope = domain::sales_scope_hash(
-        binds[0].as_deref().unwrap_or(""),
-        request.branch_id.as_deref(),
-        request.department_id.as_deref(),
+    let scope = domain::sales_scope_hash(SalesScope {
+        company: binds[0].as_deref().unwrap_or(""),
+        branch: request.branch_id.as_deref(),
+        department: request.department_id.as_deref(),
         tab,
-        request.q.as_deref().unwrap_or(""),
-        request.status.as_deref().unwrap_or(""),
-        request.start_date.as_deref().unwrap_or(""),
-        request.end_date.as_deref().unwrap_or(""),
-        request.currency.as_deref(),
-        request.queue.as_deref(),
-    );
+        q: request.q.as_deref().unwrap_or(""),
+        status: request.status.as_deref().unwrap_or(""),
+        start: request.start_date.as_deref().unwrap_or(""),
+        end: request.end_date.as_deref().unwrap_or(""),
+        currency: request.currency.as_deref(),
+        queue: request.queue.as_deref(),
+    });
     let cursor =
         decode_cursor(request.cursor.as_deref(), &scope).map_err(PgTransactionError::Business)?;
     // Retired statements paged descending; a reverse cursor flips the fetch
@@ -813,5 +843,11 @@ mod tests {
         assert!(wrapped.contains(&pg(RF_ROWS_SQL)));
         assert!(wrapped.starts_with("SELECT to_jsonb(__r)::text FROM ("));
         assert!(pg(RF_ROWS_SQL).contains("$4='0'"));
+    }
+
+    #[test]
+    fn native_lane_5_exclude_close_bind_matches_rows_sql() {
+        assert_eq!(exclude_close_bind(true), "1");
+        assert_eq!(exclude_close_bind(false), "0");
     }
 }

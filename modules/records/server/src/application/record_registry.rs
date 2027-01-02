@@ -89,10 +89,7 @@ where
     // permission/module-access checks; the composition guard owns the
     // known-module and owner gates. Permission/access stay as defense in
     // depth for guard implementations that admit everything.
-    guard
-        .authorize_module(actor, query.module_id())
-        .await
-        .map_err(Into::into)?;
+    guard.authorize_module(actor, query.module_id()).await?;
     actor.require_read(now)?;
     if !actor.permits_module(query.module_id()) {
         return Err(module_forbidden().into());

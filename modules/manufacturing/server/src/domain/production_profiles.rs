@@ -27,7 +27,7 @@ pub fn invalid() -> BusinessError {
 /// owner validates the wire fact again so a malformed scope never reaches SQL.
 pub fn validate_company(value: &str) -> Result<(), BusinessError> {
     if value.is_empty()
-        || value.len() > MAX_IDENTIFIER
+        || value.chars().count() > MAX_IDENTIFIER
         || value.contains('\u{0000}')
         || !value
             .bytes()

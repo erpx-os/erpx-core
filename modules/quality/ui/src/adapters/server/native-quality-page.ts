@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import {
   createNativeQualityReader,
   type NativeQualityDetailCore,
@@ -24,7 +24,7 @@ export async function nativeQualityAlerts(
 ): Promise<readonly NativeQualityQueueAlert[] | undefined> {
   const native = client(transport);
   if (!native) return undefined;
-  return native.alertQueue(await headers(), holdingSlug);
+  return native.alertQueue((await currentSession()).requestHeaders, holdingSlug);
 }
 
 export async function nativeQualityWorkspace(
@@ -33,7 +33,7 @@ export async function nativeQualityWorkspace(
 ): Promise<NativeQualityWorkspace | undefined> {
   const native = client(transport);
   if (!native) return undefined;
-  return native.workspace(await headers(), holdingSlug);
+  return native.workspace((await currentSession()).requestHeaders, holdingSlug);
 }
 
 export async function nativeQualityDetailCore(
@@ -43,7 +43,7 @@ export async function nativeQualityDetailCore(
 ): Promise<NativeQualityDetailCore | undefined> {
   const native = client(transport);
   if (!native) return undefined;
-  return native.detailCore(await headers(), holdingSlug, id);
+  return native.detailCore((await currentSession()).requestHeaders, holdingSlug, id);
 }
 
 export async function nativeQualityCancellationHistory(
@@ -54,5 +54,5 @@ export async function nativeQualityCancellationHistory(
 ): Promise<NativeQualityCancellationPage | undefined> {
   const native = client(transport);
   if (!native) return undefined;
-  return native.cancellationHistory(await headers(), holdingSlug, id, cursor);
+  return native.cancellationHistory((await currentSession()).requestHeaders, holdingSlug, id, cursor);
 }

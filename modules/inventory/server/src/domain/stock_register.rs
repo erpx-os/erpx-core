@@ -141,7 +141,7 @@ fn count_status(value: &str) -> bool {
 fn optional_text(value: &Option<String>, max: usize) -> bool {
     value
         .as_ref()
-        .is_none_or(|text| !text.is_empty() && text.len() <= max)
+        .is_none_or(|text| !text.is_empty() && text.chars().count() <= max)
 }
 
 pub fn validate_row(mut row: StockRegisterRow) -> Result<StockRegisterRow, BusinessError> {
@@ -235,7 +235,7 @@ pub fn validate_register(
     if stock.len() > MAX_STOCK_ROWS
         || lots.len() > MAX_LOT_ROWS
         || counts.len() > MAX_COUNT_ROWS
-        || currency.len() != 3
+        || currency.chars().count() != 3
         || !currency.bytes().all(|value| value.is_ascii_uppercase())
     {
         return Err(unavailable());

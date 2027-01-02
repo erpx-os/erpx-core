@@ -17,7 +17,7 @@ impl CurrentQualityAttachmentDescriptor {
 pub async fn lock_quality_attachment_descriptor(c:&mut PgConnection)->Result<(),Error>{if !c.is_in_transaction(){return Err(PersistenceError::new("QUALITY_ATTACHMENT_TRANSACTION_REQUIRED").into())}sqlx::query("LOCK TABLE public.inventory_quality_holds IN SHARE MODE").execute(c).await?;Ok(())}
 pub async fn inspect_quality_attachment_descriptor(c:&mut PgConnection,company:&CompanyId,id:&str)->Result<CurrentQualityAttachmentDescriptor,Error>{let unit=unit(c).await?;let value=capture(c,company,id).await?;Ok(CurrentQualityAttachmentDescriptor{company:company.clone(),id:id.to_owned(),unit,value})}
 async fn capture(c:&mut PgConnection,company:&CompanyId,id:&str)->Result<Option<QualityAttachmentDescriptor>,Error>{
- if id.len()>2097152{return Err(BusinessError::new(FailureKind::Unavailable,"QUALITY_ATTACHMENT_DESCRIPTOR_LIMIT","Quality attachment source exceeds the bounded read.").into())}
+ if id.chars().count()>2097152{return Err(BusinessError::new(FailureKind::Unavailable,"QUALITY_ATTACHMENT_DESCRIPTOR_LIMIT","Quality attachment source exceeds the bounded read.").into())}
  let row=sqlx::query(DESCRIPTOR_CAPTURE_SQL).bind(id).bind(company.as_str()).fetch_optional(c).await?;
  row.map(|r|Ok(QualityAttachmentDescriptor{company_id:r.try_get::<Option<String>,_>("company_id")?.ok_or_else(||BusinessError::new(FailureKind::Unavailable,"QUALITY_ATTACHMENT_DESCRIPTOR_LIMIT","Quality attachment source exceeds the bounded read."))?,branch_id:r.try_get("branch_id")?,department_id:r.try_get("department_id")?,version:r.try_get("version")?})).transpose()
 }

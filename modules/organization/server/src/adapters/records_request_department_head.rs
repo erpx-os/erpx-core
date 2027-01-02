@@ -111,7 +111,7 @@ pub async fn observe_records_request_department_head(
     company: &CompanyId,
     department: &str,
 ) -> Result<CurrentRecordsRequestDepartmentHead, Error> {
-    if department.len() > 8192 {
+    if department.chars().count() > 8192 {
         return Err(limited());
     }
     let identity = unit(&mut *c).await?;

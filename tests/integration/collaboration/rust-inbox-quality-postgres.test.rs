@@ -42,11 +42,12 @@ async fn seed(pool: &DatabasePool) {
          ('*','no_quality','No quality',false,1,'active') ON CONFLICT DO NOTHING; \
          INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
          ('*','no_quality',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0) ON CONFLICT DO NOTHING; \
-         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES \
-         ('grant-1','user-1','quality_inspector','[]','co',0,9007199254740991,1,'holding'), \
-         ('grant-2','user-2','legal_counsel','[]','co',0,9007199254740991,1,'holding'), \
-         ('grant-3','user-3','no_quality','[]','co',0,9007199254740991,1,'holding'), \
-         ('grant-4','user-4','legal_requester','[]','co',0,9007199254740991,1,'holding'); \
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+         ('grant-1','user-1','quality_inspector','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-2','user-2','legal_counsel','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-3','user-3','no_quality','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-4','user-4','legal_requester','[]','co',0,9007199254740991,1,'holding',NULL), \
+         ('grant-5','user-5','quality_inspector','[]','co',0,9007199254740991,1,'branch','br'); \
          INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES \
          ('sup-1','co','supplier','SUP','Supplier','THB',0,0); \
          INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) VALUES \
@@ -169,6 +170,53 @@ async fn composed_target(
                 delegate = delegate.enforcement_mode(mode);
             }
             let mut targets = PgInboxTargets::with_delegate(None, None, delegate);
+            targets
+                .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
+                .await
+        })
+    })
+    .await
+}
+
+async fn pinned_composed_target(
+    pool: DatabasePool,
+    company_id: &str,
+    user_id: &str,
+    source_type: &str,
+    source_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+    assignment_id: Option<&str>,
+) -> Result<Option<InboxTarget>, PgTransactionError<BusinessError>> {
+    let (company_id, user_id, source_type, source_id, branch_id, department_id, assignment_id) = (
+        company_id.to_owned(),
+        user_id.to_owned(),
+        source_type.to_owned(),
+        source_id.to_owned(),
+        branch_id.map(str::to_owned),
+        department_id.map(str::to_owned),
+        assignment_id.map(str::to_owned),
+    );
+    run(pool, move |connection| {
+        Box::pin(async move {
+            let now: i64 = sqlx::query_scalar(
+                "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+            )
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+            let delegate = QualityInboxTargets::new(
+                branch_id.as_deref(),
+                department_id.as_deref(),
+            )
+            .assignment(assignment_id.as_deref());
+            let mut targets = PgInboxTargets::with_delegate(
+                branch_id.as_deref(),
+                department_id.as_deref(),
+                delegate,
+            )
+            .assignment(assignment_id.as_deref())
+            .selected_at(now);
             targets
                 .target(connection, &company_id, &user_id, &source_type, &source_id, 0)
                 .await
@@ -661,6 +709,369 @@ async fn port_commits_nothing_and_rolls_back_with_the_caller() {
         .await
         .unwrap();
         assert_eq!(counts, (2, 1, 2));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn disabled_branch_assignment_needs_its_branch_frame() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for (source_type, source_id, href) in [
+            ("quality_hold", "hold-1", "/quality/hold-1"),
+            ("quality_alert", "alert-1", "/quality/hold-1"),
+        ] {
+            let target = composed_target(
+                pool.clone(),
+                "co",
+                "user-5",
+                source_type,
+                source_id,
+                Some("br"),
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("{source_type} must resolve in its branch frame"));
+            assert_eq!(target.href.as_deref(), Some(href), "{source_type}");
+            assert_eq!(
+                denied(
+                    &composed_target(pool.clone(), "co", "user-5", source_type, source_id, None, None)
+                        .await
+                ),
+                (
+                    "QUALITY_ACCESS_CHANGED",
+                    "The original Quality assignment is no longer current."
+                ),
+                "{source_type}"
+            );
+        }
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-5",
+                    "quality_hold",
+                    "hold-1",
+                    Some("elsewhere"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "QUALITY_ACCESS_CHANGED",
+                "The original Quality assignment is no longer current."
+            )
+        );
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-5",
+                    "quality_alert",
+                    "alert-1",
+                    Some("elsewhere"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "QUALITY_ALERT_NOT_FOUND",
+                "Quality escalation is not available in this scope."
+            )
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revocation_and_role_change_hide_the_same_delivery() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        let target = visible(pool.clone(), "user-1", "quality_hold", "hold-1")
+            .await
+            .expect("holding inspector resolves before revocation");
+        assert_eq!(target.href.as_deref(), Some("/quality/hold-1"));
+        let target = composed_target(
+            pool.clone(),
+            "co",
+            "user-5",
+            "quality_hold",
+            "hold-1",
+            Some("br"),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("branch inspector resolves before the role change");
+        assert_eq!(target.href.as_deref(), Some("/quality/hold-1"));
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE assignments SET role='no_quality',version=version+1 WHERE id='grant-5'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (user_id, source_type, source_id, branch) in [
+            ("user-1", "quality_hold", "hold-1", None),
+            ("user-1", "quality_alert", "alert-1", None),
+            ("user-5", "quality_hold", "hold-1", Some("br")),
+            ("user-5", "quality_alert", "alert-1", Some("br")),
+        ] {
+            assert_eq!(
+                denied(
+                    &composed_target(pool.clone(), "co", user_id, source_type, source_id, branch, None)
+                        .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "{user_id} {source_type}"
+            );
+        }
+        for (source_type, source_id) in [("quality_hold", "hold-1"), ("quality_alert", "alert-1")] {
+            let settled = pinned_composed_target(
+                pool.clone(),
+                "co",
+                "user-1",
+                source_type,
+                source_id,
+                None,
+                None,
+                Some("grant-1"),
+            )
+            .await
+            .unwrap();
+            assert!(
+                settled.is_none(),
+                "user-1 {source_type} must drop at the pinned gate after revocation"
+            );
+            assert_eq!(
+                denied(
+                    &pinned_composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-5",
+                        source_type,
+                        source_id,
+                        Some("br"),
+                        None,
+                        Some("grant-5"),
+                    )
+                    .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "user-5 {source_type}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn selected_assignment_pin_overrides_higher_version() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind,scope_node_id) VALUES \
+             ('grant-1b','user-1','no_quality','[]','co',0,9007199254740991,2,'holding',NULL), \
+             ('grant-2b','user-2','legal_counsel','[]','co',0,9007199254740991,2,'holding',NULL)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let target = pinned_composed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "quality_hold",
+            "hold-1",
+            None,
+            None,
+            Some("grant-1"),
+        )
+        .await
+        .unwrap()
+        .expect("pinned inspector resolves despite the higher no-quality assignment");
+        assert_eq!(target.href.as_deref(), Some("/quality/hold-1"));
+        let target = pinned_composed_target(
+            pool.clone(),
+            "co",
+            "user-1",
+            "quality_alert",
+            "alert-1",
+            None,
+            None,
+            Some("grant-1"),
+        )
+        .await
+        .unwrap()
+        .expect("pinned inspector resolves the alert despite the higher no-quality assignment");
+        assert_eq!(target.href.as_deref(), Some("/quality/hold-1"));
+        assert_eq!(
+            denied(
+                &composed_target(pool.clone(), "co", "user-1", "quality_hold", "hold-1", None, None)
+                    .await
+            ),
+            (
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission."
+            )
+        );
+        let target = pinned_composed_target(
+            pool.clone(),
+            "co",
+            "user-2",
+            "legal",
+            "leg-1",
+            None,
+            None,
+            Some("grant-2"),
+        )
+        .await
+        .unwrap()
+        .expect("pinned counsel resolves before revocation");
+        assert_eq!(target.href.as_deref(), Some("/legal?record=leg-1"));
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='grant-2'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        for (user_id, source_type, source_id, assignment_id) in [
+            ("user-1", "quality_hold", "hold-1", Some("grant-1")),
+            ("user-1", "quality_alert", "alert-1", Some("grant-1")),
+            ("user-2", "legal", "leg-1", Some("grant-2")),
+        ] {
+            let settled = pinned_composed_target(
+                pool.clone(),
+                "co",
+                user_id,
+                source_type,
+                source_id,
+                None,
+                None,
+                assignment_id,
+            )
+            .await
+            .unwrap();
+            assert!(
+                settled.is_none(),
+                "{user_id} {source_type} must deny after pinned revocation"
+            );
+        }
+        let target = composed_target(pool.clone(), "co", "user-2", "legal", "leg-1", None, None)
+            .await
+            .unwrap()
+            .expect("unpinned resolution falls back to grant-2b");
+        assert_eq!(target.href.as_deref(), Some("/legal?record=leg-1"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn pinned_department_and_tenant_frames_deny() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        for (source_type, source_id) in [("quality_hold", "hold-1"), ("quality_alert", "alert-1")] {
+            assert_eq!(
+                denied(
+                    &pinned_composed_target(
+                        pool.clone(),
+                        "co",
+                        "user-1",
+                        source_type,
+                        source_id,
+                        Some("br"),
+                        Some("dep-1"),
+                        Some("grant-1"),
+                    )
+                    .await
+                ),
+                (
+                    "QUALITY_SCOPE_REQUIRED",
+                    "Use a Company or Branch quality assignment."
+                ),
+                "{source_type}"
+            );
+        }
+        assert_eq!(
+            denied(
+                &pinned_composed_target(
+                    pool.clone(),
+                    "co",
+                    "user-2",
+                    "legal",
+                    "leg-1",
+                    Some("br"),
+                    Some("dep-1"),
+                    Some("grant-2"),
+                )
+                .await
+            ),
+            (
+                "LEGAL_NOT_FOUND",
+                "Legal record is unavailable in your current scope."
+            )
+        );
+        for (user_id, source_type, source_id, assignment_id) in [
+            ("user-1", "quality_hold", "hold-1", "grant-1"),
+            ("user-1", "quality_alert", "alert-1", "grant-1"),
+            ("user-2", "legal", "leg-1", "grant-2"),
+        ] {
+            let settled = pinned_composed_target(
+                pool.clone(),
+                "co-2",
+                user_id,
+                source_type,
+                source_id,
+                None,
+                None,
+                Some(assignment_id),
+            )
+            .await
+            .unwrap();
+            assert!(
+                settled.is_none(),
+                "{user_id} {source_type} must drop at the pinned gate for another tenant"
+            );
+            assert_eq!(
+                denied(
+                    &composed_target(
+                        pool.clone(),
+                        "co-2",
+                        user_id,
+                        source_type,
+                        source_id,
+                        None,
+                        None,
+                    )
+                    .await
+                ),
+                (
+                    "PERMISSION_REQUIRED",
+                    "Your selected role does not grant this permission."
+                ),
+                "{user_id} {source_type}"
+            );
+        }
     })
     .await;
 }

@@ -229,5 +229,12 @@
     "browser": false,
     "provider": false,
     "production": false
+  },
+  "catalogue": {
+    "capabilities": 0,
+    "automated": false,
+    "browser": false,
+    "provider": false,
+    "production": false
   }
 }

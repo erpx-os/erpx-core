@@ -23,8 +23,11 @@
 //! quarantine writer (`LocalPortalAttachmentQuarantineWriter` for a local
 //! store, or a FileStore-backed `onlyIf etagDoesNotMatch "*"` writer).
 pub use crate::adapters::portal_attachment_authority::{
-    AttachmentIntakeProbe, PgCurrentAssignmentFacts, PgPortalAttachmentAuthority,
+    AttachmentIntakeProbe, DelegatedCurrentAssignmentFacts, DelegatedCurrentAssignmentPort,
+    DelegatedDispatcherPorts, DelegatedPortalAttachmentAuthority, DelegatedPortalBindingFacts,
+    DelegatedPortalBindingPort, PgCurrentAssignmentFacts, PgPortalAttachmentAuthority,
     PgPortalAuthority, PgPortalBindingFacts, PortalDispatcherPorts, PortalPurchaseMode,
+    PooledCurrentAssignmentFacts, PooledPortalAttachmentAuthority, PooledPortalBindingFacts,
     UnavailableFacts, unavailable_intake_probe,
 };
 pub use crate::adapters::portal_attachment_commands::{

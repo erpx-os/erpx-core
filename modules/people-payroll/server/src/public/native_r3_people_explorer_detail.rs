@@ -8,7 +8,8 @@
 pub use crate::adapters::native_r3_people_explorer_detail::*;
 pub use crate::application::native_r3_people_explorer_detail::{
     AdministrationAccessPort, AppointmentOverviewPort, BrandProfilesPort, GpoRulesPort,
-    OrganizationOverviewPort, PeopleExplorerBindings, PeopleExplorerFacts, PeopleExplorerFuture,
+    OrganizationOverviewPort, PeopleExplorerBindings, PeopleExplorerDetailRequest,
+    PeopleExplorerFacts, PeopleExplorerFuture,
     PeopleExplorerPorts, PeopleExplorerSearch, StaffSettingsPort, WorkforcePurchaseControlsPort,
     people_explorer_detail,
 };

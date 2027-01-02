@@ -501,3 +501,57 @@ pub(crate) fn normalize_version(bytes: &[u8]) -> Result<i64, BusinessError> {
     }
     Ok(number as i64)
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn bind_body(version: &str) -> Vec<u8> {
+        format!("{{\"expectedTargetVersion\":{version}}}").into_bytes()
+    }
+    #[test]
+    fn normalize_version_accepts_integers_and_js_number_forms() {
+        assert_eq!(normalize_version(&bind_body("1")).unwrap(), 1);
+        assert_eq!(normalize_version(&bind_body("3")).unwrap(), 3);
+        assert_eq!(normalize_version(&bind_body("100.0")).unwrap(), 100);
+        assert_eq!(normalize_version(&bind_body("1e2")).unwrap(), 100);
+        assert_eq!(
+            normalize_version(&bind_body("9007199254740990")).unwrap(),
+            9_007_199_254_740_990
+        );
+        assert_eq!(
+            normalize_version(&bind_body("9007199254740991")).unwrap(),
+            9_007_199_254_740_991
+        );
+        let mut bom = vec![0xef, 0xbb, 0xbf];
+        bom.extend_from_slice(&bind_body("2"));
+        assert_eq!(normalize_version(&bom).unwrap(), 2);
+    }
+    #[test]
+    fn normalize_version_rejects_non_versions_and_values_above_max_safe() {
+        for version in [
+            "0",
+            "-1",
+            "1.5",
+            "\"3\"",
+            "true",
+            "null",
+            "9007199254740992",
+            "9007199254740993",
+            "18014398509481984",
+            "1e100",
+        ] {
+            assert_eq!(
+                normalize_version(&bind_body(version)).unwrap_err().code,
+                "VALIDATION_FAILED",
+                "{version}"
+            );
+        }
+        assert_eq!(
+            normalize_version(b"{\"other\":1}").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            normalize_version(b"[3]").unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+    }
+}

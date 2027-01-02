@@ -88,6 +88,33 @@ mod tests {
     }
 
     #[test]
+    fn replay_returns_the_same_owner_revision_projection() {
+        for (first, second) in [
+            (attachments_projection(), attachments_projection()),
+            (
+                attachment_links_projection(),
+                attachment_links_projection(),
+            ),
+            (
+                attachment_sets_projection(),
+                attachment_sets_projection(),
+            ),
+        ] {
+            assert!(std::ptr::eq(first, second));
+            assert_eq!(first, second);
+        }
+        let attachments = attachments_projection();
+        assert_eq!(attachments.matches("\"revision\"").count(), 1);
+        let revision = attachments
+            .find("\"revision\"")
+            .expect("owner revision column");
+        let original_name = attachments
+            .find("\"original_name\"")
+            .expect("original_name column");
+        assert!(revision < original_name);
+    }
+
+    #[test]
     fn native_port_reexports_the_three_frozen_projections() {
         let port = include_str!("../public/owner_projection_head.rs");
         assert!(port.contains("pub use crate::adapters::owner_projection_head::"));

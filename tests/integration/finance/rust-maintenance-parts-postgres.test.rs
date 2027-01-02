@@ -206,3 +206,21 @@ async fn actual_finance_review_and_next_parts_issuer_share_finance_first_fences_
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM operational_inventory_consumptions").fetch_one(p.pool().raw()).await.unwrap(),2);assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM command_receipts WHERE command_id IN ('parts-concurrent-original','parts-concurrent-next','parts-concurrent-review')").fetch_one(p.pool().raw()).await.unwrap(),3);
     }).await;
 }
+
+#[tokio::test]
+async fn cross_company_same_maintenance_parts_id_is_denied_and_foreign_journal_unchanged()
+ {
+    account::with_system(|system|async move{
+        let p=setup_parts(system).await;
+        sqlx::raw_sql("INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at)VALUES('foreign-chart','other-company','Foreign Primary','THB','maker',0,0);INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at)VALUES('foreign-period','other-company','January','2026-01-01','2026-01-31',0);INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at)VALUES('foreign-cash','other-company','foreign-chart','100','Cash','asset',0,0),('foreign-sales','other-company','foreign-chart','400','Sales','revenue',0,0);INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,memo,is_opening,status,created_by,created_at,updated_at)VALUES('foreign-parts-journal','other-company','foreign-chart','foreign-period','F-1','2026-01-01','THB',1000000,'maintenance_parts','foreign-consumption','Foreign parts journal',0,'draft','preparer',0,0);INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal)VALUES('foreign-parts-0','foreign-parts-journal','foreign-cash',10000,0,10000,0,0),('foreign-parts-1','foreign-parts-journal','foreign-sales',0,10000,0,10000,1)").execute(p.pool().raw()).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM finance_journals WHERE id='foreign-parts-journal'AND company_id='other-company'").fetch_one(p.pool().raw()).await.unwrap(),1);
+        let before=state(&p,"foreign-parts-journal").await;
+        business(p.post("foreign-parts-journal","parts-cross-company-post").await,"FINANCE_JOURNAL_SOURCE_UNSUPPORTED");
+        assert_eq!(counts(&p,"parts-cross-company-post").await,(0,0,0,0));
+        business(p.reviewer.review("foreign-parts-journal","parts-cross-company-reverse",reverse()).await,"FINANCE_JOURNAL_SOURCE_UNSUPPORTED");
+        assert_eq!(counts(&p,"parts-cross-company-reverse").await,(0,0,0,0));
+        assert_eq!(state(&p,"foreign-parts-journal").await,before);
+        let foreign_effects:(i64,i64,i64)=sqlx::query_as("SELECT(SELECT count(*)FROM money_transaction_snapshots WHERE source_id='foreign-parts-journal'),(SELECT count(*)FROM finance_book_postings WHERE primary_journal_id='foreign-parts-journal'),(SELECT count(*)FROM finance_journals WHERE company_id='company'AND id='foreign-parts-journal')").fetch_one(p.pool().raw()).await.unwrap();
+        assert_eq!(foreign_effects,(0,0,0));
+    }).await;
+}

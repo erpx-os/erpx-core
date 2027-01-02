@@ -356,7 +356,7 @@ async fn production_release_gate_holds_without_an_engineering_context() {
              'Declared isolated engineering verification',100)",
         )
         .bind("a".repeat(64))
-        .bind(NOW + 60_000)
+        .bind(9000000000000_i64)
         .execute(pool.raw())
         .await
         .unwrap();

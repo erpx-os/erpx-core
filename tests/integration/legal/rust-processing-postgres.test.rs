@@ -529,3 +529,43 @@ async fn staged_queue_plan_rejects_same_backend_next_transaction_and_uses_the_ca
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT(SELECT count(*)FROM legal_processing_jobs)+(SELECT count(*)FROM receipt_probe)").fetch_one(pool.raw()).await.unwrap(),0);
     }).await;
 }
+
+#[tokio::test]
+async fn queue_denies_foreign_company_document_and_writes_nothing() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let uow = PgUnitOfWork::new(pool.clone());
+        let denied = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let mut bridge = Bridge::default();
+                    let mut ids = Ids::default();
+                    repository(connection, &mut bridge, &mut ids)
+                        .queue(
+                            &actor(),
+                            &key("processing-foreign"),
+                            &id("document-b"),
+                            LegalProcessingKind::Verify,
+                        )
+                        .await
+                })
+            })
+            .await;
+        assert!(matches!(denied, Err(PgTransactionError::Business(ref error)) if error.code == "LEGAL_NOT_FOUND"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_processing_jobs")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM receipt_probe")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+    })
+    .await;
+}

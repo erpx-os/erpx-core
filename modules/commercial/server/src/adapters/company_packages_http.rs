@@ -63,6 +63,7 @@ pub trait CompanyPackageReadHttpBackend: Send + Sync {
 pub struct CompanyPackageReadHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: CompanyId,
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
@@ -70,7 +71,7 @@ pub struct CompanyPackageReadHttpTarget {
 }
 
 struct CompanyPackageHttpState {
-    targets: BTreeMap<(String, String), CompanyPackageReadHttpTarget>,
+    targets: BTreeMap<(String, String, String), CompanyPackageReadHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -97,13 +98,14 @@ fn target<'a>(
     state: &'a CompanyPackageHttpState,
     headers: &HeaderMap,
     slug: &str,
+    company_id: &str,
 ) -> Result<&'a CompanyPackageReadHttpTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
     state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
+        .get(&(host.to_owned(), slug.to_owned(), company_id.to_owned()))
         .ok_or_else(missing)
 }
 
@@ -158,7 +160,7 @@ fn admission_kind(query: Option<&str>) -> Result<CompanyPackageReadHttpKind, Bus
             "Choose a bounded set of owner capabilities.",
         ));
     };
-    if query.len() > 8192 {
+    if query.chars().count() > 8192 {
         return Err(request_invalid());
     }
     let mut capabilities = Vec::new();
@@ -227,9 +229,17 @@ pub fn company_package_router(
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
+            || target.company_id.as_str().is_empty()
             || !valid_origin(&target.origin)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.as_str().to_owned(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -263,7 +273,7 @@ async fn subscriptions(
 ) -> Response {
     let headers = request.headers().clone();
     let result = async {
-        let target = target(&state, &headers, &slug)?;
+        let target = target(&state, &headers, &slug, &company)?;
         let company = CompanyId::new(&company)?;
         target
             .backend
@@ -340,7 +350,7 @@ async fn read(
     admission: bool,
 ) -> Response {
     let result = async move {
-        let target = target(&state, request.headers(), &slug)?;
+        let target = target(&state, request.headers(), &slug, &company_id)?;
         let company = CompanyId::new(company_id)?;
         let kind = if admission {
             admission_kind(request.uri().query())?
@@ -365,5 +375,82 @@ async fn read(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Stub;
+
+    impl CompanyPackageReadHttpBackend for Stub {
+        fn read<'a>(
+            &'a self,
+            _request: CompanyPackageReadHttpRequest<'a>,
+        ) -> CompanyPackageReadHttpFuture<'a, CompanyPackageReadHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    fn stub_target(company_id: &str) -> CompanyPackageReadHttpTarget {
+        CompanyPackageReadHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: CompanyId::new(company_id).unwrap(),
+            origin: "https://acme.example.test".into(),
+            backend: Arc::new(Stub),
+        }
+    }
+
+    #[test]
+    fn targets_are_keyed_by_company() {
+        assert!(company_package_router(vec![stub_target("company-1")]).is_ok());
+        assert!(
+            company_package_router(vec![stub_target("company-1"), stub_target("company-2")])
+                .is_ok()
+        );
+        assert!(
+            company_package_router(vec![stub_target("company-1"), stub_target("company-1")])
+                .is_err()
+        );
+        let mut targets = BTreeMap::new();
+        for company_id in ["company-1", "company-2"] {
+            let entry = stub_target(company_id);
+            targets.insert(
+                (
+                    entry.host.clone(),
+                    entry.holding_slug.clone(),
+                    entry.company_id.as_str().to_owned(),
+                ),
+                entry,
+            );
+        }
+        let state = CompanyPackageHttpState { targets };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        assert!(target(&state, &headers, "acme", "company-2").is_ok());
+        let mismatch = target(&state, &headers, "acme", "company-3")
+            .err()
+            .expect("company mismatch");
+        assert_eq!(mismatch.code, "NOT_FOUND");
+        assert_eq!(mismatch.kind, FailureKind::NotFound);
+    }
+
+    #[test]
+    fn admission_query_counts_bounds_in_unicode_scalars() {
+        let pairs: Vec<String> = (0..100)
+            .map(|index| format!("capability={}cap{index}", "ก".repeat(64)))
+            .collect();
+        let within = pairs.join("&");
+        assert!(within.chars().count() <= 8192 && within.len() > 8192);
+        assert!(admission_kind(Some(&within)).is_ok());
+        let over = format!(
+            "{within}&capability={}cap100&capability={}cap101",
+            "ก".repeat(64),
+            "ก".repeat(64)
+        );
+        assert!(over.chars().count() > 8192);
+        assert!(admission_kind(Some(&over)).is_err());
     }
 }

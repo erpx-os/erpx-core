@@ -1,13 +1,14 @@
 #[path = "../../support/rust-postgres.rs"]
+#[allow(dead_code)]
 mod fixture;
-use erpx_commercial_server::public::owner_write::{PgOwnerWritePlan, execute_owner_write};
+use erpx_commercial_server::public::owner_write::{PgOwnerWrite, execute_owner_write};
 use erpx_commercial_server::public::purchases::*;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CommandKey, CompanyId, HoldingId, TimestampMillis, UserId,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis, UserId,
 };
 use sqlx::PgConnection;
 
@@ -31,7 +32,9 @@ impl Clock for CommandClock {
 
 /// Synthetic current-policy sources in this leased test database. Production
 /// Platform authority and owner obligation ports are composition concerns.
-struct GrantPolicy;
+struct GrantPolicy {
+    denied: bool,
+}
 
 impl PgPackageGrantPolicy for GrantPolicy {
     async fn prepare_sources(
@@ -47,6 +50,14 @@ impl PgPackageGrantPolicy for GrantPolicy {
         _: &HoldingId,
         _: &CompanyId,
     ) -> Result<UserId, Error> {
+        if self.denied {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "FIXTURE_GRANT_FORBIDDEN",
+                "Fixture authority denied.",
+            )
+            .into());
+        }
         UserId::new("synthetic-actor").map_err(Error::from)
     }
     async fn obligations(
@@ -154,7 +165,7 @@ async fn preview(pool: &DatabasePool, input: GrantChange) -> Result<GrantPreview
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -176,7 +187,29 @@ async fn apply(pool: &DatabasePool, input: GrantChange) -> Result<CompanyPackage
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
+                PgPackageGrantCommands::new(
+                    holding(),
+                    company(),
+                    connection,
+                    &catalogue,
+                    &mut policy,
+                    &CommandClock,
+                )
+                .apply(&input)
+                .await
+            })
+        })
+        .await
+}
+
+async fn apply_denied(pool: &DatabasePool, input: GrantChange) -> Result<CompanyPackageGrant, Error> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = input.clone();
+            Box::pin(async move {
+                let catalogue = current_package_catalogue()?;
+                let mut policy = GrantPolicy { denied: true };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -198,7 +231,7 @@ async fn preview_batch(pool: &DatabasePool, input: GrantBatch) -> Result<GrantBa
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -220,7 +253,32 @@ async fn apply_batch(pool: &DatabasePool, input: GrantBatch) -> Result<GrantBatc
             let input = input.clone();
             Box::pin(async move {
                 let catalogue = current_package_catalogue()?;
-                let mut policy = GrantPolicy;
+                let mut policy = GrantPolicy { denied: false };
+                PgPackageGrantCommands::new(
+                    holding(),
+                    company(),
+                    connection,
+                    &catalogue,
+                    &mut policy,
+                    &CommandClock,
+                )
+                .apply_batch(&input, &mut Review)
+                .await
+            })
+        })
+        .await
+}
+
+async fn apply_batch_denied(
+    pool: &DatabasePool,
+    input: GrantBatch,
+) -> Result<GrantBatchPreview, Error> {
+    PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = input.clone();
+            Box::pin(async move {
+                let catalogue = current_package_catalogue()?;
+                let mut policy = GrantPolicy { denied: true };
                 PgPackageGrantCommands::new(
                     holding(),
                     company(),
@@ -253,6 +311,38 @@ async fn package_grant_preview_and_apply_replay_their_exact_receipt() {
         let replay = apply_batch(&pool, batch_preview.clone()).await.unwrap();
         assert_eq!(replay.after, applied.after);
 
+        assert!(matches!(
+            apply_batch_denied(&pool, batch_preview.clone()).await,
+            Err(Error::Business(error)) if error.code == "FIXTURE_GRANT_FORBIDDEN"
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT version FROM company_package_grants WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM company_package_grant_events WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM company_package_change_sets WHERE id='native-grant-batch-001'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+
         let mut changed = batch_preview;
         changed.changes[0].grant.reason = "A different reviewed transition".into();
         assert!(matches!(
@@ -271,6 +361,29 @@ async fn package_grant_preview_and_apply_replay_their_exact_receipt() {
         let replay = apply(&pool, single_preview.clone()).await.unwrap();
         assert_eq!(replay, receipt);
 
+        assert!(matches!(
+            apply_denied(&pool, single_preview.clone()).await,
+            Err(Error::Business(error)) if error.code == "FIXTURE_GRANT_FORBIDDEN"
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT version FROM company_package_grants WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM company_package_grant_events WHERE id='native-grant-single-01'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+
         let mut changed = single_preview;
         changed.grant.reason = "A different reviewed transition".into();
         assert!(matches!(
@@ -279,42 +392,6 @@ async fn package_grant_preview_and_apply_replay_their_exact_receipt() {
         ));
     })
     .await;
-}
-
-/// Bind one planned (owner-route) JSON value onto a sqlx query, mirroring the
-/// TS plan executor's positional semantics for the scalar shapes these plans
-/// carry (text / integer / boolean; objects and arrays never occur here).
-fn bind_planned<'q>(
-    query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    value: &serde_json::Value,
-) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
-    match value {
-        serde_json::Value::String(text) => query.bind(text.clone()),
-        serde_json::Value::Number(number) => match number.as_i64() {
-            Some(integer) => query.bind(integer),
-            None => query.bind(number.to_string()),
-        },
-        serde_json::Value::Bool(flag) => query.bind(*flag),
-        serde_json::Value::Null => query.bind(Option::<String>::None),
-        other => query.bind(other.to_string()),
-    }
-}
-
-/// Owner plan statements use expanded `?` placeholders (the TS pg executor
-/// converts them back to `$n`); sqlx wants `$n` directly, in the same order.
-fn dollar_sql(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 8);
-    let mut index = 0usize;
-    for ch in sql.chars() {
-        if ch == '?' {
-            index += 1;
-            out.push('$');
-            out.push_str(&index.to_string());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 async fn execute_review_evidence_plan(
@@ -333,7 +410,7 @@ async fn execute_review_evidence_plan(
         ],
     });
     let command_key = CommandKey::new(key).unwrap();
-    let mut repository = PgOwnerWritePlan::new("company");
+    let mut repository = PgOwnerWrite::new(&mut *tx, "company");
     let result = execute_owner_write(
         "synthetic-actor",
         &body,
@@ -347,20 +424,9 @@ async fn execute_review_evidence_plan(
         result,
         serde_json::json!({"id": "company", "kind": "review_evidence"})
     );
-    for statement in &repository.statements {
-        let converted = dollar_sql(&statement.sql);
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(converted));
-        for value in &statement.values {
-            query = bind_planned(query, value);
-        }
-        query.execute(&mut **tx).await.unwrap();
-    }
 }
 
-async fn insert_change_set(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    change_set_id: &str,
-) {
+async fn insert_change_set(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, change_set_id: &str) {
     sqlx::query(
         "INSERT INTO company_package_change_sets(id,company_id,actor_id,request_hash,result_json,created_at) VALUES($1,'company','synthetic-actor',$2,'{}',2000)",
     )
@@ -393,10 +459,18 @@ async fn review_evidence_plan_satisfies_uncommitted_change_set_fk() {
         setup(&pool).await;
 
         // Rollback phase: plan + change-set vanish together.
-        let mut tx = pool.raw().begin().await.unwrap();
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
         insert_change_set(&mut tx, "review-plan-rollback-1").await;
-        execute_review_evidence_plan(&mut tx, "review-plan-rollback-1", "review-plan-rollback-key")
-            .await;
+        execute_review_evidence_plan(
+            &mut tx,
+            "review-plan-rollback-1",
+            "review-plan-rollback-key",
+        )
+        .await;
         assert_eq!(
             count_in_tx(
                 &mut tx,
@@ -426,7 +500,11 @@ async fn review_evidence_plan_satisfies_uncommitted_change_set_fk() {
         assert_eq!(remaining, 0);
 
         // Commit phase: evidence, change-set and receipt persist atomically.
-        let mut tx = pool.raw().begin().await.unwrap();
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
         insert_change_set(&mut tx, "review-plan-commit-1").await;
         execute_review_evidence_plan(&mut tx, "review-plan-commit-1", "review-plan-commit-key")
             .await;

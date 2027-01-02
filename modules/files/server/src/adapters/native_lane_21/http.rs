@@ -6,12 +6,11 @@
 //! the response shape. Failures never fall back to TypeScript SQL.
 
 use crate::adapters::native_lane_21::application::{
-    CommercialUsageRead, ReviewFilesRead, TaxSignatureRead, handle, handle_review, handle_tax,
+    CommercialUsageRead, TaxSignatureRead, handle, handle_tax,
 };
 use crate::adapters::native_lane_21::domain::{
-    ReviewFilesRequest, ReviewFilesResponse, TaxSignatureRequest, TaxSignatureResponse,
-    UsageReadRequest, UsageResponse, invalid, response_witness, review_invalid,
-    review_response_witness, tax_invalid, tax_response_witness, valid_id, valid_slug,
+    TaxSignatureRequest, TaxSignatureResponse, UsageReadRequest, UsageResponse, invalid,
+    response_witness, tax_invalid, tax_response_witness, valid_id, valid_slug,
 };
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
@@ -271,58 +270,6 @@ async fn tax_read(
         let data = handle_tax(reader.as_ref(), &company, request.clone()).await?;
         let witness = tax_response_witness(&company, &request, &data);
         Ok::<_, BusinessError>(TaxSignatureResponse { data, witness })
-    }
-    .await;
-    match result {
-        Ok(body) => bounded(body),
-        Err(error) => error_response(error),
-    }
-}
-
-/// State for the company-scoped review-file list. Composition uses the exact
-/// host+slug target; the company header selects the company inside it.
-struct ReviewReadState {
-    targets: BTreeMap<(String, String), Arc<dyn ReviewFilesRead>>,
-}
-
-fn assemble_review(readers: BTreeMap<(String, String), Arc<dyn ReviewFilesRead>>) -> Router {
-    Router::new()
-        .route(
-            "/api/v1/holdings/{holding_slug}/files/finance-review-files",
-            post(review_read),
-        )
-        .with_state(Arc::new(ReviewReadState { targets: readers }))
-}
-
-fn review_reader(pool: DatabasePool) -> Arc<dyn ReviewFilesRead> {
-    Arc::new(crate::adapters::native_lane_21::postgres::PgReviewFilesRead::new(pool))
-}
-
-async fn review_read(
-    State(state): State<Arc<ReviewReadState>>,
-    Path(slug): Path<String>,
-    request: Request,
-) -> Response {
-    let result = async move {
-        let host = unique_header(request.headers(), header::HOST)?
-            .filter(|host| !host.is_empty())
-            .ok_or_else(missing)?;
-        let reader = state
-            .targets
-            .get(&(host.to_owned(), slug.clone()))
-            .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(review_invalid)?
-            .to_owned();
-        let (_, body) = request.into_parts();
-        let bytes = to_bytes(body, MAX_BODY_BYTES)
-            .await
-            .map_err(|_| review_invalid())?;
-        let request: ReviewFilesRequest = serde_json::from_slice(&bytes).map_err(|_| review_invalid())?;
-        let data = handle_review(reader.as_ref(), &company, request.clone()).await?;
-        let witness = review_response_witness(&company, &request, &data);
-        Ok::<_, BusinessError>(ReviewFilesResponse { data, witness })
     }
     .await;
     match result {

@@ -15,9 +15,8 @@ use crate::domain::crm_policy::{
     CrmAccountFacts, CrmActor, CrmOpportunityFacts, CrmScope, CrmTargetKind, Operation,
     crm_account_scope, crm_opportunity_scope, crm_permission_precheck, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// CRM account fact read (TypeScript `readCrmAccount`). The
 /// implementation binds `[target_id, company_id, branch_id, user_id,
@@ -25,16 +24,18 @@ use sqlx::PgConnection;
 /// `CRM_RD_ATTACHMENT_ACCOUNT_POLICY` arity and order) and returns
 /// `None` when the account is not visible in the actor's Sales scope;
 /// a returned row is data, not a grant.
-pub trait CrmAccountFactsPort: Sync {
+pub type CrmAccountFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait CrmAccountFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_crm_account<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
         branch_id: Option<&'a str>,
         user_id: &'a str,
         department_id: Option<&'a str>,
-    ) -> PgWorkFuture<'a, Option<CrmAccountFacts>, BusinessError>;
+    ) -> CrmAccountFactsReadFuture<'a, Option<CrmAccountFacts>, E>;
 }
 
 /// CRM opportunity fact read (TypeScript `readCrmOpportunity`). The
@@ -43,15 +44,17 @@ pub trait CrmAccountFactsPort: Sync {
 /// `CRM_RD_ATTACHMENT_OPPORTUNITY_POLICY` arity and order, lead scope
 /// predicates included) and returns `None` when the opportunity is
 /// not visible in the actor's Sales scope.
-pub trait CrmOpportunityFactsPort: Sync {
+pub type CrmOpportunityFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait CrmOpportunityFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_crm_opportunity<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
         branch_id: Option<&'a str>,
         department_id: Option<&'a str>,
-    ) -> PgWorkFuture<'a, Option<CrmOpportunityFacts>, BusinessError>;
+    ) -> CrmOpportunityFactsReadFuture<'a, Option<CrmOpportunityFacts>, E>;
 }
 
 /// Authorize one CRM attachment target, mirroring the CRM branches of
@@ -64,19 +67,19 @@ pub trait CrmOpportunityFactsPort: Sync {
 /// not consulted: both branches are purpose-independent (the caller
 /// has already validated the registered Files policy entry).
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_crm_attachment_target<A, O>(
-    c: &mut PgConnection,
-    account: &A,
-    opportunity: &O,
+pub async fn authorize_crm_attachment_target<E, C>(
+    ctx: &mut C,
     actor: &CrmActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<CrmScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<CrmScope>, E>
 where
-    A: CrmAccountFactsPort,
-    O: CrmOpportunityFactsPort,
+    E: From<BusinessError>,
+    C: CrmAccountFactsReadPort<E> +
+        CrmOpportunityFactsReadPort<E>,
+
 {
     let kind = match target_kind(target_type) {
         None => return Ok(None),
@@ -86,9 +89,8 @@ where
     crm_permission_precheck(actor, operation, kind)?;
     match kind {
         CrmTargetKind::CrmAccount => {
-            let row = account
+            let row = ctx
                 .read_crm_account(
-                    c,
                     target_id,
                     &actor.company_id,
                     actor.branch_id.as_deref(),
@@ -99,9 +101,8 @@ where
             Ok(Some(crm_account_scope(actor, operation, row.as_ref())?))
         }
         CrmTargetKind::CrmOpportunity => {
-            let row = opportunity
+            let row = ctx
                 .read_crm_opportunity(
-                    c,
                     target_id,
                     &actor.company_id,
                     actor.branch_id.as_deref(),
@@ -120,6 +121,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::crm_policy::{CrmAccountFactsPort, CrmOpportunityFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use crate::domain::crm_policy::{CrmAccountFacts, CrmOpportunityFacts};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -219,32 +223,26 @@ mod tests {
             let stub = Stub::new();
 
             // Outside the family: falls through without any read.
-            let scope = authorize_crm_attachment_target(
-                &mut connection,
-                &stub,
-                &stub,
+            let scope = authorize_crm_attachment_target(&mut crate::public::crm_policy::BoundCrm::new(&stub, &stub, &mut connection),
                 &actor(&[]),
                 "marketing_campaign",
                 "creative",
                 "campaign-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
             assert_eq!(stub.reads.load(Ordering::SeqCst), 0);
 
             // Permission denial never reaches the owner read.
-            let error = authorize_crm_attachment_target(
-                &mut connection,
-                &stub,
-                &stub,
+            let error = authorize_crm_attachment_target(&mut crate::public::crm_policy::BoundCrm::new(&stub, &stub, &mut connection),
                 &actor(&[]),
                 "crm_account",
                 "brief",
                 "account-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap_err();
             match error {
@@ -258,16 +256,13 @@ mod tests {
             assert_eq!(stub.reads.load(Ordering::SeqCst), 0);
 
             // Happy paths bind the actor scope into the stub reads.
-            let scope = authorize_crm_attachment_target(
-                &mut connection,
-                &stub,
-                &stub,
+            let scope = authorize_crm_attachment_target(&mut crate::public::crm_policy::BoundCrm::new(&stub, &stub, &mut connection),
                 &actor(&["commerce.read"]),
                 "crm_account",
                 "rfp",
                 "account-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -275,16 +270,13 @@ mod tests {
             assert_eq!(scope.branch_id, None);
             assert!(!scope.editable);
 
-            let scope = authorize_crm_attachment_target(
-                &mut connection,
-                &stub,
-                &stub,
+            let scope = authorize_crm_attachment_target(&mut crate::public::crm_policy::BoundCrm::new(&stub, &stub, &mut connection),
                 &actor(&["commerce.sales"]),
                 "crm_opportunity",
                 "correspondence",
                 "opportunity-1",
                 Operation::Write,
-            )
+                )
             .await
             .unwrap()
             .unwrap();

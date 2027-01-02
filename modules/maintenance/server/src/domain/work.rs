@@ -131,3 +131,94 @@ pub fn maintenance_state(
         downtime_ended_at,
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn facts(status: &str) -> MaintenanceWorkFacts {
+        MaintenanceWorkFacts {
+            owner_id: "owner-1".into(),
+            status: status.into(),
+            owner_eligible: true,
+            reviewer_eligible: true,
+            scheduled_at: Some(50),
+            downtime_started_at: Some(100),
+        }
+    }
+    fn actor(user_id: &str, can_review: bool) -> MaintenanceActorFacts {
+        MaintenanceActorFacts {
+            user_id: UserId::new(user_id).unwrap(),
+            can_review,
+        }
+    }
+    #[test]
+    fn complete_requires_in_progress_state() {
+        for status in ["open", "scheduled", "blocked", "completed", "cancelled"] {
+            let error = require_maintenance_transition(
+                &actor("owner-1", false),
+                &facts(status),
+                &MaintenanceTransition::Complete,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Conflict, "{status}");
+            assert_eq!(error.code, "MAINTENANCE_STATE_CHANGED", "{status}");
+        }
+        assert!(require_maintenance_transition(
+            &actor("owner-1", false),
+            &facts("in_progress"),
+            &MaintenanceTransition::Complete,
+        )
+        .is_ok());
+        assert_eq!(MaintenanceTransition::Complete.action(), "complete");
+        assert_eq!(MaintenanceTransition::Complete.allowed_states(), &["in_progress"]);
+    }
+    #[test]
+    fn owner_refusal_precedes_state_refusal_for_complete() {
+        let error = require_maintenance_transition(
+            &actor("stranger", false),
+            &facts("completed"),
+            &MaintenanceTransition::Complete,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "MAINTENANCE_OWNER_REQUIRED");
+    }
+    #[test]
+    fn eligible_reviewer_can_complete_but_ineligible_owner_cannot() {
+        assert!(require_maintenance_transition(
+            &actor("reviewer-1", true),
+            &facts("in_progress"),
+            &MaintenanceTransition::Complete,
+        )
+        .is_ok());
+        let mut source = facts("in_progress");
+        source.owner_eligible = false;
+        source.reviewer_eligible = false;
+        let error = require_maintenance_transition(
+            &actor("owner-1", false),
+            &source,
+            &MaintenanceTransition::Complete,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "MAINTENANCE_OWNER_REQUIRED");
+    }
+    #[test]
+    fn completed_state_ends_real_downtime_and_preserves_facts() {
+        let state = maintenance_state(&facts("in_progress"), &MaintenanceTransition::Complete, 200);
+        assert_eq!(state.status, "completed");
+        assert_eq!(state.owner_id, "owner-1");
+        assert_eq!(state.scheduled_at, Some(50));
+        assert_eq!(state.downtime_started_at, Some(100));
+        assert_eq!(state.downtime_ended_at, Some(200));
+    }
+    #[test]
+    fn completed_state_has_no_downtime_end_without_real_start() {
+        for started_at in [None, Some(0)] {
+            let mut source = facts("in_progress");
+            source.downtime_started_at = started_at;
+            let state = maintenance_state(&source, &MaintenanceTransition::Complete, 200);
+            assert_eq!(state.status, "completed");
+            assert_eq!(state.downtime_started_at, started_at);
+            assert_eq!(state.downtime_ended_at, None, "{started_at:?}");
+        }
+    }
+}

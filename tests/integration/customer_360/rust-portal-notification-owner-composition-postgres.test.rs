@@ -67,6 +67,7 @@ impl PortalNotificationSource for Bridge<'_> {
         let expected = match self.facts.action {
             PortalNotificationAction::RequestSupport => "request_support",
             PortalNotificationAction::AcknowledgeDelivery => "acknowledge_delivery",
+            PortalNotificationAction::RequestCancellation => "request_cancellation",
         };
         if a.id != self.facts.action_id
             || a.company_id != o.company_id

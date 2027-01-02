@@ -13,6 +13,7 @@ use crate::adapters::native_transfer_detail::domain::{
     TransferDetailRequest, valid_id, valid_slug,
 };
 use crate::adapters::native_transfer_detail::postgres::PgInventoryTransferDetailRead as PgReader;
+use crate::domain::native_command::ActorScope;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -20,11 +21,24 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
-const CONTEXT_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
 const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
+const HDR_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
 const MAX_BODY: usize = 1024;
+
+pub type TransferDetailAuthorityFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ActorScope, BusinessError>> + Send + 'a>>;
+
+pub trait TransferDetailAuthority: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+    ) -> TransferDetailAuthorityFuture<'a>;
+}
 
 /// Exact registered Holding target injected by composition.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,8 +47,13 @@ pub struct TransferDetailTarget {
     pub holding_slug: String,
 }
 
+struct Entry {
+    reader: Arc<dyn InventoryTransferDetailRead>,
+    authority: Option<Arc<dyn TransferDetailAuthority>>,
+}
+
 struct DetailState {
-    readers: BTreeMap<(String, String), Arc<dyn InventoryTransferDetailRead>>,
+    readers: BTreeMap<(String, String), Entry>,
 }
 
 fn missing() -> BusinessError {
@@ -107,14 +126,33 @@ pub fn router(
     targets: Vec<TransferDetailTarget>,
 ) -> Result<Router, BusinessError> {
     let reader: Arc<dyn InventoryTransferDetailRead> = Arc::new(PgReader::new(pool));
+    let entries = targets
+        .into_iter()
+        .map(|target| (target, reader.clone(), None))
+        .collect();
+    Ok(Router::new()
+        .route(
+            crate::adapters::native_transfer_detail::domain::READ_PATH,
+            post(read),
+        )
+        .with_state(Arc::new(state(entries)?)))
+}
+
+fn state(
+    entries: Vec<(
+        TransferDetailTarget,
+        Arc<dyn InventoryTransferDetailRead>,
+        Option<Arc<dyn TransferDetailAuthority>>,
+    )>,
+) -> Result<DetailState, BusinessError> {
     let mut readers = BTreeMap::new();
-    for target in targets {
+    for (target, reader, authority) in entries {
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || readers
                 .insert(
                     (target.host.clone(), target.holding_slug.clone()),
-                    reader.clone(),
+                    Entry { reader, authority },
                 )
                 .is_some()
         {
@@ -124,12 +162,7 @@ pub fn router(
     if readers.is_empty() {
         return Err(configuration_invalid());
     }
-    Ok(Router::new()
-        .route(
-            crate::adapters::native_transfer_detail::domain::READ_PATH,
-            post(read),
-        )
-        .with_state(Arc::new(DetailState { readers })))
+    Ok(DetailState { readers })
 }
 
 /// Build the router with one independent owner reader per Holding target.
@@ -138,29 +171,47 @@ pub fn router(
 pub fn router_for_holdings(
     targets: Vec<(TransferDetailTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    let mut readers = BTreeMap::new();
-    for (target, pool) in targets {
-        if target.host.is_empty()
-            || !valid_slug(&target.holding_slug)
-            || readers
-                .insert(
-                    (target.host.clone(), target.holding_slug.clone()),
-                    Arc::new(PgReader::new(pool)) as Arc<dyn InventoryTransferDetailRead>,
-                )
-                .is_some()
-        {
-            return Err(configuration_invalid());
-        }
-    }
-    if readers.is_empty() {
-        return Err(configuration_invalid());
-    }
+    let entries = targets
+        .into_iter()
+        .map(|(target, pool)| {
+            (
+                target,
+                Arc::new(PgReader::new(pool)) as Arc<dyn InventoryTransferDetailRead>,
+                None,
+            )
+        })
+        .collect();
     Ok(Router::new()
         .route(
             crate::adapters::native_transfer_detail::domain::READ_PATH,
             post(read),
         )
-        .with_state(Arc::new(DetailState { readers })))
+        .with_state(Arc::new(state(entries)?)))
+}
+
+pub fn router_for_holdings_with_authority(
+    targets: Vec<(
+        TransferDetailTarget,
+        DatabasePool,
+        Arc<dyn TransferDetailAuthority>,
+    )>,
+) -> Result<Router, BusinessError> {
+    let entries = targets
+        .into_iter()
+        .map(|(target, pool, authority)| {
+            (
+                target,
+                Arc::new(PgReader::new(pool)) as Arc<dyn InventoryTransferDetailRead>,
+                Some(authority),
+            )
+        })
+        .collect();
+    Ok(Router::new()
+        .route(
+            crate::adapters::native_transfer_detail::domain::READ_PATH,
+            post(read),
+        )
+        .with_state(Arc::new(state(entries)?)))
 }
 
 /// The wire body carries only the bounded transfer id. Every other key, a
@@ -193,24 +244,22 @@ async fn read(
         let host = unique_header(request.headers(), header::HOST)?
             .filter(|host| !host.is_empty())
             .ok_or_else(missing)?;
-        let reader = state
+        let entry = state
             .readers
             .get(&(host.to_owned(), slug.clone()))
             .ok_or_else(missing)?;
-        let company = unique_header(request.headers(), CONTEXT_COMPANY)?
-            .filter(|value| valid_id(value))
-            .ok_or_else(|| invalid("INVENTORY_TRANSFER_DETAIL_COMPANY_INVALID"))?
-            .to_owned();
-        let branch = unique_header(request.headers(), CONTEXT_BRANCH)?
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                if valid_id(value) {
-                    Ok(value.to_owned())
-                } else {
-                    Err(invalid("INVENTORY_TRANSFER_DETAIL_BRANCH_INVALID"))
-                }
-            })
-            .transpose()?;
+        let session = match (
+            &entry.authority,
+            request.headers().get_all(HDR_USER).iter().next(),
+        ) {
+            (Some(authority), None) => Some(authority.resolve(host, request.headers()).await?),
+            _ => None,
+        };
+        let scope =
+            ActorScope::from_headers_or_session(request.headers(), CONTEXT_BRANCH, session)?;
+        scope.require(crate::application::native_command::READ_PERMISSION)?;
+        let company = scope.company.clone();
+        let branch = scope.branch.clone();
         let bytes = to_bytes(request.into_body(), MAX_BODY)
             .await
             .map_err(|_| invalid("INVENTORY_TRANSFER_DETAIL_REQUEST_INVALID"))?;
@@ -220,7 +269,7 @@ async fn read(
             branch,
             id,
         };
-        let response = read_transfer_detail(reader.as_ref(), &request).await?;
+        let response = read_transfer_detail(&*entry.reader, &request).await?;
         response.row.ok_or_else(not_found)
     }
     .await;
@@ -266,5 +315,177 @@ mod tests {
             status(FailureKind::Unavailable),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    #[test]
+    fn router_with_authority_requires_registered_targets() {
+        assert!(router_for_holdings_with_authority(vec![]).is_err());
+    }
+
+    struct FakeAuthority {
+        result: Result<ActorScope, BusinessError>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl TransferDetailAuthority for FakeAuthority {
+        fn resolve<'a>(
+            &'a self,
+            _host: &'a str,
+            _headers: &'a HeaderMap,
+        ) -> TransferDetailAuthorityFuture<'a> {
+            Box::pin(async move {
+                self.calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match &self.result {
+                    Ok(scope) => Ok(scope.clone()),
+                    Err(error) => Err(error.clone()),
+                }
+            })
+        }
+    }
+
+    struct CountingReader {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl InventoryTransferDetailRead for CountingReader {
+        fn get<'a>(
+            &'a self,
+            _request: &'a TransferDetailRequest,
+        ) -> crate::adapters::native_transfer_detail::application::TransferDetailFuture<
+            'a,
+            Option<serde_json::Value>,
+        > {
+            Box::pin(async move {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Some(
+                    serde_json::json!({"id":"transfer-1","company_id":"company-1"}),
+                ))
+            })
+        }
+    }
+
+    fn session_scope() -> ActorScope {
+        ActorScope::from_session(
+            "user-1".into(),
+            "company-1".into(),
+            Some("branch-1".into()),
+            "assignment-1".into(),
+            2,
+            3,
+            vec!["inventory.read".into()],
+            vec!["inventory".into()],
+        )
+        .unwrap()
+    }
+
+    fn stamped(missing_modules: bool) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-user", "user-1"),
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "assignment-1"),
+            ("x-erpx-context-revision", "2"),
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-permissions", "inventory.read"),
+        ] {
+            headers.insert(
+                HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        if !missing_modules {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-modules"),
+                HeaderValue::from_static("inventory"),
+            );
+        }
+        headers
+    }
+
+    async fn call(
+        result: Result<ActorScope, BusinessError>,
+        headers: HeaderMap,
+    ) -> (
+        StatusCode,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        use erpx_platform_runtime_server::public::http_support::body::Body;
+        use std::sync::atomic::Ordering;
+        let authority_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reader_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let authority: Arc<dyn TransferDetailAuthority> = Arc::new(FakeAuthority {
+            result,
+            calls: authority_calls.clone(),
+        });
+        let built = state(vec![(
+            TransferDetailTarget {
+                host: "h.test".into(),
+                holding_slug: "acme".into(),
+            },
+            Arc::new(CountingReader {
+                calls: reader_calls.clone(),
+            }) as Arc<dyn InventoryTransferDetailRead>,
+            Some(authority),
+        )])
+        .unwrap();
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/inventory/native-transfer-detail/read")
+            .header("host", "h.test");
+        for (name, value) in headers.iter() {
+            builder = builder.header(name.clone(), value.clone());
+        }
+        let request = builder.body(Body::from(r#"{"id":"transfer-1"}"#)).unwrap();
+        let response = read(State(Arc::new(built)), Path("acme".to_owned()), request).await;
+        let _ = Ordering::SeqCst;
+        (response.status(), authority_calls, reader_calls)
+    }
+
+    #[tokio::test]
+    async fn session_actor_without_stamps_reads_detail() {
+        use std::sync::atomic::Ordering;
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), HeaderMap::new()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn denied_session_actor_never_reaches_reader() {
+        use std::sync::atomic::Ordering;
+        let (status, authority_calls, reader_calls) = call(
+            Err(crate::domain::native_command::unauthenticated()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_valid_skips_session() {
+        use std::sync::atomic::Ordering;
+        let (status, authority_calls, reader_calls) = call(
+            Err(crate::domain::native_command::unauthenticated()),
+            stamped(false),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stamped_invalid_ignores_session() {
+        use std::sync::atomic::Ordering;
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), stamped(true)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
     }
 }

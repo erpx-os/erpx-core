@@ -16,6 +16,7 @@ fn actor() -> FinanceAttachmentActor {
         company_id: "company".into(),
         role: "finance_writer".into(),
         scope_kind: "company".into(),
+        permissions: vec!["finance.write".to_owned()],
     }
 }
 

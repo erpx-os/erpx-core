@@ -1,8 +1,10 @@
 import "server-only";
 import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
+import { nativeConfiguration, nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
 import { executeNativeQuery, nativeStatement } from "@erpx/platform-runtime-server/public/native-plan";
+import type { SqlStatement } from "@erpx/platform-runtime-server/public/runtime/types";
+import type { QueryResult } from "pg";
 
 /**
  * Native Billing owner-write transport. Every remaining owner SQL literal is
@@ -24,6 +26,7 @@ type Holding = Readonly<{
   origin: string;
   holdingSlug: string;
   holdingId: string;
+  host: string;
 }>;
 type Settings = Readonly<{
   privateBaseUrl: string;
@@ -39,24 +42,17 @@ function configuration(): Settings {
       "NATIVE_BILLING_UNAVAILABLE",
       "The native Billing owner service is not configured.",
     );
-  try {
-    const value = JSON.parse(raw) as Record<string, unknown>;
-    if (
-      !value ||
-      typeof value.privateBaseUrl !== "string" ||
-      !Array.isArray(value.holdings) ||
-      value.holdings.length === 0 ||
-      typeof value.timeoutMs !== "number"
-    )
-      throw new Error("invalid");
-    return value as unknown as Settings;
-  } catch {
-    throw new ApiError(
-      503,
-      "NATIVE_BILLING_CONFIGURATION_INVALID",
-      "Billing owner transport is misconfigured.",
-    );
-  }
+  return nativeConfiguration(
+    raw,
+    () => {
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_CONFIGURATION_INVALID",
+        "Billing owner transport is misconfigured.",
+      );
+    },
+    { companyRequired: false, strictId: true },
+  );
 }
 
 async function incoming(): Promise<Headers | undefined> {
@@ -73,14 +69,51 @@ export async function nativeBillingOwnerStatement(
   values: readonly unknown[],
   now: number = Date.now(),
 ): Promise<BillingOwnerStatement> {
+  const statement = (await postBillingOwnerWrite(kind, values, now)) as BillingOwnerStatement;
+  if (
+    typeof statement.sql !== "string" ||
+    statement.sql.length === 0 ||
+    !Array.isArray(statement.values)
+  )
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_RESPONSE_INVALID",
+      "The native Billing owner statement was invalid.",
+    );
+  return { sql: statement.sql, values: statement.values };
+}
+
+async function postBillingOwnerWrite(
+  kind: string,
+  values: readonly unknown[],
+  now: number = Date.now(),
+): Promise<unknown> {
   const config = configuration();
   const request = await incoming();
   const requestHost = request?.get("host");
-  const target =
-    config.holdings.find((holding) => new URL(holding.origin).host === requestHost) ??
-    config.holdings[0]!;
+  let target = config.holdings.find(
+    (holding) => holding.host === requestHost,
+  );
+  if (!target) {
+    const matched = config.holdings.filter((holding) =>
+      values.includes(holding.holdingId),
+    );
+    if (new Set(matched.map((holding) => holding.holdingId)).size > 1)
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_UNAVAILABLE",
+        "The native Billing owner service is unavailable.",
+      );
+    target = matched[0] ?? config.holdings[0];
+  }
+  if (!target)
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_UNAVAILABLE",
+      "The native Billing owner service is unavailable.",
+    );
   const sent = new Headers({
-    host: new URL(target.origin).host,
+    host: target.host,
     origin: target.origin,
     "content-type": "application/json",
     "idempotency-key": `billing:owner:${kind}:${now}`,
@@ -99,9 +132,14 @@ export async function nativeBillingOwnerStatement(
       if (value !== null && value !== undefined) sent.set(name, value);
     }
   } else {
-    // Workers and jobs have no browser session; they are bound by the exact
-    // registered Holding target and the bounded Idempotency-Key.
-    sent.set("x-erpx-owner-write-system", "1");
+    const secret = process.env.ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET;
+    if (!secret)
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_UNAVAILABLE",
+        "The native Billing owner service is unavailable.",
+      );
+    sent.set("x-erpx-owner-write-system", secret);
   }
   let response: Response;
   try {
@@ -125,38 +163,92 @@ export async function nativeBillingOwnerStatement(
     );
   }
   const payload = (await response.json().catch(() => null)) as {
-    data?: BillingOwnerStatement;
+    data?: unknown;
     error?: { code?: string; message?: string };
   } | null;
+  if (response.status >= 300 && response.status < 400)
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_UNAVAILABLE",
+      "The native Billing owner service is unavailable.",
+    );
   if (!response.ok || !payload?.data)
     throw new ApiError(
-      response.status,
+      response.ok ? 503 : response.status,
       payload?.error?.code ?? "NATIVE_BILLING_OWNER_WRITE_FAILED",
       payload?.error?.message ?? "The native Billing owner write failed.",
     );
-  const statement = payload.data;
-  if (
-    typeof statement.sql !== "string" ||
-    statement.sql.length === 0 ||
-    !Array.isArray(statement.values)
-  )
+  return payload.data;
+}
+
+const EXECUTED_ALLOWED_KINDS = new Set([
+  "billing_rd_evidence_readiness_counts",
+  "billing_rd_evidence_latest_final_reconciliation",
+  "billing_rd_evidence_source_ledger",
+  "billing_rd_evidence_stored_totals",
+  "billing_rd_evidence_pending_scans",
+  "reconciliation_run",
+  "billing_rd_evidence_sources_page",
+  "billing_rd_evidence_sources_snapshot",
+]);
+
+export async function nativeBillingOwnerExecutedQuery(
+  kind: string,
+  values: readonly unknown[],
+  now: number = Date.now(),
+): Promise<QueryResult> {
+  if (!EXECUTED_ALLOWED_KINDS.has(kind))
     throw new ApiError(
       503,
       "NATIVE_BILLING_RESPONSE_INVALID",
       "The native Billing owner statement was invalid.",
     );
-  return { sql: statement.sql, values: statement.values };
+  const data = await postBillingOwnerWrite(kind, values, now);
+  const record =
+    typeof data === "object" && data !== null && !Array.isArray(data)
+      ? (data as Record<string, unknown>)
+      : undefined;
+  const hasRows = record !== undefined && "rows" in record;
+  const hasAffected = record !== undefined && "affected" in record;
+  if (!record || hasRows === hasAffected || "sql" in record || "values" in record)
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_RESPONSE_INVALID",
+      "The native Billing owner statement was invalid.",
+    );
+  if (hasRows) {
+    const rows = record.rows;
+    if (
+      !Array.isArray(rows) ||
+      rows.length > 500 ||
+      rows.some((row) => typeof row !== "object" || row === null || Array.isArray(row))
+    )
+      throw new ApiError(
+        503,
+        "NATIVE_BILLING_RESPONSE_INVALID",
+        "The native Billing owner statement was invalid.",
+      );
+    return { rows, rowCount: rows.length } as QueryResult;
+  }
+  const affected = record.affected;
+  if (typeof affected !== "number" || !Number.isSafeInteger(affected) || affected < 0)
+    throw new ApiError(
+      503,
+      "NATIVE_BILLING_RESPONSE_INVALID",
+      "The native Billing owner statement was invalid.",
+    );
+  return { rows: [], rowCount: affected } as unknown as QueryResult;
 }
 
 /** pg PoolClient-style caller: fetch the owner SQL, execute in the caller's unit. */
 export async function nativeBillingOwnerQuery(
-  client: { query: (sql: string, values: readonly unknown[]) => Promise<unknown> },
+  client: { query: (sql: string, values: readonly unknown[]) => Promise<QueryResult> },
   kind: string,
   values: readonly unknown[],
   now: number = Date.now(),
-): Promise<any> {
+): Promise<QueryResult> {
   const statement = await nativeBillingOwnerStatement(kind, values, now);
-  return executeNativeQuery(client, statement);
+  return executeNativeQuery<QueryResult>(client, statement);
 }
 
 /** SqlDatabase-style caller: fetch the owner SQL and bind it to a statement. */
@@ -165,7 +257,7 @@ export async function nativeBillingOwnerBind(
   kind: string,
   values: readonly unknown[],
   now: number = Date.now(),
-): Promise<any> {
+): Promise<SqlStatement> {
   const statement = await nativeBillingOwnerStatement(kind, values, now);
   return nativeStatement(db, statement);
 }

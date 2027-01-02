@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('server-only', () => ({}));
-import { pmsPropertyJoinFromSql } from '../../../modules/pms/server/src/adapters/pms-read-tail-r59-sql';
 import { pmsPaymentIdentityUnionSql } from '../../../modules/pms/server/src/adapters/finance-record-sources';
 import { pmsPackageSettlementSources } from '../../../modules/pms/server/src/adapters/package-obligations';
 import { pmsAddonPackageSettlementSources } from '../../../modules/pms/server/src/adapters/addon-package-obligations';
@@ -24,24 +23,21 @@ const SEG_P = 'FROM pms_postings pp JOIN pms_properties p ON p.id=pp.property_id
 const SEG_S = 'FROM pms_sources s JOIN pms_properties p ON p.id=s.property_id';
 
 describe('pms read-tail r59 postings/sources property-join dedupe (family-3)', () => {
-  it('pins the exact HEAD bytes of the package oracles and helper renders', () => {
+  it('pins the exact HEAD bytes of the package oracles and native renders', () => {
     expect(sha256(PKG_POSTINGS), 'pkg postings sha').toBe(PKG_POSTINGS_SHA);
     expect(PKG_POSTINGS.length, 'pkg postings length').toBe(271);
     expect(sha256(PKG_ROOM), 'pkg roomCharges sha').toBe(PKG_ROOM_SHA);
     expect(PKG_ROOM.length, 'pkg roomCharges length').toBe(141);
-    expect(pmsPropertyJoinFromSql('postings')).toBe(SEG_P);
-    expect(pmsPropertyJoinFromSql('sources')).toBe(SEG_S);
+    expect(sha256(pmsPackageSettlementSources.postings)).toBe(PKG_POSTINGS_SHA);
+    expect(sha256(pmsPackageSettlementSources.roomCharges)).toBe(PKG_ROOM_SHA);
   });
 
-  it('declares one closed fail-closed renderer with no caller SQL or write seam', async () => {
-    const shared = await src('adapters/pms-read-tail-r59-sql.ts');
-    expect(count(shared, 'pmsPropertyJoinFromSql')).toBe(1);
-    expect(shared).toContain("type JoinKind = 'postings' | 'sources'");
-    expect(shared).toContain('PMS_RD_R59_JOIN_KIND_REQUIRED');
-    expect((shared.match(/SELECT\b/g) ?? []).length, 'renderer adds no SELECT token').toBe(0);
-    expect(shared).not.toMatch(/INSERT INTO|DELETE FROM|UPDATE\s+\w+\s+SET|FOR\s+UPDATE|FOR\s+SHARE|LOCK\s+TABLE|pg_advisory/i);
-    expect(shared).not.toMatch(/\(\s*\w+\s*:\s*string\s*\)\s*=>/);
-    expect(() => pmsPropertyJoinFromSql('bogus' as never), 'unknown kind fails closed').toThrow('PMS_RD_R59_JOIN_KIND_REQUIRED');
+  it('carries each property-join segment once in the native contract', async () => {
+    const parsed = JSON.parse(await src('adapters/package-obligation-fragments.json')) as Record<string, string>;
+    expect(count(parsed.pmsPackagePostings, SEG_P), 'postings segment once in contract').toBe(1);
+    expect(count(parsed.pmsPackageRoomCharges, SEG_S), 'sources segment once in contract').toBe(1);
+    expect(parsed.pmsPackagePostings).toBe(PKG_POSTINGS);
+    expect(parsed.pmsPackageRoomCharges).toBe(PKG_ROOM);
   });
 
   it('recomposes package and addon renders byte-identically with zero binds', () => {
@@ -75,9 +71,6 @@ describe('pms read-tail r59 postings/sources property-join dedupe (family-3)', (
     expect(addon).toContain('import contract from "./package-obligation-fragments.json" with { type: "json" };');
     expect(addon.split('SELECT ').length - 1, 'addon adapter carries no statement token').toBe(0);
     expect(count(addon, 'pmsPropertyJoinFromSql'), 'addon adapter drops the r59 helper').toBe(0);
-    const helper = await src('adapters/pms-read-tail-r59-sql.ts');
-    expect(count(helper, SEG_P), 'postings segment lives once in helper').toBe(1);
-    expect(count(helper, SEG_S), 'sources segment lives once in helper').toBe(1);
     // The contract carries the six core renders byte-identically; the frozen
     // payments render must equal the r44 identity variant until fam18.
     const parsed = JSON.parse(await src('adapters/package-obligation-fragments.json')) as Record<string, string>;

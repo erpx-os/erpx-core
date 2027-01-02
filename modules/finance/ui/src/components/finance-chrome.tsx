@@ -4,7 +4,7 @@ import { ActionLink as UiActionLink } from "@erpx/platform-ui/components/foundat
 
 import { Button } from "@erpx/platform-ui/components/foundation";
 
-import { usePathname } from "next/navigation";
+import { useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
 import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 import type { ReactNode } from "react";
 import { Settings2, Sparkles } from "lucide-react";
@@ -76,7 +76,7 @@ export function FinanceChrome({
 }: FinanceChromeProps) {
   const actions = !actionsPurpose || financeActionAllowed(purchases, actionsPurpose) ? suppliedActions : undefined;
   const context = useFeatureNavigation();
-  const pathname = usePathname();
+  const pathname = useProductPathname();
   const query = useSearchParams();
   if (!context.financeWorkspaceV2)
     return (

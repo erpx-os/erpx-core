@@ -4,7 +4,7 @@
 //!
 //! Pure projection lives in `domain::current_attachment_actor`;
 //! the current-assignment row read is the application port below,
-//! supplied by composition on the caller's connection. The
+//! supplied by composition bound to the caller's connection. The
 //! synthetic exception (`external_customer` +
 //! `customer_access_binding` + `customer-portal:{target_id}`)
 //! returns the actor unchanged without any assignment read, so
@@ -13,8 +13,11 @@
 //! row (catalogue ∩ row ∩ request permissions; module
 //! intersection) or refused with the retained 404.
 
+pub use crate::adapters::current_attachment_actor::{
+    BoundCurrentAssignment, CurrentAssignmentFactsPort,
+};
 pub use crate::application::current_attachment_actor::{
-    CurrentAssignmentFactsPort, current_attachment_actor,
+    AttachmentActorFuture, CurrentActor, CurrentAssignmentReadPort, current_attachment_actor,
 };
 pub use crate::domain::current_attachment_actor::{
     AttachmentActorView, CurrentAssignmentFacts, current_modules, effective_attachment_actor,

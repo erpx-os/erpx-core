@@ -291,18 +291,17 @@ pub fn legacy_session_cookie(cookie_header: Option<&str>) -> bool {
         return false;
     };
     header.split(';').any(|raw| {
-        let name = raw.trim_start_matches(|ch| ch == ' ' || ch == '\t');
+        let name = raw.trim_start_matches([' ', '\t']);
         legacy_session_name(name)
     })
 }
 
 fn legacy_session_name(name: &str) -> bool {
     for prefix in ["__Secure-better-auth", "better-auth"] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            if rest.starts_with(".session_token") {
+        if let Some(rest) = name.strip_prefix(prefix)
+            && rest.starts_with(".session_token") {
                 return true;
             }
-        }
     }
     if let Some(rest) = name.strip_prefix("erpx-") {
         let slug_len = rest

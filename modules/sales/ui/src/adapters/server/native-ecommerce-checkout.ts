@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 
 /**
@@ -165,7 +165,7 @@ export async function nativeEcommerceCheckoutDetailForPage(
   holdingSlug: string,
   checkoutId: string,
 ): Promise<NativeEcommerceCheckoutDetail> {
-  return nativeEcommerceCheckoutDetailFromHeaders(await headers(), holdingSlug, checkoutId);
+  return nativeEcommerceCheckoutDetailFromHeaders((await currentSession()).requestHeaders, holdingSlug, checkoutId);
 }
 
 async function nativeEcommerceCheckoutDetailFromHeaders(

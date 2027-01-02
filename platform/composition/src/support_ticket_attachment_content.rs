@@ -54,18 +54,32 @@ fn attachment_changed() -> BusinessError {
     )
 }
 
+pub(crate) struct SupportTicketLinkRead<'a, C> {
+    pub(crate) connection: &'a mut PgConnection,
+    pub(crate) current: &'a AuthorizedWorkContext,
+    pub(crate) company: &'a CompanyId,
+    pub(crate) config: &'a SupportTicketAttachmentContentConfiguration,
+    pub(crate) clock: &'a C,
+    pub(crate) link_id: &'a str,
+    pub(crate) variant: ContentVariant,
+    pub(crate) expected_attachment: Option<&'a RecordId>,
+}
+
 /// A committed denial is returned as an inner error. A failed final
 /// authority, source, or audit check aborts the entire outer transaction.
-pub(crate) async fn read_support_ticket_link_content(
-    connection: &mut PgConnection,
-    current: &AuthorizedWorkContext,
-    company: &CompanyId,
-    config: &SupportTicketAttachmentContentConfiguration,
-    clock: &impl Clock,
-    link_id: &str,
-    variant: ContentVariant,
-    expected_attachment: Option<&RecordId>,
+pub(crate) async fn read_support_ticket_link_content<C: Clock>(
+    read: SupportTicketLinkRead<'_, C>,
 ) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    let SupportTicketLinkRead {
+        connection,
+        current,
+        company,
+        config,
+        clock,
+        link_id,
+        variant,
+        expected_attachment,
+    } = read;
     let id = RecordId::new(link_id)?;
     lock_support_ticket_attachment_company_grants(connection, company).await?;
     let Some(witness) = read_private_attachment_source(connection, company, &id)

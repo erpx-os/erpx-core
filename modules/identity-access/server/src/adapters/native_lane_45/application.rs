@@ -16,6 +16,11 @@ pub type SessionListFuture<'a, T> =
 /// only implementation executes real sqlx against the Control `session` table.
 pub trait SessionListRead: Send + Sync {
     fn list_sessions<'a>(&'a self, user_id: &'a str) -> SessionListFuture<'a, Vec<SessionRow>>;
+    fn session_owner<'a>(
+        &'a self,
+        session_id: &'a str,
+        user_id: &'a str,
+    ) -> SessionListFuture<'a, bool>;
 }
 
 /// Closed wire request. It carries no authority: identity comes from
@@ -55,6 +60,13 @@ mod tests {
                     user_agent: None,
                 }])
             })
+        }
+        fn session_owner<'a>(
+            &'a self,
+            _session_id: &'a str,
+            _user_id: &'a str,
+        ) -> SessionListFuture<'a, bool> {
+            Box::pin(async { Ok(true) })
         }
     }
 

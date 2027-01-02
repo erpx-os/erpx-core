@@ -238,7 +238,7 @@ pub async fn inspect_manual_draft_provenance_with_limit(
         .await?
         .ok_or_else(denied)?;
         charge(&mut held, proof.retained_text_bytes(), limit_bytes)?;
-        if proof.result().as_str().len() > 16 * 1024 {
+        if proof.result().as_str().chars().count() > 16 * 1024 {
             return Err(limit());
         }
         let result: Value = serde_json::from_str(proof.result().as_str()).map_err(|_| denied())?;
@@ -377,7 +377,7 @@ pub async fn inspect_manual_draft_provenance_with_limit(
                 proof.retained_text_bytes().saturating_mul(2),
                 limit_bytes,
             )?;
-            if proof.result().as_str().len() > 16 * 1024 {
+            if proof.result().as_str().chars().count() > 16 * 1024 {
                 return Err(limit());
             }
             let result: Value =

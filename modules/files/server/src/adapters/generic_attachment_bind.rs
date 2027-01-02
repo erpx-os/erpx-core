@@ -26,15 +26,16 @@
 //! composition handlers; this executor is the remaining Generic
 //! owner handler behind [`bind_generic_record_in_unit`].
 use crate::adapters::field_visit_bind::{CurrentGenericBindSet, read_generic_bind_set};
-use crate::adapters::finance_attachment_command::execute_on_unit;
+use crate::adapters::finance_attachment_command::bind_finance_attachment;
 use crate::application::attachment_bind_assembly::is_finance_version_target;
-use crate::application::attachment_dispatcher::AttachmentDispatchActor;
+use crate::application::attachment_dispatcher::{
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
 use crate::application::finance_attachment_command::{
     FinanceAttachmentActor, FinanceAttachmentCommand, FinanceAttachmentVersionPort,
 };
 use crate::application::generic_attachment_bind::{
-    GenericBindAuthorizePort, GenericBindResult, GenericBindVersionPort, changed, command_input,
-    require_generic_bind_write,
+    GenericBindResult, changed, command_input, require_generic_bind_write,
 };
 use crate::domain::attachment_command::GenericRecordBindKind;
 use crate::domain::attachment_features::{
@@ -53,6 +54,38 @@ use erpx_workflow_server::public::commands::{
     WorkflowRecordIdentity, WorkflowRequest, validate_key,
 };
 use sqlx::PgConnection;
+use crate::adapters::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
+};
+
+impl<P: AttachmentDispatcherPorts> GenericBindAuthorizePort for P {
+    #[allow(clippy::too_many_arguments)]
+    fn authorize<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        target_type: &'a str,
+        purpose_key: &'a str,
+        target_id: &'a str,
+        operation: Operation,
+        now: i64,
+        catalogue: &'a [&'a str],
+        role_modules: &'a [String],
+    ) -> PgWorkFuture<'a, DispatchedAttachmentScope, BusinessError> {
+        Box::pin(authorize_attachment_target(
+            c,
+            self,
+            actor,
+            target_type,
+            purpose_key,
+            target_id,
+            operation,
+            now,
+            catalogue,
+            role_modules,
+        ))
+    }
+}
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -365,6 +398,11 @@ where
                 company_id: actor.company_id.clone(),
                 role: actor.role.clone(),
                 scope_kind: actor.scope_kind.clone(),
+                permissions: catalogue
+                    .iter()
+                    .filter(|id| actor.permissions.iter().any(|value| value == *id))
+                    .map(|id| (*id).to_owned())
+                    .collect(),
             };
             let command = FinanceAttachmentCommand {
                 actor: &finance_actor,
@@ -376,9 +414,7 @@ where
                 link_ids: &link_ids,
                 now,
             };
-            let bound = execute_on_unit(connection, finance, &command)
-                .await
-                .map_err(PgTransactionError::from)?;
+            let bound = bind_finance_attachment(connection, finance, &command).await?;
             if bound.set_id != set.id || bound.version != next_version {
                 return Err(changed_error());
             }
@@ -451,6 +487,125 @@ where
     })
 }
 
+/// Target authorization for one generic bind (retained
+/// `authorizeTarget`): policy-registry purpose/permission checks,
+/// current assignment scope, and owning-record existence/version.
+/// Composition supplies the dispatcher facts ports; the blanket
+/// impl makes every `AttachmentDispatcherPorts` composition an
+/// authorize port without a second trait to implement.
+pub trait GenericBindAuthorizePort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn authorize<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        target_type: &'a str,
+        purpose_key: &'a str,
+        target_id: &'a str,
+        operation: Operation,
+        now: i64,
+        catalogue: &'a [&'a str],
+        role_modules: &'a [String],
+    ) -> PgWorkFuture<'a, DispatchedAttachmentScope, BusinessError>;
+}
+
+/// Owner version guard/step execution for generic record binds
+/// (retained `ownerVersionGuard` / `ownerVersionStep` chain).
+/// Every method borrows the caller's connection inside its
+/// serializable unit. `assert_version` is the atomic freshness
+/// guard evaluated after preparation; `bump_version` is the single
+/// record version step (skipped for publication sources, whose
+/// owner version never changes); `retain_version` re-verifies the
+/// stepped version after the Files writes commit in-unit. An
+/// implementation must fail closed on a target type it does not
+/// own instead of no-oping.
+pub trait GenericBindVersionPort: Send + Sync {
+    fn assert_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        expected_version: i64,
+        command_id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn bump_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        expected_version: i64,
+        next_version: i64,
+        now: i64,
+        command_id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+
+    fn retain_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        version: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+}
+
+fn guard_unavailable() -> BusinessError {
+    BusinessError::invalid(
+        "ATTACHMENT_TARGET_UNSUPPORTED",
+        "This file target has no atomic version guard.",
+    )
+}
+
+fn step_unavailable() -> BusinessError {
+    BusinessError::invalid(
+        "RECORD_ATTACHMENT_BIND_UNSUPPORTED",
+        "This record does not support standalone document binding.",
+    )
+}
+
+/// Fail-closed version port for unbound compositions. The codes
+/// mirror the retained terminal refusals when a target has no
+/// atomic version guard / standalone record bind step.
+pub struct NoGenericBindVersionPort;
+
+impl GenericBindVersionPort for NoGenericBindVersionPort {
+    fn assert_version<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a AttachmentDispatchActor,
+        _: &'a FieldBindSet,
+        _: i64,
+        _: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(guard_unavailable().into()) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bump_version<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a AttachmentDispatchActor,
+        _: &'a FieldBindSet,
+        _: i64,
+        _: i64,
+        _: i64,
+        _: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(step_unavailable().into()) })
+    }
+
+    fn retain_version<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a AttachmentDispatchActor,
+        _: &'a FieldBindSet,
+        _: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(guard_unavailable().into()) })
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../../../tests/support/rust-postgres.rs"]
 mod fixture;
@@ -458,10 +613,31 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::finance_attachment_command::FinanceVersionStep;
+
+    #[test]
+    fn unbound_version_port_fails_closed_with_retained_terminals() {
+        // The fail-closed port carries the exact retained codes and
+        // messages; a bound composition replaces it per family.
+        assert_eq!(guard_unavailable().code, "ATTACHMENT_TARGET_UNSUPPORTED");
+        assert_eq!(
+            guard_unavailable().message,
+            "This file target has no atomic version guard."
+        );
+        assert_eq!(guard_unavailable().kind, FailureKind::InvalidInput);
+        assert_eq!(
+            step_unavailable().code,
+            "RECORD_ATTACHMENT_BIND_UNSUPPORTED"
+        );
+        assert_eq!(
+            step_unavailable().message,
+            "This record does not support standalone document binding."
+        );
+        assert_eq!(step_unavailable().kind, FailureKind::InvalidInput);
+    }
+    use crate::application::finance_attachment_command::{BumpVersion, FinanceVersionStep};
     use erpx_platform_runtime_server::public::postgres::{
-        DatabasePool, MigrationTrack, PgUnitOfWork, PgWorkFuture, TransactionOptions,
-        load_migrations, migrate_database,
+        DatabasePool, MigrationTrack, PersistenceError, PgUnitOfWork, PgWorkFuture,
+        TransactionOptions, load_migrations, migrate_database,
     };
     use erpx_platform_shared_server::public::{AssignmentId, RecordId, TimestampMillis, UserId};
     use erpx_workflow_server::public::commands::CommandDisposition;
@@ -567,6 +743,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct StubFinance {
         calls: Arc<Mutex<Vec<&'static str>>>,
+        permissions: Arc<Mutex<Vec<String>>>,
+        bump_error: Arc<Mutex<Option<Error>>>,
     }
 
     impl FinanceAttachmentVersionPort for StubFinance {
@@ -584,25 +762,25 @@ mod tests {
             })
         }
 
-        #[allow(clippy::too_many_arguments)]
         fn bump_version<'a>(
             &'a self,
             _: &'a mut PgConnection,
-            _: &'a FinanceAttachmentActor,
+            actor: &'a FinanceAttachmentActor,
             command: &'a CommandKey,
-            target_type: &'a str,
-            target_id: &'a str,
-            expected_version: i64,
-            _: i64,
+            call: BumpVersion<'a>,
         ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
             let _ = command;
             Box::pin(async move {
+                *self.permissions.lock().unwrap() = actor.permissions.clone();
                 self.calls.lock().unwrap().push("bump");
+                if let Some(error) = self.bump_error.lock().unwrap().take() {
+                    return Err(error);
+                }
                 Ok(FinanceVersionStep {
-                    target_type: target_type.to_owned(),
-                    target_id: target_id.to_owned(),
+                    target_type: call.target_type.to_owned(),
+                    target_id: call.target_id.to_owned(),
                     changed: true,
-                    version: expected_version + 1,
+                    version: call.expected_version + 1,
                 })
             })
         }
@@ -685,6 +863,10 @@ mod tests {
             assignment_scope: "holding".into(),
             scope_kind: "holding".into(),
             person_user_ids: vec!["actor".into()],
+            session_id: "session-1".into(),
+            branch_slug: None,
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
         }
     }
 
@@ -1034,7 +1216,11 @@ mod tests {
             .await;
             let authorize = StubAuthorize::default();
             let versions = StubVersions::default();
-            let finance = StubFinance::default();
+            let finance = StubFinance {
+                calls: authorize.calls.clone(),
+                permissions: Arc::new(Mutex::new(Vec::new())),
+                bump_error: Arc::new(Mutex::new(None)),
+            };
             let financed = {
                 let authorize = authorize.clone();
                 let versions = versions.clone();
@@ -1058,11 +1244,14 @@ mod tests {
             }
             .unwrap();
             assert_eq!(financed.version, 4);
-            assert_eq!(authorize.calls.lock().unwrap().as_slice(), ["bind"]);
+            assert_eq!(
+                authorize.calls.lock().unwrap().as_slice(),
+                ["bind", "assert", "bump"]
+            );
             assert!(versions.calls.lock().unwrap().is_empty());
             assert_eq!(
-                finance.calls.lock().unwrap().as_slice(),
-                ["assert", "bump"]
+                finance.permissions.lock().unwrap().as_slice(),
+                ["records.write"]
             );
             let finance_state: String =
                 sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id=$1")
@@ -1378,6 +1567,99 @@ mod tests {
                 finance.calls.lock().unwrap().as_slice(),
                 ["assert", "bump"]
             );
+
+            let retry_set = seed(
+                &mut connection,
+                "fin-retry",
+                "supplier_bill",
+                "bill-3",
+                "invoice_document",
+                "record",
+                1,
+            )
+            .await;
+            let retry_finance = StubFinance {
+                bump_error: Arc::new(Mutex::new(Some(PgTransactionError::Persistence(
+                    PersistenceError::serialization_failure("FINANCE_BUMP_SERIALIZATION"),
+                )))),
+                ..StubFinance::default()
+            };
+            let retry_result = {
+                let finance = retry_finance.clone();
+                let set_id = retry_set.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call(
+                            c,
+                            &StubAuthorize::default(),
+                            &StubVersions::default(),
+                            &finance,
+                            &set_id,
+                            "generic-bind-key-0006",
+                            3,
+                        )
+                        .await
+                    })
+                })
+                .await
+            };
+            assert!(matches!(
+                &retry_result,
+                Err(PgTransactionError::Persistence(error))
+                    if error.retryable() && error.code == "FINANCE_BUMP_SERIALIZATION"
+            ));
+            assert_eq!(
+                retry_finance.calls.lock().unwrap().as_slice(),
+                ["assert", "bump"]
+            );
+            let retry_state: String =
+                sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id=$1")
+                    .bind(&retry_set)
+                    .fetch_one(pool.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(retry_state, "draft");
+
+            let denied_set = seed(
+                &mut connection,
+                "fin-denied",
+                "supplier_bill",
+                "bill-4",
+                "invoice_document",
+                "record",
+                1,
+            )
+            .await;
+            let denied_finance = StubFinance {
+                bump_error: Arc::new(Mutex::new(Some(PgTransactionError::Business(
+                    BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PERMISSION_REQUIRED",
+                        "Your selected role does not grant this permission.",
+                    ),
+                )))),
+                ..StubFinance::default()
+            };
+            let denied_result = {
+                let finance = denied_finance.clone();
+                let set_id = denied_set.clone();
+                run(&pool, move |c| {
+                    Box::pin(async move {
+                        call(
+                            c,
+                            &StubAuthorize::default(),
+                            &StubVersions::default(),
+                            &finance,
+                            &set_id,
+                            "generic-bind-key-0007",
+                            3,
+                        )
+                        .await
+                    })
+                })
+                .await
+            };
+            assert_eq!(error_code(&denied_result), "PERMISSION_REQUIRED");
         })
         .await;
     }

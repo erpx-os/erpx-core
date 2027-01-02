@@ -2,7 +2,6 @@ import 'server-only';
 import { Agent, request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { SqlDatabase } from '@erpx/platform-runtime-server/public/runtime/types';
-import { executeNativePlan } from '@erpx/platform-runtime-server/public/native-plan';
 
 /**
  * Native Commercial wave2 grant-save transport. It is a thin private fetch
@@ -174,6 +173,7 @@ export async function nativeGrantSave(
     'content-type': 'application/json',
     'idempotency-key': fields.idempotencyKey,
     'x-erpx-context-user': fields.actorId,
+    'x-erpx-context-company': fields.companyId,
   });
   const body = JSON.stringify({
     companyId: fields.companyId,
@@ -192,39 +192,7 @@ export async function nativeGrantSave(
     beforeJson: fields.beforeJson,
     afterJson: fields.afterJson,
   });
-  if (database) {
-    let plannedResponse: { status: number; value: unknown };
-    try {
-      plannedResponse = await post(
-        new URL(`/api/v1/holdings/${encodeURIComponent(cfg.holdingSlug)}/commercial/grant-save-plan`, cfg.base),
-        Object.fromEntries(headers.entries()),
-        body,
-        cfg.timeoutMs,
-      );
-    } catch {
-      throw new NativeCommercialWave2Error('COMMERCIAL_WAVE2_UNAVAILABLE', 503, 'The native Commercial grant service is unavailable.');
-    }
-    const plannedValue = plannedResponse.value;
-    if (plannedResponse.status !== 200) {
-      const error = isRecord(plannedValue) && isRecord(plannedValue.error) ? plannedValue.error : {};
-      throw new NativeCommercialWave2Error(
-        typeof error.code === 'string' ? error.code : 'COMMERCIAL_GRANT_SAVE_FAILED',
-        plannedResponse.status,
-        typeof error.message === 'string' ? error.message : 'The Company package grant could not be saved.',
-      );
-    }
-    const data = isRecord(plannedValue) && isRecord(plannedValue.data) ? plannedValue.data : null;
-    const result = data && isRecord(data.result) ? data.result : null;
-    const statements = data && Array.isArray(data.statements) ? data.statements : null;
-    if (!result || !statements)
-      throw new NativeCommercialWave2Error('COMMERCIAL_WAVE2_RESPONSE_INVALID', 503, 'The native Commercial grant acknowledgement was invalid.');
-    const planned = statements.map(statement => isRecord(statement) && typeof statement.sql === 'string' && Array.isArray(statement.values)
-      ? { sql: statement.sql, values: statement.values } : null);
-    if (planned.some(item => item === null))
-      throw new NativeCommercialWave2Error('COMMERCIAL_WAVE2_RESPONSE_INVALID', 503, 'The native Commercial grant acknowledgement was invalid.');
-    await executeNativePlan(database, planned as Readonly<{ sql: string; values: readonly unknown[] }>[]);
-    return grantReceipt({ data: result });
-  }
+  void database;
   let response: { status: number; value: unknown };
   try {
     response = await post(

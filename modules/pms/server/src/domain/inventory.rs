@@ -237,7 +237,7 @@ pub struct PmsItemSaveInput {
 /// [`PmsInventoryCommand::operation`].
 #[derive(Clone, Debug)]
 pub enum PmsInventoryInput {
-    RateSave(PmsRateSaveInput),
+    RateSave(Box<PmsRateSaveInput>),
     RateCalendar(PmsRateCalendarInput),
     ItemSave(PmsItemSaveInput),
 }
@@ -820,7 +820,7 @@ pub fn plan_inventory(
             .branch_id
             .as_ref()
             .is_some_and(|branch| branch != &facts.property.branch_id)
-        || facts.property.business_date.len() != 10
+        || facts.property.business_date.chars().count() != 10
         || parse_date(&facts.property.business_date).is_none()
         || facts.property.version < 1
     {
@@ -929,21 +929,19 @@ pub fn plan_inventory(
                     let stored = record.data.as_object().ok_or_else(record_invalid)?.clone();
                     let calendar = stored_calendar(&record)?;
                     let mut data = build_data(Some(id));
-                    if child_bands.is_none() {
-                        if let Some(value) = stored.get("childBands") {
+                    if child_bands.is_none()
+                        && let Some(value) = stored.get("childBands") {
                             check_stored_child_bands(value)?;
                             data.insert("childBands".into(), value.clone());
                         }
-                    }
                     if stored.contains_key("calendar") {
                         data.insert("calendar".into(), calendar_value(&calendar));
                     }
-                    if collection.is_none() {
-                        if let Some(value) = stored.get("collection") {
+                    if collection.is_none()
+                        && let Some(value) = stored.get("collection") {
                             check_stored_collection(value)?;
                             data.insert("collection".into(), value.clone());
                         }
-                    }
                     record.data = serde_json::Value::Object(data);
                     touch(&mut record, now);
                     plan.result.id = record.id.clone();
@@ -1177,7 +1175,7 @@ mod tests {
     fn rate_save_command(id: Option<&str>) -> PmsInventoryCommand {
         command(
             PmsInventoryOperation::RateSave,
-            PmsInventoryInput::RateSave(rate_input(id)),
+            PmsInventoryInput::RateSave(Box::new(rate_input(id))),
         )
     }
 
@@ -1235,7 +1233,7 @@ mod tests {
             &facts,
             &command(
                 PmsInventoryOperation::RateSave,
-                PmsInventoryInput::RateSave(input),
+                PmsInventoryInput::RateSave(Box::new(input)),
             ),
             NOW,
         )
@@ -1268,7 +1266,7 @@ mod tests {
             &facts(),
             &command(
                 PmsInventoryOperation::RateSave,
-                PmsInventoryInput::RateSave(input),
+                PmsInventoryInput::RateSave(Box::new(input)),
             ),
             NOW,
         )
@@ -1383,7 +1381,7 @@ mod tests {
         assert!(
             command(
                 PmsInventoryOperation::RateSave,
-                PmsInventoryInput::RateSave(reversed),
+                PmsInventoryInput::RateSave(Box::new(reversed)),
             )
             .validate()
             .is_ok()
@@ -1396,7 +1394,7 @@ mod tests {
             &facts(),
             &command(
                 PmsInventoryOperation::RateSave,
-                PmsInventoryInput::RateSave(bad_period),
+                PmsInventoryInput::RateSave(Box::new(bad_period)),
             ),
             NOW,
         )
@@ -1465,7 +1463,7 @@ mod tests {
     fn rate_save_with(input: PmsRateSaveInput) -> PmsInventoryCommand {
         command(
             PmsInventoryOperation::RateSave,
-            PmsInventoryInput::RateSave(input),
+            PmsInventoryInput::RateSave(Box::new(input)),
         )
     }
 }

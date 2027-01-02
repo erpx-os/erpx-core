@@ -55,7 +55,12 @@ export function nativeFileObservation(file: string, ceiling: number) {
 function beneath(parent: string, child: string) { const path = relative(parent, child); return path === '' || (!path.startsWith('..') && !isAbsolute(path)); }
 function probe(command: string, argv: string[], environment: NodeJS.ProcessEnv, root: string): string {
   try { return execFileSync(command, argv, { cwd: root, env: environment, encoding: 'utf8', timeout: 15_000, maxBuffer: 128 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
-  catch { throw Error('NATIVE_WORKER_TOOL_PROBE_FAILED'); }
+  catch (error) {
+    const probeName = argv[0] === '-vV' ? 'rustc' : argv[0] === '--version' ? 'cargo' : argv[0] === '--dynamic' ? 'readelf' : 'pkg-config';
+    const failure = error as { status?: number; signal?: string; code?: string };
+    const reason = failure.status ?? failure.signal ?? failure.code ?? 'unknown';
+    throw Error(`NATIVE_WORKER_TOOL_PROBE_FAILED:${probeName}:${argv[0]}:${reason}`);
+  }
 }
 export function inspectNativeWorkerPrerequisites(environment: NodeJS.ProcessEnv = process.env, root = resolve('.')) {
   if (!['darwin', 'linux'].includes(process.platform) || !['arm64', 'x64'].includes(process.arch)) throw Error('NATIVE_WORKER_PLATFORM_UNSUPPORTED');

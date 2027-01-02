@@ -25,10 +25,8 @@ pub trait BillingEnrollmentCommandRepository: Send {
     type Error: From<BusinessError> + Send;
 
     fn digest<'a>(&'a mut self, value: &'a str) -> BillingFuture<'a, String, Self::Error>;
-    fn lock_holding<'a>(
-        &'a mut self,
-        holding: &'a HoldingId,
-    ) -> BillingFuture<'a, (), Self::Error>;
+    fn lock_holding<'a>(&'a mut self, holding: &'a HoldingId)
+    -> BillingFuture<'a, (), Self::Error>;
     fn lock_command<'a>(&'a mut self, key: &'a str) -> BillingFuture<'a, (), Self::Error>;
     fn receipt<'a>(
         &'a mut self,
@@ -119,18 +117,33 @@ async fn prelude<R: BillingEnrollmentCommandRepository>(
     Ok(None)
 }
 
+struct FinishFacts<'a> {
+    actor: &'a BillingActor,
+    target: &'a HoldingId,
+    key: &'a str,
+    expected_version: i64,
+    action: &'a str,
+    reason: &'a str,
+    details: &'a str,
+    request_hash: &'a str,
+    now: TimestampMillis,
+}
+
 async fn finish<R: BillingEnrollmentCommandRepository>(
     repository: &mut R,
-    actor: &BillingActor,
-    target: &HoldingId,
-    key: &str,
-    expected_version: i64,
-    action: &'static str,
-    reason: &str,
-    details: &str,
-    request_hash: &str,
-    now: TimestampMillis,
+    facts: FinishFacts<'_>,
 ) -> Result<CommandReceipt, R::Error> {
+    let FinishFacts {
+        actor,
+        target,
+        key,
+        expected_version,
+        action,
+        reason,
+        details,
+        request_hash,
+        now,
+    } = facts;
     let version = repository
         .increment_account_version(target, expected_version)
         .await?
@@ -221,15 +234,17 @@ pub async fn execute_enrollment_command<R: BillingEnrollmentCommandRepository>(
     }
     finish(
         repository,
-        actor,
-        target,
-        command.key().as_str(),
-        command.expected_version(),
-        command.action(),
-        js_trim(command.reason()),
-        &command.details(),
-        &request_hash,
-        now,
+        FinishFacts {
+            actor,
+            target,
+            key: command.key().as_str(),
+            expected_version: command.expected_version(),
+            action: command.action(),
+            reason: js_trim(command.reason()),
+            details: &command.details(),
+            request_hash: &request_hash,
+            now,
+        },
     )
     .await
 }

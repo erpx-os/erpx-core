@@ -9,7 +9,7 @@ use crate::application::sales_service_products::{
 };
 use crate::domain::sales_service_products::{SalesServiceProductRow, source_invalid};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CompanyId};
 use sqlx::{Connection, PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
@@ -88,6 +88,7 @@ impl SalesServiceProductReadRepository for PgSalesServiceProductRead<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_shared_server::public::FailureKind;
 
     #[test]
     fn list_sql_pins_company_and_service_scope() {

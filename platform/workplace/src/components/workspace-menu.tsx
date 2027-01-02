@@ -7,7 +7,7 @@ import { Button } from "@erpx/platform-ui/components/foundation";
 import { useHydrated } from "@erpx/platform-ui/components/use-hydrated";
 import { useRef, useState, type MouseEvent } from "react";
 import Link from "@erpx/platform-workplace/components/workspace-link";
-import { usePathname } from "next/navigation";
+import { useWorkspacePathname } from "./product-link-context";
 import { Building2, ChevronDown, Network, ShieldCheck } from "lucide-react";
 import { Dialog } from "@erpx/platform-ui/components/dialog";
 import { workFetch } from "@erpx/work-projection-ui/lib/work-fetch";
@@ -54,7 +54,7 @@ export function WorkspaceMenu({ appearance = "legacy",
   onDismiss?: () => void;
 }) & { appearance?: UiAppearance }) {
   const ready = useHydrated();
-  const pathname = usePathname();
+  const pathname = useWorkspacePathname();
   const [open, setOpen] = useState(defaultOpen);
   const [pendingCompany, setPendingCompany] = useState("");
   const [error, setError] = useState("");

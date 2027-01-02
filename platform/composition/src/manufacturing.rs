@@ -9,7 +9,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -17,10 +17,18 @@ use erpx_identity_access_server::public::{
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_manufacturing_server::public::bom::{
-    BomActor, BomReadRepository, BomRegister, PgBomRead, bom_register,
+    BomActor, PgBomRead, bom_register,
 };
 use erpx_manufacturing_server::public::bom_http::{
     BomHttpBackend, BomHttpFuture, BomHttpRequest, BomHttpResponse,
+};
+use erpx_manufacturing_server::public::planning_release::PgPlanningReleaseFactory;
+use erpx_manufacturing_server::public::production_order_read::{
+    PgProductionOrderRead, production_order, production_orders,
+};
+use erpx_manufacturing_server::public::production_order_read_http::{
+    ProductionOrderReadHttpBackend, ProductionOrderReadHttpFuture,
+    ProductionOrderReadHttpRequest, ProductionOrderReadHttpResponse,
 };
 use erpx_manufacturing_server::public::specification::{
     CreateRequest as SpecificationCreateRequest, PgSpecificationCommands, ReviewAction,
@@ -29,12 +37,11 @@ use erpx_manufacturing_server::public::specification::{
     SpecificationHttpResponse, create_specification, review_specification,
 };
 use erpx_planning_server::public::planning::{
-    PgPlanningWorkspaceRead, PlanningActor, PlanningWorkspace, PlanningWorkspaceRepository,
-    planning_workspace,
+    PgPlanningWorkspaceRead, PlanningActor, planning_workspace,
 };
 use erpx_planning_server::public::planning_command_http::{
     PlanningCommandHttpBackend, PlanningCommandHttpCommand, PlanningCommandHttpFuture,
-    PlanningCommandHttpRequest, PlanningCommandHttpResponse, PlanningCommandHttpTarget,
+    PlanningCommandHttpRequest, PlanningCommandHttpResponse,
 };
 use erpx_planning_server::public::planning_http::{
     PlanningHttpBackend, PlanningHttpFuture, PlanningHttpRequest, PlanningHttpResponse,
@@ -46,13 +53,10 @@ use erpx_planning_server::public::scenario::{
     CalculateRequest, CancelRequest, PgPlanningScenarios, ReviewRequest, calculate_scenario,
     cancel_scenario, review_recommendation,
 };
-use erpx_planning_server::public::scenario::{
-    ManufacturingOrderPlan, PlanningReleaseFactory, PlanningReleasePort, ReleaseFuture,
-};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -323,6 +327,97 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingService<C> {
             .await
     }
 
+    pub async fn production_orders<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+    ) -> Result<ProductionOrderReadHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::bom_access(),
+                ManufacturingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let actor = bom_actor(current)?;
+                        let mut repository = PgProductionOrderRead::new(connection);
+                        let rows = production_orders(&actor, &mut repository, clock.now()).await?;
+                        let data = serde_json::to_value(rows).map_err(|_| unavailable())?;
+                        Ok(ProductionOrderReadHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn production_order<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        order_id: String,
+    ) -> Result<ProductionOrderReadHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::bom_access(),
+                ManufacturingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let order_id = order_id.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let actor = bom_actor(current)?;
+                        let mut repository = PgProductionOrderRead::new(connection);
+                        let row = production_order(&actor, &mut repository, &order_id, clock.now())
+                            .await?;
+                        let data = serde_json::to_value(row).map_err(|_| unavailable())?;
+                        Ok(ProductionOrderReadHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     pub async fn planning_command<Input>(
         &self,
         host: &str,
@@ -442,7 +537,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingService<C> {
                                             "Use one unambiguous Planning command.",
                                         ))
                                     })?;
-                                let factory = PlanningReleaseFactoryImpl;
+                                let factory = PgPlanningReleaseFactory;
                                 let mut ports =
                                     PgPlanningScenarios::with_release(connection, &factory);
                                 review_recommendation(
@@ -756,61 +851,6 @@ async fn complete_specification_purchase(
     Ok(())
 }
 
-struct PlanningReleasePortImpl<'a> {
-    connection: &'a mut PgConnection,
-}
-
-impl PlanningReleasePort for PlanningReleasePortImpl<'_> {
-    fn release<'a>(&'a mut self, plan: &'a ManufacturingOrderPlan) -> ReleaseFuture<'a, ()> {
-        Box::pin(async move {
-            sqlx::query(
-                "INSERT INTO manufacturing_orders(id,company_id,branch_id,warehouse_id,recommendation_id,specification_id,specification_version,planned_quantity_milli,status,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,$10,$10)",
-            )
-            .bind(&plan.order_id)
-            .bind(&plan.company_id)
-            .bind(&plan.branch_id)
-            .bind(&plan.warehouse_id)
-            .bind(&plan.recommendation_id)
-            .bind(&plan.specification_id)
-            .bind(plan.specification_version)
-            .bind(plan.planned_quantity_milli)
-            .bind(&plan.user_id)
-            .bind(plan.now)
-            .execute(&mut *self.connection)
-            .await
-            .map_err(|_| BusinessError::new(
-                FailureKind::Unavailable,
-                "PLANNING_RELEASE_UNAVAILABLE",
-                "The manufacturing release could not be recorded.",
-            ))?;
-            sqlx::query(
-                "INSERT INTO manufacturing_order_events VALUES($1,$2,1,'release',$3,$4,'planned','{}',$5)",
-            )
-            .bind(&plan.event_id)
-            .bind(&plan.order_id)
-            .bind(&plan.user_id)
-            .bind(&plan.reason)
-            .bind(plan.now)
-            .execute(&mut *self.connection)
-            .await
-            .map_err(|_| BusinessError::new(
-                FailureKind::Unavailable,
-                "PLANNING_RELEASE_UNAVAILABLE",
-                "The manufacturing release could not be recorded.",
-            ))?;
-            Ok(())
-        })
-    }
-}
-
-struct PlanningReleaseFactoryImpl;
-
-impl PlanningReleaseFactory for PlanningReleaseFactoryImpl {
-    fn create<'a>(&'a self, connection: &'a mut PgConnection) -> Box<dyn PlanningReleasePort + 'a> {
-        Box::new(PlanningReleasePortImpl { connection })
-    }
-}
-
 pub struct ManufacturingBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
@@ -833,7 +873,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingBackend<C> {
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -841,13 +881,7 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -858,9 +892,9 @@ impl<C: Clock + Send + Sync + 'static> PlanningCommandHttpBackend for Manufactur
         request: PlanningCommandHttpRequest<'a>,
     ) -> PlanningCommandHttpFuture<'a, PlanningCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
             self.service
-                .planning_command(request.host, proof, move || Ok(selection), request.command)
+                .planning_command(request.host, proof, move || captured.resolve(), request.command)
                 .await
                 .map_err(business)
         })
@@ -870,9 +904,50 @@ impl<C: Clock + Send + Sync + 'static> PlanningCommandHttpBackend for Manufactur
 impl<C: Clock + Send + Sync + 'static> BomHttpBackend for ManufacturingBackend<C> {
     fn read<'a>(&'a self, request: BomHttpRequest<'a>) -> BomHttpFuture<'a, BomHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             self.service
-                .bom(request.host, proof, move || Ok(selection))
+                .bom(request.host, proof, move || captured.resolve_read(company.clone()))
+                .await
+                .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> ProductionOrderReadHttpBackend for ManufacturingBackend<C> {
+    fn list<'a>(
+        &'a self,
+        request: ProductionOrderReadHttpRequest<'a>,
+    ) -> ProductionOrderReadHttpFuture<'a, ProductionOrderReadHttpResponse> {
+        Box::pin(async move {
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
+            self.service
+                .production_orders(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        request: ProductionOrderReadHttpRequest<'a>,
+        order_id: &'a str,
+    ) -> ProductionOrderReadHttpFuture<'a, ProductionOrderReadHttpResponse> {
+        Box::pin(async move {
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
+            self.service
+                .production_order(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                    order_id.to_owned(),
+                )
                 .await
                 .map_err(business)
         })
@@ -885,9 +960,14 @@ impl<C: Clock + Send + Sync + 'static> SpecificationHttpBackend for Manufacturin
         request: SpecificationHttpRequest<'a>,
     ) -> SpecificationHttpFuture<'a, SpecificationHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
             self.service
-                .specification_command(request.host, proof, move || Ok(selection), request.command)
+                .specification_command(
+                    request.host,
+                    proof,
+                    move || captured.resolve(),
+                    request.command,
+                )
                 .await
                 .map_err(business)
         })
@@ -900,9 +980,14 @@ impl<C: Clock + Send + Sync + 'static> PlanningHttpBackend for ManufacturingBack
         request: PlanningHttpRequest<'a>,
     ) -> PlanningHttpFuture<'a, PlanningHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, captured) = self.context(request.headers)?;
+            let company = self.service.company().clone();
             self.service
-                .planning(request.host, proof, move || Ok(selection))
+                .planning(
+                    request.host,
+                    proof,
+                    move || captured.resolve_read(company.clone()),
+                )
                 .await
                 .map_err(business)
         })
@@ -934,7 +1019,7 @@ pub type ManufacturingPlanningBackend<C> = ManufacturingBackend<C>;
 pub struct ProductionRootBackendImpl<C> {
     manufacturing: Arc<ManufacturingBackend<C>>,
     order_router: axum::Router,
-    wave3: Arc<crate::manufacturing_wave3::ManufacturingProfileBackend<C>>,
+    wave3: Arc<crate::manufacturing_owner_writes::ManufacturingProfileBackend<C>>,
     orders: Arc<erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend>,
 }
 
@@ -942,7 +1027,7 @@ impl<C> ProductionRootBackendImpl<C> {
     pub fn new(
         manufacturing: Arc<ManufacturingBackend<C>>,
         order_router: axum::Router,
-        wave3: Arc<crate::manufacturing_wave3::ManufacturingProfileBackend<C>>,
+        wave3: Arc<crate::manufacturing_owner_writes::ManufacturingProfileBackend<C>>,
         orders: Arc<erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend>,
     ) -> Self {
         Self {

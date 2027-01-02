@@ -11,9 +11,10 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use erpx_workflow_server::public::staff_approval::{
-    DecisionOverride, OpenStaffApproval, StaffApprovalStep, StaffApprovalView, StaffDecision,
-    close_staff_approvals, open_staff_approval, prepare_staff_decision,
-    prepare_staff_decision_override, prepare_staff_decision_with_evidence, staff_approval_view,
+    CloseStaffApprovals, DecisionOverride, OpenStaffApproval, PrepareStaffDecision,
+    StaffApprovalStep, StaffApprovalView, StaffDecision, ViewStaffApproval, close_staff_approvals,
+    open_staff_approval, prepare_staff_decision, prepare_staff_decision_override,
+    prepare_staff_decision_with_evidence, staff_approval_view,
 };
 
 type Error = PgTransactionError<BusinessError>;
@@ -56,11 +57,31 @@ async fn setup(pool: &DatabasePool) {
         .await
         .unwrap();
     sqlx::raw_sql(
-        "INSERT INTO hr_people\
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+         ('*','staff_approval_actor','Staff approval actor',false,1,'active');\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+         ('*','staff_approval_actor',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','system',0);\
+         INSERT INTO hr_people\
          (id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
          ('person-alice','alice','company','Alice Approver','TH','active',1,'system',1,1),\
          ('person-bob','bob','company','Bob Reviewer','TH','active',1,'system',1,1),\
-         ('person-carol','carol','company','Carol Reviewer','TH','active',1,'system',1,1);",
+         ('person-carol','carol','company','Carol Reviewer','TH','active',1,'system',1,1),\
+         ('person-requester','requester','company','Requester','TH','active',1,'system',1,1),\
+         ('person-assignee','assignee','company','Assignee','TH','active',1,'system',1,1);\
+         INSERT INTO hr_engagements\
+         (id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
+         ('engagement-alice','person-alice','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-bob','person-bob','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-carol','person-carol','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-requester','person-requester','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-assignee','person-assignee','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1);\
+         INSERT INTO assignments\
+         (id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+         ('assignment-alice','alice','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-bob','bob','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-carol','carol','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-requester','requester','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-assignee','assignee','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL);",
     )
     .execute(pool.raw())
     .await
@@ -117,10 +138,16 @@ async fn view(
             let role = role.clone();
             let task = task.clone();
             Box::pin(async move {
-                Ok(
-                    staff_approval_view(c, "company", &user, "assignment", &role, &task, 100)
-                        .await?,
+                Ok(staff_approval_view(
+                    c,
+                    ViewStaffApproval {
+                        company_id: "company",
+                        user_id: &user,
+                        role: &role,
+                        task_id: &task,
+                    },
                 )
+                .await?)
             })
         })
         .await
@@ -149,16 +176,17 @@ async fn decide(
             Box::pin(async move {
                 Ok(prepare_staff_decision(
                     c,
-                    "company",
-                    &user,
-                    "assignment",
-                    "admin",
-                    &key,
-                    &task,
-                    approve,
-                    &note,
-                    version,
-                    200,
+                    PrepareStaffDecision {
+                        company_id: "company",
+                        user_id: &user,
+                        role: "admin",
+                        key: &key,
+                        task_id: &task,
+                        approve,
+                        note: &note,
+                        expected_version: version,
+                        now: 200,
+                    },
                 )
                 .await?)
             })
@@ -184,13 +212,15 @@ async fn close(
             Box::pin(async move {
                 Ok(close_staff_approvals(
                     c,
-                    "company",
-                    &key,
-                    &task,
-                    "requester",
-                    &reason,
-                    version,
-                    300,
+                    CloseStaffApprovals {
+                        company_id: "company",
+                        key: &key,
+                        task_id: &task,
+                        user_id: "requester",
+                        reason: &reason,
+                        expected_version: version,
+                        now: 300,
+                    },
                 )
                 .await?)
             })
@@ -298,8 +328,7 @@ async fn open_view_decide_order_reaches_final_and_replays_idempotently() {
             "task-1",
         )
         .await
-        .err()
-        .expect("expected an idempotency failure");
+        .expect_err("expected an idempotency failure");
         assert_eq!(business(conflicting).code, "IDEMPOTENCY_CONFLICT");
         let decisions: i64 =
             sqlx::query_scalar("SELECT count(*) FROM approval_decisions WHERE instance_id=$1")
@@ -341,8 +370,7 @@ async fn reject_pool_self_approval_and_reason_policy_refusals_leave_no_decision(
         assert!(pool_view.can_decide);
         let missing_reason = decide(&pool, "bob", "reject", " ", 1, "decision:empty", "task-2")
             .await
-            .err()
-            .expect("expected a reason failure");
+            .expect_err("expected a reason failure");
         assert_eq!(business(missing_reason).code, "REASON_REQUIRED");
         let reject = decide(
             &pool,
@@ -399,8 +427,7 @@ async fn reject_pool_self_approval_and_reason_policy_refusals_leave_no_decision(
             "task-3",
         )
         .await
-        .err()
-        .expect("expected a self-approval failure");
+        .expect_err("expected a self-approval failure");
         assert_eq!(business(self_requester).code, "SELF_APPROVAL");
 
         open(
@@ -427,8 +454,7 @@ async fn reject_pool_self_approval_and_reason_policy_refusals_leave_no_decision(
             "task-4",
         )
         .await
-        .err()
-        .expect("expected a self-approval failure");
+        .expect_err("expected a self-approval failure");
         assert_eq!(business(self_assignee).code, "SELF_APPROVAL");
         assert_eq!(
             instance(&pool, "approval-open:0003").await,
@@ -486,13 +512,11 @@ async fn stale_version_and_unprivileged_actor_are_refused() {
             "task-5",
         )
         .await
-        .err()
-        .expect("expected a stale failure");
+        .expect_err("expected a stale failure");
         assert_eq!(business(stale).code, "TASK_APPROVAL_CHANGED");
         let other = decide(&pool, "carol", "approve", "", 7, "decision:other", "task-5")
             .await
-            .err()
-            .expect("expected an eligibility failure");
+            .expect_err("expected an eligibility failure");
         assert_eq!(business(other).code, "CURRENT_APPROVER_REQUIRED");
         assert_eq!(
             instance(&pool, "approval-open:0005").await,
@@ -677,8 +701,7 @@ async fn blocked_route_refuses_before_any_write() {
                 })
             })
             .await
-            .err()
-            .expect("blocked staff route must be refused");
+            .expect_err("blocked staff route must be refused");
         let refused = business(error);
         assert_eq!(refused.code, "APPROVAL_ROUTE_BLOCKED");
         assert_eq!(refused.message, "The approval route is blocked.");
@@ -716,16 +739,17 @@ async fn override_decision_swaps_actor_and_records_evidence() {
                 Box::pin(async move {
                     Ok(prepare_staff_decision_override(
                         c,
-                        "company",
-                        "carol",
-                        "assignment",
-                        "admin",
-                        "decision:override:0001",
-                        "task-override",
-                        true,
-                        "Manager reviewed this fully",
-                        1,
-                        200,
+                        PrepareStaffDecision {
+                            company_id: "company",
+                            user_id: "carol",
+                            role: "admin",
+                            key: "decision:override:0001",
+                            task_id: "task-override",
+                            approve: true,
+                            note: "Manager reviewed this fully",
+                            expected_version: 1,
+                            now: 200,
+                        },
                         DecisionOverride {
                             can_override: true,
                             evidence_json: "{\"override\":true,\"outcome\":\"approve\",\"originalApproverUserId\":\"alice\",\"actualApproverUserId\":\"carol\",\"activeAuthority\":{\"role\":\"admin\",\"assignmentId\":\"assignment\"}}",
@@ -809,16 +833,17 @@ async fn plain_decision_evidence_verbatim_and_legacy_null() {
                 Box::pin(async move {
                     Ok(prepare_staff_decision_with_evidence(
                         c,
-                        "company",
-                        "alice",
-                        "assignment",
-                        "admin",
-                        "decision:evidenced:0001",
-                        "task-evidenced",
-                        true,
-                        "",
-                        1,
-                        200,
+                        PrepareStaffDecision {
+                            company_id: "company",
+                            user_id: "alice",
+                            role: "admin",
+                            key: "decision:evidenced:0001",
+                            task_id: "task-evidenced",
+                            approve: true,
+                            note: "",
+                            expected_version: 1,
+                            now: 200,
+                        },
                         evidence,
                     )
                     .await?)
@@ -835,6 +860,149 @@ async fn plain_decision_evidence_verbatim_and_legacy_null() {
         .await
         .unwrap();
         assert_eq!(authority.as_deref(), Some(evidence));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_current_approver_cannot_decide_after_replacement() {
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        open(
+            &pool,
+            "task-revoked-assignment",
+            OpenArgs {
+                key: "open:revoked:0001".into(),
+                phase: "start".into(),
+                requester: "requester".into(),
+                assignee: Some("assignee".into()),
+                steps: vec![step("alice", &[]), step("carol", &[])],
+                now: 100,
+            },
+        )
+        .await
+        .unwrap();
+        let seen = view(&pool, "alice", "admin", "task-revoked-assignment")
+            .await
+            .unwrap();
+        assert_eq!(seen.state, "pending");
+        assert!(seen.can_decide);
+        open(
+            &pool,
+            "task-revoked-assignment",
+            OpenArgs {
+                key: "open:revoked:0002".into(),
+                phase: "start".into(),
+                requester: "requester".into(),
+                assignee: Some("assignee".into()),
+                steps: vec![step("bob", &[]), step("carol", &[])],
+                now: 150,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0001").await,
+            ("superseded".into(), 0, 2)
+        );
+        let denied_view = view(&pool, "alice", "admin", "task-revoked-assignment")
+            .await
+            .unwrap();
+        assert!(!denied_view.can_decide);
+        assert_eq!(
+            denied_view.blocked_reason.as_deref(),
+            Some("Only the named approver of the current step can decide.")
+        );
+        let replacement_view = view(&pool, "bob", "admin", "task-revoked-assignment")
+            .await
+            .unwrap();
+        assert!(replacement_view.can_decide);
+        let denied = decide(
+            &pool,
+            "alice",
+            "approve",
+            "",
+            1,
+            "decision:revoked:denied",
+            "task-revoked-assignment",
+        )
+        .await
+        .expect_err("expected a revoked-approver failure");
+        assert_eq!(business(denied).code, "CURRENT_APPROVER_REQUIRED");
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("pending".into(), 0, 1)
+        );
+        let first = decide(
+            &pool,
+            "bob",
+            "approve",
+            "",
+            1,
+            "decision:revoked:first",
+            "task-revoked-assignment",
+        )
+        .await
+        .unwrap();
+        assert!(!first.final_decision);
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("pending".into(), 1, 2)
+        );
+        let denied_next = decide(
+            &pool,
+            "alice",
+            "approve",
+            "",
+            2,
+            "decision:revoked:denied-next",
+            "task-revoked-assignment",
+        )
+        .await
+        .expect_err("expected a revoked-approver failure on the next step");
+        assert_eq!(business(denied_next).code, "CURRENT_APPROVER_REQUIRED");
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("pending".into(), 1, 2)
+        );
+        let final_decision = decide(
+            &pool,
+            "carol",
+            "approve",
+            "",
+            2,
+            "decision:revoked:final",
+            "task-revoked-assignment",
+        )
+        .await
+        .unwrap();
+        assert!(final_decision.final_decision);
+        assert_eq!(
+            instance(&pool, "approval-open:revoked:0002").await,
+            ("approved".into(), 1, 3)
+        );
+        let decisions: Vec<(String, String)> = sqlx::query_as(
+            "SELECT command_id,actor_user_id FROM approval_decisions \
+             WHERE instance_id='approval-open:revoked:0002' ORDER BY insertion_order",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            decisions,
+            vec![
+                ("decision:revoked:first".into(), "bob".into()),
+                ("decision:revoked:final".into(), "carol".into())
+            ]
+        );
+        let denied_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM approval_decisions WHERE command_id IN \
+             ('decision:revoked:denied','decision:revoked:denied-next')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_rows, 0);
     })
     .await;
 }

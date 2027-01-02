@@ -3,7 +3,7 @@
 //! evidence commands (domain, application ports, Postgres adapter).
 pub use crate::adapters::iam_console_postgres::{PgIamConsole, PgIamMyAccess};
 pub use crate::application::iam_console::{
-    IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts, IamEvidencePorts,
+    EvidencePrepare, IamConsoleCommandPorts, IamConsoleFuture, IamConsoleReadPorts, IamEvidencePorts,
     IamInspectorPorts, IamMyAccessPorts, authorize_matrix_export, bind_iam_evidence,
     iam_audit_history, iam_overview, inspect_iam_access, matrix_export, own_iam_access,
     prepare_migration, propose_assignment_grant, propose_directory_mapping, propose_emergency,

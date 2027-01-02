@@ -99,9 +99,6 @@ fn valid_identifier(value: &str) -> bool {
     RecordId::new(value).is_ok()
 }
 
-/// Limits count UTF-16 code units, matching the native transport
-/// revalidation. Control rejection intentionally keeps the full
-/// `char::is_control` superset (including C1 controls), which the
 /// transport permits; the native read fails closed there instead.
 fn valid_text(value: &str, limit: usize) -> bool {
     let length = value.encode_utf16().count();
@@ -131,7 +128,7 @@ fn trim_edge_whitespace(value: &str) -> &str {
 }
 
 fn valid_code(value: &str) -> bool {
-    (2..=CODE_LIMIT).contains(&value.len())
+    (2..=CODE_LIMIT).contains(&value.chars().count())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
@@ -298,4 +295,23 @@ pub(crate) fn validate_report(
         attribution,
         purchase: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_bounds_count_utf16_units() {
+        assert!(valid_text(&"😀".repeat(150), 300));
+        assert!(!valid_text(&"😀".repeat(151), 300));
+        assert!(valid_name(&"😀".repeat(80)));
+        assert!(!valid_name(&"😀".repeat(81)));
+        assert!(valid_name("😀😀"));
+        assert!(valid_name("😀"));
+        assert!(!valid_name("A"));
+        assert!(!valid_name("\u{feff}A\u{feff}"));
+        assert!(valid_code(&"A".repeat(60)));
+        assert!(!valid_code(&"A".repeat(61)));
+    }
 }

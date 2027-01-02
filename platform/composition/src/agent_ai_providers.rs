@@ -8,6 +8,7 @@
 //! fail-closed exactly as before.
 use crate::business_http::BusinessScopeSlugs;
 use erpx_agent_server::public::credential::CredentialKeys;
+use erpx_agent_server::public::guided_intake_ports::AiProviderEnv;
 use erpx_agent_server::public::providers::{
     AiActor, AiProviderHttpBackend, AiProviderHttpCommandRequest, AiProviderHttpFuture,
     AiProviderHttpReadRequest, AiProviderHttpTarget, PgAiProvider, activate_ai_connection,
@@ -58,6 +59,10 @@ fn key_required() -> BusinessError {
     BusinessError::invalid("COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
 }
 
+fn present(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
 fn business(error: Error) -> BusinessError {
     match error {
         PgTransactionError::Business(error) => error,
@@ -85,14 +90,31 @@ impl AiProviderRuntime {
     /// Deployment facts that the retained Administration page reads. Missing
     /// configuration is reported as unavailable, never inferred.
     pub fn from_environment() -> Self {
-        let value = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Self::from_parts(
+            std::env::var("AI_BASE_URL").ok(),
+            std::env::var("AI_MODEL").ok(),
+            std::env::var("AI_API_KEY").ok(),
+            std::env::var("AI_CREDENTIAL_KEYS").ok(),
+            std::env::var("ERPX_ENVIRONMENT").ok(),
+            std::env::var("NODE_ENV").ok(),
+        )
+    }
+
+    fn from_parts(
+        base_url: Option<String>,
+        model: Option<String>,
+        api_key: Option<String>,
+        ring: Option<String>,
+        environment: Option<String>,
+        node_env: Option<String>,
+    ) -> Self {
         Self {
-            deployment_available: value("AI_BASE_URL").is_some()
-                && value("AI_MODEL").is_some()
-                && value("AI_API_KEY").is_some(),
-            key_storage_ready: value("AI_CREDENTIAL_KEYS").is_some(),
-            production: value("ERPX_ENVIRONMENT").as_deref() == Some("production")
-                || value("NODE_ENV").as_deref() == Some("production"),
+            deployment_available: present(base_url).is_some()
+                && present(model).is_some()
+                && present(api_key).is_some(),
+            key_storage_ready: present(ring).is_some(),
+            production: present(environment).as_deref() == Some("production")
+                || present(node_env).as_deref() == Some("production"),
         }
     }
 }
@@ -105,8 +127,7 @@ pub fn credential_keys_from(
     ring: Option<String>,
     key_id: Option<String>,
 ) -> Option<CredentialKeys> {
-    ring.filter(|value| !value.is_empty())
-        .map(|value| CredentialKeys::new(value, key_id.as_deref()))
+    present(ring).map(|value| CredentialKeys::new(value, present(key_id).as_deref()))
 }
 
 pub fn credential_keys_from_environment() -> Option<CredentialKeys> {
@@ -114,6 +135,40 @@ pub fn credential_keys_from_environment() -> Option<CredentialKeys> {
         std::env::var("AI_CREDENTIAL_KEYS").ok(),
         std::env::var("AI_CREDENTIAL_KEY_ID").ok(),
     )
+}
+
+pub fn ai_provider_env_from_environment() -> AiProviderEnv {
+    ai_provider_env_from_parts(
+        std::env::var("AI_BASE_URL").ok(),
+        std::env::var("AI_MODEL").ok(),
+        std::env::var("AI_API_KEY").ok(),
+        std::env::var("ERPX_ENVIRONMENT").ok(),
+        std::env::var("NODE_ENV").ok(),
+        std::env::var("ERPX_AI_ADAPTER").ok(),
+        std::env::var("ERPX_BROWSER_SIMULATION").is_ok(),
+    )
+}
+
+fn ai_provider_env_from_parts(
+    base_url: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+    environment: Option<String>,
+    node_env: Option<String>,
+    adapter: Option<String>,
+    browser_simulation: bool,
+) -> AiProviderEnv {
+    AiProviderEnv {
+        production: present(environment.clone()).as_deref() == Some("production")
+            || present(node_env.clone()).as_deref() == Some("production"),
+        deployment_base_url: present(base_url),
+        deployment_model: present(model),
+        deployment_api_key: present(api_key),
+        simulation_enabled: present(node_env).as_deref() == Some("development")
+            && present(environment).as_deref() == Some("local")
+            && present(adapter).as_deref() == Some("deterministic-v1")
+            && browser_simulation,
+    }
 }
 
 fn pg_provider<'c>(
@@ -341,7 +396,7 @@ impl<C: Clock + Send + Sync + 'static> AiProviderService<C> {
                     let transport_pool = transport_pool.clone();
                     let clock = clock.clone();
                     let path = path.clone();
-                    let key = key.clone();
+                    let key = present(key.clone());
                     let body = body.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -511,5 +566,149 @@ mod tests {
         assert_eq!(keys.key_id(), "v1");
         let keys = credential_keys_from(Some("{}".into()), Some("v2".into())).expect("ring");
         assert_eq!(keys.key_id(), "v2");
+    }
+
+    #[test]
+    fn blank_env_and_command_keys_never_count_as_configured() {
+        assert!(credential_keys_from(Some("  ".into()), None).is_none());
+        assert!(credential_keys_from(Some("\t\n".into()), Some("v2".into())).is_none());
+        let keys = credential_keys_from(Some("{}".into()), Some("  ".into())).expect("ring");
+        assert_eq!(keys.key_id(), "v1");
+        assert_eq!(present(Some(" x ".into())), Some(" x ".to_owned()));
+        assert_eq!(present(Some(String::new())), None);
+        assert_eq!(present(None), None);
+        assert_eq!(
+            present(Some("provider-key-1".into()))
+                .ok_or_else(key_required)
+                .expect("key"),
+            "provider-key-1"
+        );
+        assert_eq!(
+            present(Some("  ".into())).ok_or_else(key_required).unwrap_err().code,
+            "COMMAND_KEY_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn deployment_never_inferred_from_partial_or_blank_env() {
+        let none = AiProviderRuntime::from_parts(None, None, None, None, None, None);
+        assert!(!none.deployment_available && !none.key_storage_ready && !none.production);
+        let blank = AiProviderRuntime::from_parts(
+            Some("  ".into()),
+            Some(String::new()),
+            Some("\t".into()),
+            Some(" ".into()),
+            Some("staging".into()),
+            None,
+        );
+        assert!(!blank.deployment_available && !blank.key_storage_ready && !blank.production);
+        let partial = AiProviderRuntime::from_parts(
+            Some("https://provider.example".into()),
+            Some("model".into()),
+            None,
+            Some("{}".into()),
+            Some("production".into()),
+            None,
+        );
+        assert!(!partial.deployment_available && partial.key_storage_ready && partial.production);
+        let full = AiProviderRuntime::from_parts(
+            Some("https://provider.example".into()),
+            Some("model".into()),
+            Some("key".into()),
+            None,
+            None,
+            Some("production".into()),
+        );
+        assert!(full.deployment_available && !full.key_storage_ready && full.production);
+    }
+
+    #[test]
+    fn ai_provider_env_production_from_erpx_environment_blocks_implicit_deployment() {
+        let env = ai_provider_env_from_parts(
+            None,
+            None,
+            None,
+            Some("production".into()),
+            Some("development".into()),
+            None,
+            false,
+        );
+        assert!(env.production);
+        assert_eq!(env.deployment_base_url, None);
+        assert_eq!(env.deployment_model, None);
+        assert_eq!(env.deployment_api_key, None);
+        assert!(!env.simulation_enabled);
+        let env = ai_provider_env_from_parts(
+            None,
+            None,
+            None,
+            None,
+            Some("production".into()),
+            None,
+            false,
+        );
+        assert!(env.production);
+    }
+
+    #[test]
+    fn ai_provider_env_blank_deployment_never_counts_as_configured() {
+        let env = ai_provider_env_from_parts(
+            Some("  ".into()),
+            Some(String::new()),
+            Some("\t".into()),
+            Some("staging".into()),
+            Some("development".into()),
+            None,
+            false,
+        );
+        assert!(!env.production);
+        assert_eq!(env.deployment_base_url, None);
+        assert_eq!(env.deployment_model, None);
+        assert_eq!(env.deployment_api_key, None);
+        let env = ai_provider_env_from_parts(
+            Some("https://provider.example".into()),
+            Some("model".into()),
+            Some("key".into()),
+            None,
+            None,
+            None,
+            false,
+        );
+        assert_eq!(env.deployment_base_url.as_deref(), Some("https://provider.example"));
+        assert_eq!(env.deployment_model.as_deref(), Some("model"));
+        assert_eq!(env.deployment_api_key.as_deref(), Some("key"));
+        assert!(!env.production);
+    }
+
+    #[test]
+    fn ai_provider_env_simulation_requires_every_gate() {
+        let full = ai_provider_env_from_parts(
+            None,
+            None,
+            None,
+            Some("local".into()),
+            Some("development".into()),
+            Some("deterministic-v1".into()),
+            true,
+        );
+        assert!(full.simulation_enabled && !full.production);
+        for (environment, node_env, adapter, flag) in [
+            (Some("production"), Some("development"), Some("deterministic-v1"), true),
+            (Some("local"), Some("production"), Some("deterministic-v1"), true),
+            (Some("local"), Some("development"), Some("other"), true),
+            (Some("local"), Some("development"), Some("deterministic-v1"), false),
+            (None, Some("development"), Some("deterministic-v1"), true),
+        ] {
+            let env = ai_provider_env_from_parts(
+                None,
+                None,
+                None,
+                environment.map(str::to_owned),
+                node_env.map(str::to_owned),
+                adapter.map(str::to_owned),
+                flag,
+            );
+            assert!(!env.simulation_enabled);
+        }
     }
 }

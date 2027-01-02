@@ -1,5 +1,4 @@
 "use client";
-import {PortalSupportResponseEditor} from "@erpx/customer-authority-ui/components/portal-support-response-editor";
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import {CRMForm as FormLayout,CRMCommandState,CRMCommandFeedback,CRMDraftBoundary,useCRMSnapshot} from '@erpx/crm-ui/components/draft-boundary';
 import {useCRMCommand} from '@erpx/crm-ui/components/use-crm-command';

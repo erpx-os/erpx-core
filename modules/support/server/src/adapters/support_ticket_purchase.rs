@@ -1121,6 +1121,12 @@ pub async fn support_sla_soft_history_allowed<P: SupportSlaPurchasePort>(
     support_sla_soft_history_allowed_with_mode(c, purchases, company_id, mode).await
 }
 
+pub struct SupportMetricPurchasePorts<'a, T, S, I> {
+    pub ticket_purchases: &'a T,
+    pub sla_purchases: &'a S,
+    pub incident_purchases: &'a I,
+}
+
 /// Hard metric gate (`readExecutiveMetricProjection`:
 /// `requirePurchase(metricCapabilities[id])`, history purpose)
 /// dispatched over the three capability ports by closed metric id
@@ -1131,9 +1137,7 @@ pub async fn require_support_metric_purchase_with_observe<
     I: SupportIncidentsPurchasePort,
 >(
     c: &mut PgConnection,
-    ticket_purchases: &T,
-    sla_purchases: &S,
-    incident_purchases: &I,
+    ports: &SupportMetricPurchasePorts<'_, T, S, I>,
     observe: &dyn SupportPurchaseObservePort,
     company_id: &str,
     metric: SupportMetricId,
@@ -1141,14 +1145,14 @@ pub async fn require_support_metric_purchase_with_observe<
 ) -> Result<(), Error> {
     match metric {
         SupportMetricId::OpenSupportTickets => {
-            require_support_ticket_purchase_with_observe(c, ticket_purchases, observe, company_id, mode)
+            require_support_ticket_purchase_with_observe(c, ports.ticket_purchases, observe, company_id, mode)
                 .await
         }
         SupportMetricId::OverdueSupportSla => {
-            require_support_sla_purchase_with_observe(c, sla_purchases, observe, company_id, mode).await
+            require_support_sla_purchase_with_observe(c, ports.sla_purchases, observe, company_id, mode).await
         }
         SupportMetricId::ActiveSupportIncidents => {
-            require_support_incidents_purchase_with_observe(c, incident_purchases, observe, company_id, mode)
+            require_support_incidents_purchase_with_observe(c, ports.incident_purchases, observe, company_id, mode)
                 .await
         }
     }
@@ -1169,9 +1173,11 @@ pub async fn require_support_metric_purchase_with_mode<
 ) -> Result<(), Error> {
     require_support_metric_purchase_with_observe(
         c,
-        ticket_purchases,
-        sla_purchases,
-        incident_purchases,
+        &SupportMetricPurchasePorts {
+            ticket_purchases,
+            sla_purchases,
+            incident_purchases,
+        },
         &NoopSupportPurchaseObservePort,
         company_id,
         metric,
@@ -1232,12 +1238,8 @@ pub async fn support_metric_history_access_with_mode<
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod tests {
-    use super::fixture;
+    use crate::pg_fixture as fixture;
     use super::*;
     use crate::adapters::support_ticket_files_facts::{
         PgSupportTicketFilesFacts, SupportTicketFilesActor, SupportTicketSourceVisibilityPort,

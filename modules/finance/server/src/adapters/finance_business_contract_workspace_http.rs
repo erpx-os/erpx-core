@@ -14,10 +14,14 @@
 //! responsibilities supplied through the backend trait; the router
 //! never mints a session, actor, Company scope or permission. The
 //! composition backend runs the owner read on the Holding unit and
-//! returns its object.
+//! returns its object as `data`, together with the authorized read
+//! context built from that same work context (authenticated company
+//! and viewer, effective role and held permissions) as `context`.
+//! The router validates that context fail-closed and never grants a
+//! permission itself.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -33,17 +37,24 @@ pub struct FinanceBusinessContractWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceBusinessContractWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The
 /// backend resolves the full selected WorkContext (including
 /// `finance.read` and the Company scope), locks the business-contract
 /// workspace sources, and runs
-/// `read_finance_business_contract_workspace` on that unit. The value
-/// is the route's `data` object.
+/// `read_finance_business_contract_workspace` on that unit. The returned
+/// data is the route's `data` payload and the returned context is the
+/// route's `context` envelope, built by composition from that same
+/// authorized work context.
 pub trait FinanceBusinessContractWorkspaceHttpBackend: Send + Sync {
     fn business_contract_workspace<'a>(
         &'a self,
         request: FinanceBusinessContractWorkspaceHttpRequest<'a>,
-    ) -> FinanceBusinessContractWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceBusinessContractWorkspaceHttpFuture<'a, FinanceBusinessContractWorkspaceHttpResponse>;
 }
 
 pub struct FinanceBusinessContractWorkspaceHttpTarget {
@@ -141,6 +152,53 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_BUSINESS_CONTRACT_WORKSPACE_CONTEXT_INVALID",
+        "The Finance business-contract workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceBusinessContractWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -173,7 +231,7 @@ impl FinanceBusinessContractWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -227,7 +285,10 @@ impl FinanceBusinessContractWorkspaceHttpState {
             .business_contract_workspace_inner(headers, holding_slug, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(response) => match envelope(response) {
+                Ok(body) => bounded(body),
+                Err(error) => error_response(error),
+            },
             Err(error) => error_response(error),
         }
     }
@@ -237,7 +298,7 @@ impl FinanceBusinessContractWorkspaceHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<Value, BusinessError> {
+    ) -> Result<FinanceBusinessContractWorkspaceHttpResponse, BusinessError> {
         let target = self.target(headers, holding_slug)?;
         parse_query(query_raw)?;
         target
@@ -289,6 +350,7 @@ pub fn finance_business_contract_workspace_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
 
     #[test]
     fn parse_query_accepts_only_the_empty_query() {
@@ -305,19 +367,39 @@ mod tests {
 
     struct FakeBackend {
         data: Value,
+        context: Option<Value>,
         error: Option<(FailureKind, &'static str, &'static str)>,
+    }
+
+    fn fake_authorized_context() -> Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "role": "accountant",
+            "userId": "user-1",
+            "permissions": ["finance.read", "finance.write"],
+        })
     }
 
     impl FinanceBusinessContractWorkspaceHttpBackend for FakeBackend {
         fn business_contract_workspace<'a>(
             &'a self,
             _request: FinanceBusinessContractWorkspaceHttpRequest<'a>,
-        ) -> FinanceBusinessContractWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceBusinessContractWorkspaceHttpFuture<'a, FinanceBusinessContractWorkspaceHttpResponse>
+        {
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async move { Ok(self.data.clone()) }),
+                None => {
+                    let context = self
+                        .context
+                        .clone()
+                        .unwrap_or_else(fake_authorized_context);
+                    let data = self.data.clone();
+                    Box::pin(async move {
+                        Ok(FinanceBusinessContractWorkspaceHttpResponse { data, context })
+                    })
+                }
             }
         }
     }
@@ -363,6 +445,7 @@ mod tests {
             origin: "https://acme.jesadakorn.com".to_owned(),
             backend: Arc::new(FakeBackend {
                 data: Value::Null,
+                context: None,
                 error: None,
             }),
         };
@@ -401,6 +484,7 @@ mod tests {
                 "charts": [],
                 "periods": []
             }),
+            context: None,
             error: None,
         });
         let (status, headers, body) = body_text(
@@ -412,7 +496,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
             body,
-            r#"{"data":{"accounts":[],"bills":[],"charts":[],"contracts":[{"id":"contract-1"}],"corrections":[],"parties":[],"periods":[],"recognitions":[]}}"#
+            r#"{"context":{"companyId":"company-1","permissions":["finance.read","finance.write"],"role":"accountant","userId":"user-1"},"data":{"accounts":[],"bills":[],"charts":[],"contracts":[{"id":"contract-1"}],"corrections":[],"parties":[],"periods":[],"recognitions":[]}}"#
         );
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
@@ -423,6 +507,7 @@ mod tests {
     async fn transport_errors_pin_exact_status_and_body() {
         let state = fake_state(FakeBackend {
             data: Value::Null,
+            context: None,
             error: None,
         });
         let not_found = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
@@ -502,7 +587,65 @@ mod tests {
         for (error, want_status, want_body) in cases {
             let state = fake_state(FakeBackend {
                 data: Value::Null,
+                context: None,
                 error: Some(error),
+            });
+            let (status, _headers, body) = body_text(
+                state
+                    .business_contract_workspace(&headers(GOOD_HOST, GOOD_ORIGIN), "acme", None)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, want_status, "{body}");
+            assert_eq!(body, want_body);
+        }
+    }
+
+    #[tokio::test]
+    async fn context_without_finance_read_or_identity_fails_closed() {
+        let invalid = r#"{"error":{"code":"FINANCE_BUSINESS_CONTRACT_WORKSPACE_CONTEXT_INVALID","message":"The Finance business-contract workspace context is unavailable."}}"#;
+        let cases: Vec<(Value, StatusCode, &str)> = vec![
+            (
+                serde_json::json!({
+                    "companyId": "company-1",
+                    "role": "accountant",
+                    "userId": "user-1",
+                    "permissions": ["finance.write"],
+                }),
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#,
+            ),
+            (
+                serde_json::json!({}),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "company-1",
+                    "role": "accountant",
+                    "userId": "",
+                    "permissions": ["finance.read"],
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "company-1",
+                    "role": "accountant",
+                    "userId": "user-1",
+                    "permissions": [""],
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+        ];
+        for (context, want_status, want_body) in cases {
+            let state = fake_state(FakeBackend {
+                data: Value::Null,
+                context: Some(context),
+                error: None,
             });
             let (status, _headers, body) = body_text(
                 state

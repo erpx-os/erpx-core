@@ -27,8 +27,9 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_collection_command::{
-    FinanceCollectionCommandActor, FinanceCollectionCommandFacts, decide_collection_case,
-    lock_finance_collection_command_sources, prepare_collection_case, revise_collection_case,
+    DecideCollection, FinanceCollectionCommandActor, FinanceCollectionCommandFacts,
+    decide_collection_case, lock_finance_collection_command_sources, prepare_collection_case,
+    revise_collection_case,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -38,7 +39,7 @@ use erpx_identity_access_server::public::{
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -121,16 +122,30 @@ fn collection_actor(current: &AuthorizedWorkContext) -> FinanceCollectionCommand
     }
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct InspectArgs<'a> {
+    c: &'a mut PgConnection,
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    args: InspectArgs<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
+    let InspectArgs {
+        c,
+        holding,
+        company,
+        catalogue,
+        mode,
+        capability,
+        purpose,
+        now,
+    } = args;
     if mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
@@ -162,19 +177,6 @@ async fn revalidate_allowed(
         .revalidate(witness, now)
         .await?
         .require_allowed()?;
-    Ok(())
-}
-
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
     Ok(())
 }
 
@@ -265,11 +267,20 @@ impl erpx_finance_server::public::finance_collection_command_http::FinanceCollec
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
-                            let (purchased, witness) = inspect_allowed(c, &holding, &company, &catalogue, mode, "finance.receivables", CapabilityPurpose::SettleExisting, clock.now()).await?;
+                            let (purchased, witness) = inspect_allowed(InspectArgs {
+                                c: &mut *c,
+                                holding: &holding,
+                                company: &company,
+                                catalogue: &catalogue,
+                                mode,
+                                capability: "finance.receivables",
+                                purpose: CapabilityPurpose::SettleExisting,
+                                now: clock.now(),
+                            }).await?;
                             lock_finance_collection_command_sources(c).await?;
-                            let actor = collection_actor(&current);
+                            let actor = collection_actor(current);
                             let facts = FinanceCollectionCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -345,11 +356,20 @@ impl erpx_finance_server::public::finance_collection_command_http::FinanceCollec
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
-                            let (purchased, witness) = inspect_allowed(c, &holding, &company, &catalogue, mode, "finance.receivables", CapabilityPurpose::SettleExisting, clock.now()).await?;
+                            let (purchased, witness) = inspect_allowed(InspectArgs {
+                                c: &mut *c,
+                                holding: &holding,
+                                company: &company,
+                                catalogue: &catalogue,
+                                mode,
+                                capability: "finance.receivables",
+                                purpose: CapabilityPurpose::SettleExisting,
+                                now: clock.now(),
+                            }).await?;
                             lock_finance_collection_command_sources(c).await?;
-                            let actor = collection_actor(&current);
+                            let actor = collection_actor(current);
                             let facts = FinanceCollectionCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
@@ -431,18 +451,35 @@ impl erpx_finance_server::public::finance_collection_command_http::FinanceCollec
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
-                            let (purchased, witness) = inspect_allowed(c, &holding, &company, &catalogue, mode, "finance.receivables", CapabilityPurpose::SettleExisting, clock.now()).await?;
+                            let (purchased, witness) = inspect_allowed(InspectArgs {
+                                c: &mut *c,
+                                holding: &holding,
+                                company: &company,
+                                catalogue: &catalogue,
+                                mode,
+                                capability: "finance.receivables",
+                                purpose: CapabilityPurpose::SettleExisting,
+                                now: clock.now(),
+                            }).await?;
                             lock_finance_collection_command_sources(c).await?;
-                            let actor = collection_actor(&current);
+                            let actor = collection_actor(current);
                             let facts = FinanceCollectionCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
                                 purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
-                            let result = decide_collection_case(c, &actor, &facts, &command_key, &case_id, action, &input, clock.now().get()).await?;
+                            let result = decide_collection_case(c, DecideCollection {
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                case_id: &case_id,
+                                action,
+                                input: &input,
+                                now: clock.now().get(),
+                            }).await?;
                             if let Some(witness) = &witness {
                                 revalidate_allowed(c, &holding, &company, &catalogue, witness, clock.now()).await?;
                             }

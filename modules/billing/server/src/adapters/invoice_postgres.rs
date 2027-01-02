@@ -36,6 +36,20 @@ async fn serializable(connection: &mut PgConnection) -> Result<(), Error> {
 const INVOICE_COLUMNS: &str = "id,period_id,kind,status,total_satang,lines_json,payment_mode,\
      stripe_id,due_at,payment_state,original_invoice_id,created_at,updated_at";
 
+const INSERT_INVOICE: &str = "INSERT INTO billing_invoices\
+     (id,holding_id,period_id,kind,status,total_satang,lines_json,payment_mode,\
+      created_at,approved_by,original_invoice_id,updated_at,due_at) \
+     SELECT $1,$2,$3,$4,$5,$6,$7,(SELECT payment_mode FROM billing_accounts WHERE holding_id=$2),\
+      $8,$9,$10,$8,$11 \
+     WHERE $4<>'main' OR $5='void' OR NOT EXISTS( \
+      SELECT 1 FROM billing_invoices \
+      WHERE period_id=$3 AND kind='main' AND status<>'void' AND id<>$1) \
+     ON CONFLICT(id) DO NOTHING";
+
+fn period_key(period_id: &str) -> String {
+    format!("billing-period:{period_id}")
+}
+
 fn invoice_record(row: &sqlx::postgres::PgRow) -> Result<BillingInvoiceRecord, sqlx::Error> {
     Ok(BillingInvoiceRecord {
         id: row.try_get("id")?,
@@ -304,27 +318,27 @@ impl BillingInvoiceRepository for PgBillingInvoiceRepository<'_> {
     ) -> BillingFuture<'a, bool, Self::Error> {
         Box::pin(async move {
             serializable(&mut *self.connection).await?;
-            let changed = sqlx::query(
-                "INSERT INTO billing_invoices\
-                 (id,holding_id,period_id,kind,status,total_satang,lines_json,payment_mode,\
-                  created_at,approved_by,original_invoice_id,updated_at,due_at) \
-                 VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT payment_mode FROM billing_accounts WHERE holding_id=$2),\
-                  $8,$9,$10,$8,$11) ON CONFLICT(id) DO NOTHING",
-            )
-            .bind(&invoice.id)
-            .bind(holding.as_str())
-            .bind(&invoice.period_id)
-            .bind(&invoice.kind)
-            .bind(&invoice.status)
-            .bind(invoice.total_satang)
-            .bind(&invoice.lines_json)
-            .bind(now.get())
-            .bind(actor.user_id.as_str())
-            .bind(&invoice.original_invoice_id)
-            .bind(invoice.due_at)
-            .execute(&mut *self.connection)
-            .await?
-            .rows_affected();
+            if invoice.kind == "main" && invoice.status != "void" {
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                    .bind(period_key(&invoice.period_id))
+                    .execute(&mut *self.connection)
+                    .await?;
+            }
+            let changed = sqlx::query(INSERT_INVOICE)
+                .bind(&invoice.id)
+                .bind(holding.as_str())
+                .bind(&invoice.period_id)
+                .bind(&invoice.kind)
+                .bind(&invoice.status)
+                .bind(invoice.total_satang)
+                .bind(&invoice.lines_json)
+                .bind(now.get())
+                .bind(actor.user_id.as_str())
+                .bind(&invoice.original_invoice_id)
+                .bind(invoice.due_at)
+                .execute(&mut *self.connection)
+                .await?
+                .rows_affected();
             Ok(changed == 1)
         })
     }
@@ -611,4 +625,17 @@ pub async fn invoice_command(
         now,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_guards_one_main_invoice_per_period() {
+        assert_eq!(period_key("period-10"), "billing-period:period-10");
+        assert!(INSERT_INVOICE.contains("NOT EXISTS("));
+        assert!(INSERT_INVOICE.contains("period_id=$3 AND kind='main' AND status<>'void'"));
+        assert!(INSERT_INVOICE.contains("ON CONFLICT(id) DO NOTHING"));
+    }
 }

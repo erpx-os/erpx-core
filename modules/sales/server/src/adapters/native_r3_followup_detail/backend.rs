@@ -12,8 +12,9 @@
 use super::application::{DetailFuture, DetailInput, render_detail};
 use super::domain::request_invalid;
 use super::http::{
-    AuthorizedFollowupDetail, DETAIL_BRANCH, DETAIL_CONTEXT_COMPANY, DETAIL_CONTEXT_PERMISSIONS,
-    DETAIL_CONTEXT_USER, DETAIL_DEPARTMENT, FollowupDetailBackend, FollowupDetailTarget, router,
+    AuthorizedFollowupDetail, DETAIL_BRANCH, DETAIL_CONTEXT_ASSIGNMENT, DETAIL_CONTEXT_COMPANY,
+    DETAIL_CONTEXT_PERMISSIONS, DETAIL_CONTEXT_USER, DETAIL_DEPARTMENT, FollowupDetailBackend,
+    FollowupDetailTarget, router,
 };
 use super::postgres::read_detail_on_connection;
 use erpx_commercial_server::public::capability_decision::{
@@ -37,6 +38,8 @@ type Error = PgTransactionError<BusinessError>;
 
 const QUOTE_CAPABILITY: &str = "sales.quotes";
 const SALES_CAPABILITY: &str = "sales.orders";
+
+const ASSIGNMENT_USER_SQL: &str = "SELECT user_id,company_id FROM assignments WHERE id=$1";
 
 const SOURCE_SQL: &str = "SELECT o.branch_id,o.department_id,o.kind FROM customer_followups c \
  JOIN commerce_orders o ON o.id=c.order_id AND o.company_id=c.company_id \
@@ -121,7 +124,7 @@ fn now() -> TimestampMillis {
 
 fn bounded_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
@@ -131,14 +134,15 @@ fn bounded_id(value: &str) -> bool {
 struct DetailContext {
     company_id: String,
     user_id: String,
+    assignment_id: Option<String>,
     branch_id: Option<String>,
     department_id: Option<String>,
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -156,10 +160,18 @@ fn parse_context(headers: &HeaderMap) -> Result<DetailContext, BusinessError> {
         .filter(|value| bounded_id(value))
         .ok_or_else(request_invalid)?
         .to_owned();
-    let user_id = unique_header(headers, DETAIL_CONTEXT_USER)?
-        .filter(|value| bounded_id(value))
-        .ok_or_else(request_invalid)?
-        .to_owned();
+    let user_id = match unique_header(headers, DETAIL_CONTEXT_USER)? {
+        Some(value) if bounded_id(value) => value.to_owned(),
+        Some(_) => return Err(request_invalid()),
+        None => String::new(),
+    };
+    let assignment_id = unique_header(headers, DETAIL_CONTEXT_ASSIGNMENT)?
+        .map(|value| {
+            bounded_id(value)
+                .then(|| value.to_owned())
+                .ok_or_else(request_invalid)
+        })
+        .transpose()?;
     unique_header(headers, DETAIL_CONTEXT_PERMISSIONS)?;
     let branch_id = unique_header(headers, DETAIL_BRANCH)?
         .map(|value| {
@@ -178,9 +190,25 @@ fn parse_context(headers: &HeaderMap) -> Result<DetailContext, BusinessError> {
     Ok(DetailContext {
         company_id,
         user_id,
+        assignment_id,
         branch_id,
         department_id,
     })
+}
+
+fn resolve_user_id(
+    company_id: &str,
+    user_id: Option<&str>,
+    found: Option<(&str, &str)>,
+) -> Result<String, BusinessError> {
+    if let Some(user_id) = user_id {
+        return Ok(user_id.to_owned());
+    }
+    match found {
+        Some((user_id, found_company)) if found_company == company_id => Ok(user_id.to_owned()),
+        Some(_) => Err(request_invalid()),
+        None => Err(access_changed()),
+    }
 }
 
 async fn current_assignment(
@@ -231,6 +259,32 @@ async fn execute(
     followup_id: &str,
     mode: PackageEnforcementMode,
 ) -> Result<AuthorizedFollowupDetail, Error> {
+    let mut owned = context.clone();
+    if owned.user_id.is_empty() {
+        let assignment_id = owned
+            .assignment_id
+            .clone()
+            .ok_or_else(request_invalid)?;
+        let found = match sqlx::query(ASSIGNMENT_USER_SQL)
+            .bind(&assignment_id)
+            .fetch_optional(&mut *connection)
+            .await?
+        {
+            Some(row) => Some((
+                row.try_get::<String, _>("user_id")?,
+                row.try_get::<String, _>("company_id")?,
+            )),
+            None => None,
+        };
+        owned.user_id = resolve_user_id(
+            &owned.company_id,
+            None,
+            found
+                .as_ref()
+                .map(|(user_id, company_id)| (user_id.as_str(), company_id.as_str())),
+        )?;
+    }
+    let context = &owned;
     let mut purchase: Option<Value> = None;
     let mut quote_history = true;
     let mut sales_history = true;
@@ -502,5 +556,34 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(unbound.code, "CUSTOMER_FOLLOWUP_DETAIL_UNAVAILABLE");
+    }
+
+    #[test]
+    fn user_resolves_from_assignment_row_when_header_absent() {
+        assert_eq!(
+            resolve_user_id("company", Some("owner"), None).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            resolve_user_id("company", None, Some(("owner", "company"))).unwrap(),
+            "owner"
+        );
+        assert_eq!(
+            resolve_user_id("company", None, Some(("owner", "other")))
+                .unwrap_err()
+                .code,
+            "CUSTOMER_FOLLOWUP_REQUEST_INVALID"
+        );
+        assert_eq!(
+            resolve_user_id("company", None, None).unwrap_err().code,
+            "FOLLOWUP_ACCESS_CHANGED"
+        );
+        let parsed = parse_context(&headers(&[
+            ("x-erpx-context-company", "company"),
+            ("x-erpx-context-assignment", "assignment-owner"),
+        ]))
+        .unwrap();
+        assert!(parsed.user_id.is_empty());
+        assert_eq!(parsed.assignment_id.as_deref(), Some("assignment-owner"));
     }
 }

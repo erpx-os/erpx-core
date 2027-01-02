@@ -187,10 +187,6 @@ pub fn valid_commit_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'-'))
 }
 
-fn quoted(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
-}
-
 pub fn sha256_hex(value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -310,17 +306,6 @@ pub fn requested(
         valid_until,
         reason: reason.to_owned(),
     }
-}
-
-/// JSON fingerprint of parsed `grantSchema` (zod order:
-/// `role`, `scope`, `expiresAt`, as parsed — refine adds no keys).
-pub fn grant_input_json(input: &GrantInput) -> String {
-    format!(
-        "{{\"role\":{},\"scope\":{},\"expiresAt\":{}}}",
-        quoted(&input.role),
-        quoted(&input.scope),
-        quoted(&input.expires_at),
-    )
 }
 
 /// Parse `grantSchema`: role enum, scope enum, ISO date, and the

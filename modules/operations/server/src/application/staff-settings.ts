@@ -26,7 +26,7 @@ export interface StaffSettingsRepository<Effect> {
     head_name: string;
   })[] }>;
   guard8(key: string, value: "level-active", levelId: string, companyId: string): Effect;
-  stageLevelChangeStatementsEffect(value: string, engagementId: string, previous: string | null, levelId: string, userId: string, reason: string, key: string, now: number): Promise<Effect> | Effect;
+  stageLevelChangeStatementsEffect(value: string, engagementId: string, previous: string | null, levelId: string, userId: string, reason: string, key: string, now: number, companyId: string): Promise<Effect> | Effect;
 }
 
 interface StaffSettingsPorts<Effect> {
@@ -65,7 +65,7 @@ export function createStaffSettingsApplication<Effect>(ports: StaffSettingsPorts
       ...(levelId === previous
         ? []
         : [
-            await r.stageLevelChangeStatementsEffect(`level-history-${key}`, engagementId, previous, levelId, actor.userId, reason, key, ports.clock.now()),
+            await r.stageLevelChangeStatementsEffect(`level-history-${key}`, engagementId, previous, levelId, actor.userId, reason, key, ports.clock.now(), actor.companyId),
           ]),
     ];
   }

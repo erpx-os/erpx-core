@@ -4,7 +4,7 @@ import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/typ
 import {holdingResources} from "@erpx/platform-runtime-server/public/runtime";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
 import {readPurchasedAccesses} from "@erpx/commercial-server/public/purchase-boundary-client";
-import {financePackageEnforcementMode} from "@erpx/commercial-server/adapters/development-package-enforcement";
+import {financePackageEnforcementMode} from "@erpx/commercial-server/public/development-package-enforcement";
 import {requireFinanceCurrentAuthority,withFinancePurchasedCommand} from "@erpx/finance-server/adapters/purchase-boundary";
 import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packages";
 import {nativeFinanceReadFirst} from './native-finance-read';
@@ -39,5 +39,6 @@ export async function servicePaymentPurchase(database:SqlDatabase,actor:WorkCont
  const access=(await readPurchasedAccesses(database,mode,actor.companyId,["finance.service-invoice"]))["finance.service-invoice"];
  return {capability:"finance.service-invoice",settleExisting:access.settleExisting,history:access.history,revision:access.revision};
 }
+export async function servicePaymentControls(actor:WorkContext,target:Target){return servicePaymentPurchase((await holdingResources(actor.holdingId)).write,actor,target);}
 
 

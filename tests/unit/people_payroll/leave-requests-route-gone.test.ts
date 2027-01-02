@@ -58,7 +58,7 @@ describe('leave-requests is retired native transport', () => {
   });
 
   it('keeps the eight gateway holdingPaths covering every method', () => {
-    const gateway = JSON.parse(read('scripts/local/native-api-paths.json'));
+    const gateway: { holdingPaths: { method: string; path: string }[] } = JSON.parse(read('scripts/local/native-api-paths.json'));
     const entries = new Set(gateway.holdingPaths.map(({ method, path }) => `${method} ${path}`));
     for (const [method, path] of combos) expect(entries.has(`${method} ${path}`), `${method} ${path}`).toBe(true);
   });

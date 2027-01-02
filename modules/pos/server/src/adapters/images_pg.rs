@@ -38,7 +38,7 @@ fn unavailable(message: &'static str) -> BusinessError {
 }
 
 fn invalid_id(value: &str) -> bool {
-    value.is_empty() || value.len() > 200
+    value.is_empty() || value.chars().count() > 200
 }
 
 pub struct PgPosImageStore<'c> {

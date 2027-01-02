@@ -31,20 +31,33 @@ pub struct PurchaseShadowReadObservation {
     purchase_revision: String,
 }
 
+pub struct PurchaseShadowReadInput<'a> {
+    pub holding: &'a HoldingId,
+    pub company: &'a CompanyId,
+    pub catalogue: &'a CommercialCatalogue,
+    pub capability: &'a str,
+    pub purpose: CapabilityPurpose,
+    pub mode: PackageEnforcementMode,
+    pub now: TimestampMillis,
+}
+
 /// Invoke only at the legacy read phase, after acquiring every relevant owner
 /// lock before the first snapshot. The boundary is not personal authority and
 /// cannot establish the timing of locks. Disabled/enforced produce no event.
 pub async fn inspect_purchase_shadow_read(
     connection: &mut PgConnection,
     boundary: &CurrentCanonicalPurchaseWriteBoundary<'_>,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    capability: &str,
-    purpose: CapabilityPurpose,
-    mode: PackageEnforcementMode,
-    now: TimestampMillis,
+    input: &PurchaseShadowReadInput<'_>,
 ) -> Result<Option<PurchaseShadowReadObservation>, Error> {
+    let &PurchaseShadowReadInput {
+        holding,
+        company,
+        catalogue,
+        capability,
+        purpose,
+        mode,
+        now,
+    } = input;
     if mode != PackageEnforcementMode::Shadow {
         return Ok(None);
     }

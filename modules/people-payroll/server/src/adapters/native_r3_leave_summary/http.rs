@@ -33,8 +33,10 @@ pub struct LeaveSummaryTarget {
     pub holding_slug: String,
 }
 
+type Readers = BTreeMap<(String, String), Arc<dyn LeaveSummaryRead>>;
+
 struct SummaryState {
-    targets: BTreeMap<(String, String), Arc<dyn LeaveSummaryRead>>,
+    targets: Readers,
     mode: PackageEnforcementMode,
 }
 
@@ -113,7 +115,7 @@ fn now_ms() -> Result<i64, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (LeaveSummaryTarget, Arc<dyn LeaveSummaryRead>)>,
-) -> Result<BTreeMap<(String, String), Arc<dyn LeaveSummaryRead>>, BusinessError> {
+) -> Result<Readers, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, reader) in entries {
         if target.host.is_empty()
@@ -131,10 +133,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(
-    targets: BTreeMap<(String, String), Arc<dyn LeaveSummaryRead>>,
-    mode: PackageEnforcementMode,
-) -> Router {
+fn finish(targets: Readers, mode: PackageEnforcementMode) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/leave/summary",

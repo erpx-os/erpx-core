@@ -13,8 +13,8 @@ type Actor={
 
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const integer=(v:unknown,min=0):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min;
-const identifier=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200&&!/[\u0000-\u001f\u007f/\\]/.test(v);
-const text=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&new TextEncoder().encode(v).length<=8192;
+const identifier=(v:unknown):v is string=>typeof v==='string'&&[...v].length>0&&[...v].length<=200&&!/[\u0000-\u001f\u007f/\\]/.test(v);
+const text=(v:unknown):v is string=>typeof v==='string'&&[...v].length>0&&[...v].length<=8192;
 const fail=(code:string,status:number,message:string):never=>{throw new ApiError(status,code,message);};
 
 function configuration(raw:string):NativeHoldingConfiguration{
@@ -53,7 +53,7 @@ function requestHeaders(incoming:Pick<Headers,'get'>,target:{origin:string},acto
  if(actor.branchId)headers.set('x-erpx-workspace-branch',actor.branchId);
  if(actor.departmentId)headers.set('x-erpx-workspace-department',actor.departmentId);
  const cookie=incoming.get('cookie');
- if(cookie){if(new TextEncoder().encode(cookie).length>8192)return fail('NATIVE_WORK_CARD_COOKIE_LIMIT',503,'The native work-card preference request is unavailable.');headers.set('cookie',cookie);}
+ if(cookie){if([...cookie].length>8192)return fail('NATIVE_WORK_CARD_COOKIE_LIMIT',503,'The native work-card preference request is unavailable.');headers.set('cookie',cookie);}
  if(method==='POST'){headers.set('content-type','application/json');if(key)headers.set('idempotency-key',key);}
  return headers;
 }
@@ -70,7 +70,7 @@ async function send(incoming:Pick<Headers,'get'>,actor:Actor,method:'GET'|'POST'
  if(reply.status!==200){
   const error=object(reply.body)&&object(reply.body.error)?reply.body.error:undefined;
   const code=typeof error?.code==='string'&&/^[A-Z0-9_]{3,100}$/.test(error.code)?error.code:'NATIVE_WORK_CARD_UNAVAILABLE';
-  const message=typeof error?.message==='string'&&error.message.length<=300?error.message:'The native work-card preference is unavailable.';
+  const message=typeof error?.message==='string'&&[...error.message].length<=300?error.message:'The native work-card preference is unavailable.';
   return fail(code,reply.status>=400&&reply.status<=599?reply.status:503,message);
  }
  if(!object(reply.body)||!object(reply.body.context))return fail('NATIVE_WORK_CARD_RESPONSE_INVALID',502,'The native work-card preference response did not match its contract.');

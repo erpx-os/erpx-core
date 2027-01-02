@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 /// Exact retired TypeScript literal for `expenseJournalProjection`.
-pub const SQL_JOURNAL_LINES: &str = "SELECT a.id,a.code,a.name,l.debit_minor,l.credit_minor FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=? AND j.id=? ORDER BY l.ordinal";
+pub const SQL_JOURNAL_LINES: &str = "SELECT a.id,a.code,a.name,l.debit_minor,l.credit_minor FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=? AND j.id=? ORDER BY l.ordinal";
+
+pub const SQL_JOURNAL_LINES_CORRUPT: &str = "SELECT EXISTS(SELECT 1 FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id LEFT JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=? AND j.id=? AND (a.id IS NULL OR a.company_id<>j.company_id OR a.chart_id<>j.chart_id))";
 
 /// Exact retired TypeScript literal for `expensePostingAccounts`.
 pub const SQL_POSTING_ACCOUNTS: &str =
@@ -21,7 +23,9 @@ pub const SQL_POSTING_ACCOUNTS: &str =
 /// Static sqlx form of `SQL_JOURNAL_LINES`. A `'static` literal satisfies the
 /// sqlx SQL-safety bound; a unit test proves it is exactly `render_sql` of the
 /// byte-identical retired literal, so neither predicate nor bind order drifts.
-pub const SQLX_JOURNAL_LINES: &str = "SELECT a.id,a.code,a.name,l.debit_minor,l.credit_minor FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal";
+pub const SQLX_JOURNAL_LINES: &str = "SELECT a.id,a.code,a.name,l.debit_minor,l.credit_minor FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal";
+
+pub const SQLX_JOURNAL_LINES_CORRUPT: &str = "SELECT EXISTS(SELECT 1 FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id LEFT JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=$1 AND j.id=$2 AND (a.id IS NULL OR a.company_id<>j.company_id OR a.chart_id<>j.chart_id))";
 
 /// Static sqlx form of `SQL_POSTING_ACCOUNTS`.
 pub const SQLX_POSTING_ACCOUNTS: &str =
@@ -88,6 +92,15 @@ impl ExpenseProjectionReader for PgExpenseProjectionReader {
         let company = scope.company_id.clone();
         let journal = journal_id.to_owned();
         Box::pin(async move {
+            let corrupt: bool = sqlx::query_scalar(SQLX_JOURNAL_LINES_CORRUPT)
+                .bind(company.as_str())
+                .bind(journal.as_str())
+                .fetch_one(pool.raw())
+                .await
+                .map_err(|_| unavailable())?;
+            if corrupt {
+                return Err(unavailable());
+            }
             let rows = sqlx::query(SQLX_JOURNAL_LINES)
                 .bind(company.as_str())
                 .bind(journal.as_str())
@@ -151,7 +164,11 @@ mod tests {
     fn sql_and_result_oracles_are_pinned() {
         assert_eq!(
             hash(SQL_JOURNAL_LINES),
-            "5d0f1e3346f327fd693a72119094b844298e6e57d35552230be1a5c4534714db"
+            "6ee16b41d48b2effc95c50dc01ca444252b2f117e634386fd95878c26e7da54d"
+        );
+        assert_eq!(
+            hash(SQL_JOURNAL_LINES_CORRUPT),
+            "b4494cef94c132daa6b3f88dbbab5fbed82879d260a54f9e369c06904d4b37b8"
         );
         assert_eq!(
             hash(SQL_POSTING_ACCOUNTS),
@@ -159,7 +176,11 @@ mod tests {
         );
         assert_eq!(
             hash(&render_sql(SQL_JOURNAL_LINES)),
-            "e91f823204e9be8bf579a500641156e7482a66fe3c9de11004edf17b1bac7422"
+            "a973c0c1dccfc7e2dca7f74d45df77998a183215b92c11b55d821ca6339e37c6"
+        );
+        assert_eq!(
+            hash(&render_sql(SQL_JOURNAL_LINES_CORRUPT)),
+            "6b2034db1abd84dc4d2982e30baff660ee5a8fad93198c155173082468460554"
         );
         assert_eq!(
             hash(&render_sql(SQL_POSTING_ACCOUNTS)),
@@ -170,6 +191,10 @@ mod tests {
     #[test]
     fn static_sqlx_literals_match_the_rendered_retired_sql() {
         assert_eq!(SQLX_JOURNAL_LINES, render_sql(SQL_JOURNAL_LINES));
+        assert_eq!(
+            SQLX_JOURNAL_LINES_CORRUPT,
+            render_sql(SQL_JOURNAL_LINES_CORRUPT)
+        );
         assert_eq!(SQLX_POSTING_ACCOUNTS, render_sql(SQL_POSTING_ACCOUNTS));
     }
 
@@ -177,7 +202,11 @@ mod tests {
     fn placeholder_translation_preserves_bind_order() {
         assert_eq!(
             SQLX_JOURNAL_LINES,
-            "SELECT a.id,a.code,a.name,l.debit_minor,l.credit_minor FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal"
+            "SELECT a.id,a.code,a.name,l.debit_minor,l.credit_minor FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal"
+        );
+        assert_eq!(
+            SQLX_JOURNAL_LINES_CORRUPT,
+            "SELECT EXISTS(SELECT 1 FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id LEFT JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=$1 AND j.id=$2 AND (a.id IS NULL OR a.company_id<>j.company_id OR a.chart_id<>j.chart_id))"
         );
         assert_eq!(
             SQLX_POSTING_ACCOUNTS,
@@ -188,6 +217,16 @@ mod tests {
             sql_for(ProjectionKind::PostingAccounts),
             SQL_POSTING_ACCOUNTS
         );
+    }
+
+    #[test]
+    fn journal_lines_sql_fences_company_and_chart_and_rejects_corrupt() {
+        assert!(SQLX_JOURNAL_LINES.contains("a.company_id=j.company_id"));
+        assert!(SQLX_JOURNAL_LINES.contains("a.chart_id=j.chart_id"));
+        assert!(SQLX_JOURNAL_LINES_CORRUPT.contains("LEFT JOIN finance_accounts a ON a.id=l.account_id"));
+        assert!(SQLX_JOURNAL_LINES_CORRUPT.contains("a.id IS NULL"));
+        assert!(SQLX_JOURNAL_LINES_CORRUPT.contains("a.company_id<>j.company_id"));
+        assert!(SQLX_JOURNAL_LINES_CORRUPT.contains("a.chart_id<>j.chart_id"));
     }
 
     /// The exact response envelope the TS contract test pins. Its digest is

@@ -3,10 +3,12 @@
 //! PMS-owned rows are the only writes here: `pms_properties`, `pms_records`,
 //! `pms_sources` and the shared `command_receipts`, `audit_events` and
 //! `outbox_events` records. The `reservation.create` guard verdicts additionally
-//! read three registry tables inside the same unit — `company_fx_rates`,
-//! `marketing_campaigns` and `finance_parties` (existence probes only, the
-//! retained TS reads) — and a failed probe fails the load instead of reporting
-//! a `false` verdict. Finance balances, payment providers, email delivery,
+//! read two registry tables inside the same unit — `company_fx_rates` and
+//! `marketing_campaigns` (existence probes only, the retained TS reads) — and
+//! a failed probe fails the load instead of reporting a `false` verdict. The
+//! Finance party verdict reads `finance_parties` inside the same unit only in
+//! the explicit legacy shared-DB mode; split mode consumes typed supplied
+//! facts and executes no Finance SQL. Finance balances, payment providers, email delivery,
 //! People/Commercial projections and browser state never enter this unit. The
 //! caller owns the serializable transaction; this adapter never commits or
 //! retries on its own.
@@ -394,6 +396,7 @@ async fn credit_party_ids(c: &mut PgConnection, property_id: &str) -> Result<Vec
 /// leaves the verdict `false` (the guard is then vacuous or trips closed).
 async fn party_rates_valid(
     c: &mut PgConnection,
+    source: &PmsPartySource<'_>,
     property: &PmsPropertyRow,
     rates: &[PmsRecord],
 ) -> Result<bool, Error> {
@@ -404,21 +407,46 @@ async fn party_rates_valid(
     let Some(currency) = property_currency(property) else {
         return Ok(false);
     };
-    for party in &parties {
-        let row = sqlx::query(
-            "SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2 \
-             AND kind='customer' AND status='active' AND currency=$3 AND person_id IS NULL",
-        )
-        .bind(party)
-        .bind(&property.company_id)
-        .bind(&currency)
-        .fetch_optional(&mut *c)
-        .await?;
-        if row.is_none() {
-            return Ok(false);
+    match source {
+        PmsPartySource::Supplied(validated) => Ok(supplied_valid(
+            validated,
+            &property.company_id,
+            &currency,
+            &parties,
+        )),
+        PmsPartySource::LegacySharedDb => {
+            for party in &parties {
+                let row = sqlx::query(
+                    "SELECT 1 FROM finance_parties WHERE id=$1 AND company_id=$2 \
+                     AND kind='customer' AND status='active' AND currency=$3 AND person_id IS NULL",
+                )
+                .bind(party)
+                .bind(&property.company_id)
+                .bind(&currency)
+                .fetch_optional(&mut *c)
+                .await?;
+                if row.is_none() {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
     }
-    Ok(true)
+}
+
+fn supplied_valid(
+    validated: &[PmsValidatedParty<'_>],
+    company_id: &str,
+    currency: &str,
+    parties: &[String],
+) -> bool {
+    parties.iter().all(|party| {
+        validated.iter().any(|fact| {
+            fact.party_id == party.as_str()
+                && fact.company_id == company_id
+                && fact.currency == currency
+        })
+    })
 }
 
 fn record_json(record: &PmsRecord) -> Result<String, Error> {
@@ -650,16 +678,44 @@ async fn insert_outbox(
     Ok(())
 }
 
+pub struct PmsValidatedParty<'a> {
+    pub party_id: &'a str,
+    pub company_id: &'a str,
+    pub currency: &'a str,
+}
+
+pub enum PmsPartySource<'a> {
+    LegacySharedDb,
+    Supplied(&'a [PmsValidatedParty<'a>]),
+}
+
 /// SQL repository bound to the caller's retained serializable unit.
 pub struct PgPmsReservationRepository<'a> {
     connection: &'a mut PgConnection,
+    party_source: PmsPartySource<'a>,
     loaded: Option<LoadedCommand>,
 }
 
 impl<'a> PgPmsReservationRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
+        Self::legacy_shared_db(connection)
+    }
+
+    pub fn legacy_shared_db(connection: &'a mut PgConnection) -> Self {
         Self {
             connection,
+            party_source: PmsPartySource::LegacySharedDb,
+            loaded: None,
+        }
+    }
+
+    pub fn with_supplied_parties(
+        connection: &'a mut PgConnection,
+        validated: &'a [PmsValidatedParty<'a>],
+    ) -> Self {
+        Self {
+            connection,
+            party_source: PmsPartySource::Supplied(validated),
             loaded: None,
         }
     }
@@ -773,8 +829,13 @@ impl PmsReservationRepository for PgPmsReservationRepository<'_> {
                         )
                         .await?;
                     }
-                    facts.party_rates_valid =
-                        party_rates_valid(self.connection, &property, &facts.rates).await?;
+                    facts.party_rates_valid = party_rates_valid(
+                        self.connection,
+                        &self.party_source,
+                        &property,
+                        &facts.rates,
+                    )
+                    .await?;
                 }
                 PmsReservationCommandInput::Change(input) => {
                     let reservation = required_record(
@@ -803,8 +864,13 @@ impl PmsReservationRepository for PgPmsReservationRepository<'_> {
                     // party-priced line without it). The post-plan party
                     // guard remains create-only; see the lane report parity
                     // notes before extending it.
-                    facts.party_rates_valid =
-                        party_rates_valid(self.connection, &property, &facts.rates).await?;
+                    facts.party_rates_valid = party_rates_valid(
+                        self.connection,
+                        &self.party_source,
+                        &property,
+                        &facts.rates,
+                    )
+                    .await?;
                 }
                 PmsReservationCommandInput::Cancel(input) => {
                     let reservation = required_record(
@@ -955,5 +1021,25 @@ mod tests {
         );
         assert!(distinct_party_ids(&[], &[]).is_empty());
         assert!(distinct_party_ids(&[record("r1", "")], &[]).is_empty());
+    }
+
+    #[test]
+    fn supplied_valid_binds_party_company_and_currency() {
+        let validated = [PmsValidatedParty {
+            party_id: "party-a",
+            company_id: "company-a",
+            currency: "THB",
+        }];
+        let parties = vec!["party-a".to_owned()];
+        assert!(supplied_valid(&validated, "company-a", "THB", &parties));
+        assert!(!supplied_valid(&validated, "company-b", "THB", &parties));
+        assert!(!supplied_valid(&validated, "company-a", "USD", &parties));
+        assert!(!supplied_valid(
+            &validated,
+            "company-a",
+            "THB",
+            &["party-b".to_owned()]
+        ));
+        assert!(!supplied_valid(&[], "company-a", "THB", &parties));
     }
 }

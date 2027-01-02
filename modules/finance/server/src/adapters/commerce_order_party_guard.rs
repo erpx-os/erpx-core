@@ -85,7 +85,7 @@ pub async fn observe_commerce_order_party_guard(
 ) -> Result<CurrentCommerceOrderPartyGuard, Error> {
     // Current native Commerce transport caps the complete JSON body at 8 KiB.
     // The currency is trusted setup data; bound it independently as well.
-    if party_id.len() > 8 * 1024 || currency.len() > 8 * 1024 {
+    if party_id.chars().count() > 8 * 1024 || currency.chars().count() > 8 * 1024 {
         return Err(PersistenceError::new("COMMERCE_PARTY_SOURCE_INPUT_TOO_LARGE").into());
     }
     let identity = unit(&mut *c).await?;

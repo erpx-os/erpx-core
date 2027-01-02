@@ -165,3 +165,91 @@ async fn preparation_waits_for_files_writer_before_source_snapshot() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn foreign_company_or_customer_cannot_prepare_portal_support_evidence() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let company = CompanyId::new("company").unwrap();
+        let foreign = CompanyId::new("foreign").unwrap();
+        let mut tx = pool.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let error = prepare_portal_support_evidence(
+            &mut tx,
+            &foreign,
+            "binding-1",
+            1,
+            &["set-1".into()],
+            123,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, PgTransactionError::Business(PortalSupportEvidenceError::Business(ref e)) if e.code == "ATTACHMENT_SET_NOT_FOUND"),
+            "{error:?}"
+        );
+        let error = prepare_portal_support_evidence(
+            &mut tx,
+            &company,
+            "binding-2",
+            1,
+            &["set-1".into()],
+            123,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, PgTransactionError::Business(PortalSupportEvidenceError::Business(ref e)) if e.code == "ATTACHMENT_SET_TARGET"),
+            "{error:?}"
+        );
+        sqlx::query("SAVEPOINT foreign_source").execute(&mut *tx).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES('foreign','company','foreign','Foreign',NULL,'foreign',NULL,'active',1);INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) VALUES('upload-foreign','holding','foreign','delivery','foreign-proof.png','image/png',10,'staging-foreign','ready','fixture',4102444800000,0,0);INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES('attachment-foreign','upload-foreign','holding','foreign','delivery','original-foreign',1,'foreign-proof.png','image/png',10,repeat('c',64),'fixture',0,'foreign','image/png','available',1,1);UPDATE attachment_links SET attachment_id='attachment-foreign' WHERE id='link-1';",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let error = prepare_portal_support_evidence(
+            &mut tx,
+            &company,
+            "binding-1",
+            1,
+            &["set-1".into()],
+            123,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, PgTransactionError::Business(PortalSupportEvidenceError::Business(ref e)) if e.code == "ATTACHMENT_SCAN_PENDING"),
+            "{error:?}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT foreign_source")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let prepared = prepare_portal_support_evidence(
+            &mut tx,
+            &company,
+            "binding-1",
+            1,
+            &["set-1".into()],
+            123,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            prepared.manifest().iter().map(|m| m.link_id.as_str()).collect::<Vec<_>>(),
+            vec!["link-1"]
+        );
+        let state: String = sqlx::query_scalar("SELECT state FROM attachment_sets WHERE id='set-1'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(state, "draft");
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}

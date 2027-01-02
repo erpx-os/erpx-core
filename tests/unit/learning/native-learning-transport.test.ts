@@ -127,16 +127,16 @@ describe('native Learning transport',()=>{
     .rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
  });
 
- it('reads safe-integer course durations and UTF-16 text boundaries',async()=>{
-  const bounded={...course,title:'ก'.repeat(160),description:'ก'.repeat(3000),provider:'😀'.repeat(80),required_for:'😀'.repeat(60),duration_minutes:Number.MAX_SAFE_INTEGER};
+ it('reads safe-integer course durations and Unicode scalar text boundaries',async()=>{
+  const bounded={...course,title:'ก'.repeat(160),description:'ก'.repeat(3000),provider:'😀'.repeat(160),required_for:'😀'.repeat(120),duration_minutes:Number.MAX_SAFE_INTEGER};
   const response=(item:unknown)=>ok({data:{courses:[item],assignments:[],people:[],canWrite:true,canReview:true,actorId:'reviewer'},context});
   const accepted=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(response(bounded)));
   expect((await accepted.workspace(incoming(),actor,input)).courses).toEqual([bounded]);
   for(const invalid of [
    {...bounded,duration_minutes:Number.MAX_SAFE_INTEGER+1},
    {...bounded,duration_minutes:0},
-   {...bounded,title:`${'😀'.repeat(80)}ก`},
-   {...bounded,provider:`${'😀'.repeat(80)}ก`},
+   {...bounded,title:`${'😀'.repeat(160)}ก`},
+   {...bounded,provider:`${'😀'.repeat(160)}ก`},
    {...bounded,title:'bad\u0000title'},
   ]){
    const rejected=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(response(invalid)));
@@ -204,19 +204,20 @@ describe('native Learning transport',()=>{
   await expect(learning.detail(incoming(),actor,'learning-assignment-1',input)).rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
  });
 
- it('reads Unicode assignment, person, event and evidence within UTF-16 limits',async()=>{
-  const saved={...assignment,course_title:'ก'.repeat(160),learner_name:'😀'.repeat(150),result_evidence:'ก'.repeat(3000),completion_reason:'😀'.repeat(1500)};
-  const member={...person,name:'😀'.repeat(150)};
-  const history={...event,reason:'😀'.repeat(1500)};
+ it('reads Unicode assignment, person, event and evidence within Unicode scalar limits',async()=>{
+  const saved={...assignment,course_title:'😀'.repeat(160),learner_name:'😀'.repeat(300),result_evidence:'ก'.repeat(3000),completion_reason:'😀'.repeat(3000)};
+  const member={...person,name:'😀'.repeat(300)};
+  const history={...event,reason:'😀'.repeat(3000)};
   const payload=(assignmentValue:unknown,historyValue:unknown,personValue:unknown)=>({data:{courses:[course],assignments:[assignmentValue],people:[personValue],canWrite:true,canReview:true,actorId:'reviewer',assignment:assignmentValue,history:[historyValue],handoff:null,certificate:null,benefitContinuation:null},context});
   const accepted=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(ok(payload(saved,history,member))));
   const detail=await accepted.detail(incoming(),actor,'learning-assignment-1',input);
   expect(detail.assignment.result_evidence).toBe(saved.result_evidence);
   expect(detail.history[0].reason).toBe(history.reason);
   for(const data of [
-   payload({...saved,result_evidence:`${'😀'.repeat(1500)}ก`},history,member),
-   payload(saved,{...history,reason:`${'😀'.repeat(1500)}ก`},member),
-   payload(saved,history,{...member,name:`${'😀'.repeat(150)}ก`}),
+   payload({...saved,course_title:`${'😀'.repeat(160)}ก`},history,member),
+   payload({...saved,result_evidence:`${'😀'.repeat(3000)}ก`},history,member),
+   payload(saved,{...history,reason:`${'😀'.repeat(3000)}ก`},member),
+   payload(saved,history,{...member,name:`${'😀'.repeat(300)}ก`}),
   ]){
    const rejected=createNativeLearningClient(nativeLearningConfiguration(config()),vi.fn().mockResolvedValue(ok(data)));
    await expect(rejected.detail(incoming(),actor,'learning-assignment-1',input)).rejects.toMatchObject({code:'NATIVE_LEARNING_RESPONSE_INVALID'});
@@ -326,19 +327,12 @@ describe('native Learning transport',()=>{
   }
  });
 
- it('forwards exact course, assignment and certificate command bodies with keys',async()=>{
+ it('forwards exact assignment and certificate command bodies with keys',async()=>{
   const transport=vi.fn()
-    .mockResolvedValueOnce(ok({data:{id:'learning-course-key-1',status:'draft',version:1},context}))
-    .mockResolvedValueOnce(ok({data:{id:'course-1',status:'published',version:2},context}))
     .mockResolvedValueOnce(ok({data:{id:'learning-assignment-key-1',status:'assigned',version:1},context}))
     .mockResolvedValueOnce(ok({data:{id:'learning-assignment-1',status:'completed',version:3},context}))
     .mockResolvedValueOnce(ok({data:{id:'learning-certificate-1',status:'revoked',version:2},context}));
   const learning=createNativeLearningClient(nativeLearningConfiguration(config()),transport);
-  const createCourse={title:'Native course',description:'Native course description',provider:'Academy',durationMinutes:30,requiredFor:'equipment_operator'};
-  expect(await learning.createCourse(incoming(),actor,JSON.stringify(createCourse),'learning-course-command-1',input))
-    .toEqual({id:'learning-course-key-1',status:'draft',version:1});
-  expect(await learning.changeCourse(incoming(),actor,'course-1',JSON.stringify({action:'publish',expectedVersion:1,reason:'Independent review completed'}),'learning-course-command-2',input))
-    .toEqual({id:'course-1',status:'published',version:2});
   const createAssignment={courseId:'course-1',courseVersion:2,learnerId:'learner',dueDate:'2026-11-30',reason:'Required before operating equipment'};
   expect(await learning.createAssignment(incoming(),actor,JSON.stringify(createAssignment),'learning-assignment-command-1',input))
     .toEqual({id:'learning-assignment-key-1',status:'assigned',version:1});
@@ -348,16 +342,13 @@ describe('native Learning transport',()=>{
   expect(await learning.revokeCertificate(incoming(),actor,'learning-certificate-1',JSON.stringify({expectedAssignmentVersion:2,reason:'Independent owner retires this certificate'}),'learning-certificate-command-1',input))
     .toEqual({id:'learning-certificate-1',status:'revoked',version:2});
   const calls=transport.mock.calls;
-  expect(calls[0][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/courses');
-  expect(JSON.parse(calls[0][3]!)).toEqual(createCourse);
-  expect(calls[1][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/courses/course-1');
-  expect(calls[2][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments');
-  expect(calls[3][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments/learning-assignment-1');
-  expect(JSON.parse(calls[3][3]!)).toEqual(complete);
-  expect(calls[4][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/certificates/learning-certificate-1/revoke');
+  expect(calls[0][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments');
+  expect(calls[1][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments/learning-assignment-1');
+  expect(JSON.parse(calls[1][3]!)).toEqual(complete);
+  expect(calls[2][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/certificates/learning-certificate-1/revoke');
   expect(calls.every(call=>call[2].get('content-type')==='application/json')).toBe(true);
   expect(calls.map(call=>call[2].get('idempotency-key'))).toEqual([
-    'learning-course-command-1','learning-course-command-2','learning-assignment-command-1',
+    'learning-assignment-command-1',
     'learning-assignment-command-2','learning-certificate-command-1',
   ]);
  });

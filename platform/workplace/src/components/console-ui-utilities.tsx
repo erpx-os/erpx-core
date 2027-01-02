@@ -1,5 +1,5 @@
 "use client";
-import { usePathname } from "next/navigation";
+import { useWorkspacePathname } from "./product-link-context";
 import type { ComponentProps } from "react";
 import { AccountSwitcher } from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/account-switcher";
 import { CurrencySelector } from "@erpx/finance-ui/components/money/currency-provider";
@@ -8,7 +8,7 @@ import type { UiAppearance } from "@erpx/platform-ui/components/appearance";
 
 /** Explicit caller policy: specialized workspaces keep the original utility UI. */
 function useConsoleAppearance(): UiAppearance {
-  const pathname = usePathname();
+  const pathname = useWorkspacePathname();
   const specialized = /\/(?:pms|pos|hospitality|calendar|executive|planning)(?:\/|$)|\/people(?:$|\/(?:organization|move|roster)(?:\/|$))|\/technology(?:\/|$)/.test(pathname);
   return specialized ? "legacy" : "standard";
 }

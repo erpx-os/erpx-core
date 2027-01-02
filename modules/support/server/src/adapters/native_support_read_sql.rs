@@ -618,13 +618,15 @@ pub async fn lock_support_ticket_attachment_owner_sources(
     Ok(())
 }
 
+type AttachmentSourceRow = (String, Option<String>, Option<String>, Option<String>);
+
 /// Read a ticket's exact scoped witness on the caller's leased connection.
 pub async fn read_support_ticket_attachment_source(
     connection: &mut PgConnection,
     company: &CompanyId,
     ticket: &RecordId,
 ) -> Result<Option<SupportTicketAttachmentSource>, sqlx::Error> {
-    let row: Option<(String, Option<String>, Option<String>, Option<String>)> =
+    let row: Option<AttachmentSourceRow> =
         sqlx::query_as(SQL_TICKET_ATTACHMENT_SOURCE_IMAGE)
             .bind(ticket.as_str())
             .bind(company.as_str())
@@ -957,13 +959,6 @@ const READ_INCIDENT_BY_ID: NativeSupportReadStatement = NativeSupportReadStateme
     bind_count: 10,
 };
 
-/// Exact live-shape ticket and incident read policies used by the executive
-/// evidence sources. The '?'-only parameterized head is byte-identical to the
-/// retired TypeScript predicates, including their newline padding; the
-/// flattened test constants above stay pinned to their original words only.
-const SQL_INCIDENT_READ_POLICY_EVIDENCE_T: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=t.company_id\n  AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n  AND iam_role_allows(g.role,g.company_id,'support.read') AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=t.branch_id OR g.scope_kind='department' AND g.scope_node_id=t.department_id))";
-const SQL_TICKET_READ_POLICY_EVIDENCE_T: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=t.company_id\n   AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)\n   AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=t.branch_id OR g.scope_kind='department' AND g.scope_node_id=t.department_id)\n   AND (iam_role_allows(g.role,g.company_id,'support.read') OR t.source_kind<>'sales_order' AND t.created_by=g.user_id AND iam_role_allows(g.role,g.company_id,'records.read')))";
-
 /// Native successor of the TypeScript executive Support incident evidence
 /// search. The optional query and cursor clauses are NULL-safe fixed bind
 /// positions, so every live variant is one owner-authored statement. The
@@ -1288,6 +1283,7 @@ macro_rules! sql_ticket_portal_valid_bindings {
         "SELECT binding.* FROM support_ticket_portal_bindings binding JOIN support_tickets ticket ON ticket.id=binding.ticket_id AND ticket.company_id=binding.company_id AND ticket.source_kind<>'field_service' AND binding.source_identity=jsonb_build_object('companyId',ticket.company_id,'branchId',ticket.branch_id,'departmentId',ticket.department_id,'sourceKind',ticket.source_kind,'orderId',ticket.order_id,'customerId',ticket.customer_id,'sourceRecord',ticket.source_record_json) JOIN command_receipts birth ON birth.command_id=binding.prepare_command_id AND birth.operation='support.ticket-portal.prepare' AND birth.record_id=binding.id AND birth.actor_id=binding.prepared_by AND birth.authority_json::jsonb->>'companyId'=binding.company_id AND birth.result_json::jsonb->>'id'=binding.id AND birth.result_json::jsonb->>'status'='draft' AND birth.result_json::jsonb->>'version'='1'"
     };
 }
+#[cfg(test)]
 const SQL_TICKET_PORTAL_VALID_BINDINGS: &str = sql_ticket_portal_valid_bindings!();
 
 /// Native successor of the TypeScript `ticketPortalBinding` staff read. The
@@ -1333,6 +1329,7 @@ macro_rules! sql_ticket_portal_customer_purchase {
         "EXISTS(WITH support_portal_clock AS MATERIALIZED(SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint now_ms) SELECT 1 FROM support_portal_clock WHERE ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=binding.company_id AND starts_at<=support_portal_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=binding.company_id AND retained_at<=support_portal_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='support' AND purchase.package_version=1))) AND ((EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=binding.company_id AND starts_at<=support_portal_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=binding.company_id AND retained_at<=support_portal_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='support-portal' AND purchase.package_version=1) AND EXISTS(SELECT 1 FROM (SELECT package_id,package_version FROM company_package_grants WHERE company_id=binding.company_id AND starts_at<=support_portal_clock.now_ms AND state<>'inactive'\n      UNION SELECT package_id,package_version FROM company_package_history_rights WHERE company_id=binding.company_id AND retained_at<=support_portal_clock.now_ms\n        AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') parent WHERE parent.package_id='support' AND parent.package_version IN (1)))))"
     };
 }
+#[cfg(test)]
 const SQL_TICKET_PORTAL_CUSTOMER_PURCHASE: &str = sql_ticket_portal_customer_purchase!();
 
 /// Native successor of the TypeScript verified-customer binding read. The
@@ -1397,7 +1394,7 @@ fn customer_binding_artifact_version() -> &'static str {
 }
 
 fn customer_binding_is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn customer_binding_extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -1478,7 +1475,7 @@ fn customer_binding_validate_roster_identity(identity: &str) -> bool {
 }
 
 fn customer_binding_validate_eng_scheduled(scheduled: &str, artifact: &str) -> bool {
-    if scheduled.is_empty() || scheduled.len() > 32768 || scheduled.contains('?') {
+    if scheduled.is_empty() || scheduled.chars().count() > 32768 || scheduled.contains('?') {
         return false;
     }
     const FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -2429,11 +2426,8 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
-
-#[cfg(test)]
 mod service_team_name_tests {
+    use crate::pg_fixture as fixture;
     use super::*;
 
     use erpx_platform_runtime_server::public::postgres::{

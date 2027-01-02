@@ -9,7 +9,7 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import type {AttachmentOperation,AttachmentPolicy} from '@erpx/files-server/public/attachments/types';
 import type {CapabilityPurpose} from '@erpx/commercial-server/public/rules/packages';
 import {companyPurchaseReadLocks, checkPurchasedCapability, primePurchaseBoundary, observePurchaseResults} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {commercePackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {commercePackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {workContextGuards} from '@erpx/workflow-server/public/command-guards';
 import {commerceCompleteOwnerSourceReadLocks} from '@erpx/commerce-server/public/owner-source-locks';
 import {portalReleaseAllowed} from './portal-release-gate';

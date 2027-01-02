@@ -1,8 +1,3 @@
-//! Exact-path `POST /ecommerce` checkout derivation port plus the cart-line
-//! Finance quote port. Standalone module: the lead mounts
-//! `ecommerce_route_command_http_router` and injects
-//! [`EcommerceRouteCommandBackend::new`]; the cart backend is bound with
-//! [`CartQuoteBackend::new`] through `with_quote`.
 use crate::business_http::BusinessScopeSlugs;
 use crate::commerce::{ComposedCommerceOrders, commerce_actor};
 use crate::ecommerce::{EcommerceConfiguration, ecommerce_actor};
@@ -19,10 +14,11 @@ use erpx_commerce_server::public::order_reservation::change_order_reservation;
 use erpx_commercial_server::public::capability_decision::PgCapabilityDecisionReader;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, current_package_catalogue,
+    lock_purchase_read_sources,
 };
 use erpx_ecommerce_server::public::cart::{
-    CartQuoteFacts, CartQuotePort, ValidatedCheckout, ValidatedCheckoutAction,
-    checkout_create_values,
+    AbandonCart, AddCartLine, CartQuoteFacts, CartQuotePort, CreateCart, CreateCheckout,
+    EcommerceCartPostgresBackend, ValidatedCheckoutAction,
 };
 use erpx_ecommerce_server::public::checkout_derivation::{
     CartCheckout, CartLine, OrderLine, derive_approve, derive_checkout_create,
@@ -35,9 +31,11 @@ use erpx_ecommerce_server::public::ecommerce_route_command_http::{
     EcommerceRouteCommandHttpBackend, EcommerceRouteCommandHttpFuture,
 };
 use erpx_ecommerce_server::public::ecommerce_route_http::{
-    EcommerceRouteHttpBackend, EcommerceRouteHttpFuture,
+    EcommerceDetail, EcommerceRouteHttpBackend, EcommerceRouteHttpFuture,
 };
-use erpx_ecommerce_server::public::native_detail_links::{PgDetailLinkRead, read_detail_links};
+use erpx_ecommerce_server::public::native_detail_links::{
+    DetailLinkScope, PgDetailLinkRead, read_detail_links,
+};
 use erpx_ecommerce_server::public::native_lane_39::{
     PgWorkspaceListRead, PgWorkspaceRowRead, WorkspaceScope, read_workspace_lists,
     read_workspace_rows,
@@ -49,7 +47,7 @@ use erpx_finance_server::public::company_money::{
 use erpx_finance_server::public::{FinanceCollation, decimal_to_units, embedded_currency_rules};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     },
@@ -168,26 +166,13 @@ fn minor_two(units: i64) -> String {
     format!("{sign}{}.{:02}", absolute / 100, absolute % 100)
 }
 
-/// Finance quote port for cart lines: mirrors TS `quoteMoney` for
-/// `sourceType: "ecommerce_cart_command"`, `amountKind: "added_subtotal"`,
-/// `currencyScale: 2` (`application/commerce.ts:81`). Reads committed
-/// Company scales/rates on its own pooled connection; the port carries no
-/// connection, caller, key or date, and the cart backend stamps the snapshot
-/// row itself with the command key in its own transaction.
-pub struct CartQuoteBackend<C> {
-    holding: DatabasePool,
-    clock: Arc<C>,
-}
+struct CartQuoteBackend;
 
-impl<C: Clock + Send + Sync + 'static> CartQuoteBackend<C> {
-    pub fn new(holding: DatabasePool, clock: Arc<C>) -> Self {
-        Self { holding, clock }
-    }
-}
-
-impl<C: Clock + Send + Sync + 'static> CartQuotePort for CartQuoteBackend<C> {
+impl CartQuotePort for CartQuoteBackend {
     fn quote<'a>(
         &'a self,
+        connection: &'a mut PgConnection,
+        now: i64,
         company_id: &'a str,
         currency: &'a str,
         amount_units: &'a str,
@@ -199,17 +184,10 @@ impl<C: Clock + Send + Sync + 'static> CartQuotePort for CartQuoteBackend<C> {
                     "ECOMMERCE_WAVE2_VALUE_INVALID",
                     "Review the E-commerce write values.",
                 ))?;
-            let now = self.clock.now().get();
-            let mut connection = self
-                .holding
-                .raw()
-                .acquire()
-                .await
-                .map_err(|_| unavailable())?;
-            let scales = company_currency_scales(&mut connection, company_id)
+            let scales = company_currency_scales(&mut *connection, company_id)
                 .await
                 .map_err(business)?;
-            let rates = company_fx_rates(&mut connection, company_id)
+            let rates = company_fx_rates(&mut *connection, company_id)
                 .await
                 .map_err(business)?;
             let rules = embedded_currency_rules().map_err(|_| unavailable())?;
@@ -270,9 +248,22 @@ impl<C: Clock + Send + Sync + 'static> CartQuotePort for CartQuoteBackend<C> {
 struct RouteSources;
 
 impl HoldingWorkSourcePreparation for RouteSources {
-    fn prepare<'c>(&'c self, _: &'c mut PgConnection) -> PgWorkFuture<'c, (), BusinessError> {
-        Box::pin(async { Ok(()) })
+    fn prepare<'c>(
+        &'c self,
+        connection: &'c mut PgConnection,
+    ) -> PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move {
+            lock_purchase_read_sources(connection).await?;
+            Ok(())
+        })
     }
+}
+
+fn authentication_probed<'c>(
+    _: &'c mut PgConnection,
+    _: &'c erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext,
+) -> PgWorkFuture<'c, (), BusinessError> {
+    Box::pin(async { Ok(()) })
 }
 
 /// TS `scoped(row)`: the authorized actor re-scoped to the locked cart or
@@ -347,24 +338,56 @@ async fn require_ecommerce_purchase(
 /// `PgUnitOfWork`): the exact payload + ledger path the cart backend uses
 /// for `checkout.create` / `checkout.confirm` / `checkout.fulfillment` /
 /// `checkout.return` (`ecommerce_cart_postgres.rs:433-467`).
-async fn run_owner_write(
-    connection: &mut PgConnection,
-    company: &str,
-    actor: &str,
-    key: &CommandKey,
-    kind: &str,
-    record_id: &str,
+struct OwnerWrite<'a> {
+    company: &'a str,
+    actor: &'a str,
+    key: &'a CommandKey,
+    kind: &'a str,
+    record_id: &'a str,
     values: Vec<Value>,
     now: erpx_platform_shared_server::public::TimestampMillis,
+}
+
+async fn run_owner_write(
+    connection: &mut PgConnection,
+    write: OwnerWrite<'_>,
 ) -> Result<(), Error> {
+    let OwnerWrite { company, actor, key, kind, record_id, values, now } = write;
     let raw = json!({"kind": kind, "recordId": record_id, "values": values});
     let mut repository = PgOwnerWrite::new(&mut *connection, company);
     #[cfg(feature = "existing-business")]
     {
-        repository = repository.with_money(Arc::new(crate::ecommerce_wave2::FinanceMoneySnapshot));
+        repository = repository.with_money(Arc::new(crate::ecommerce_checkout_commands::FinanceMoneySnapshot));
     }
     execute_owner_write(actor, &raw, Some(key), &mut repository, now).await?;
     Ok(())
+}
+
+#[derive(Clone)]
+enum CartMutation {
+    Create(CreateCart),
+    Add(AddCartLine),
+    Abandon(AbandonCart),
+}
+
+impl CartMutation {
+    fn purpose(&self) -> CapabilityPurpose {
+        match self {
+            Self::Create(_) | Self::Add(_) => CapabilityPurpose::NewWork,
+            Self::Abandon(_) => CapabilityPurpose::SettleExisting,
+        }
+    }
+}
+
+fn command_workspace(
+    mut request: HoldingWorkspaceRequest,
+    company: &erpx_platform_shared_server::public::CompanyId,
+) -> Result<HoldingWorkspaceRequest, BusinessError> {
+    if &request.company_id != company || request.expected.is_none() {
+        return Err(scope());
+    }
+    request.mutation = true;
+    Ok(request)
 }
 
 pub struct EcommerceRouteCommandService<C> {
@@ -399,14 +422,73 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let company = self.configuration.company().clone();
-        move || {
-            let mut request = input()?;
-            if request.company_id != company {
-                return Err(scope());
-            }
-            request.mutation = true;
-            Ok(request)
-        }
+        move || command_workspace(input()?, &company)
+    }
+
+    async fn mutate_cart(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: CapturedHoldingMutation,
+        command: CartMutation,
+    ) -> Result<EcommerceHttpResponse, Error> {
+        let holding = self.configuration.holding().clone();
+        let company = self.configuration.company().clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(move || selection.resolve()),
+                Self::access(),
+                RouteSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let command = command.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        current.require_permission("commerce.sales")?;
+                        let actor = ecommerce_actor(current)?;
+                        let now = clock.now();
+                        actor.require_write(now)?;
+                        require_ecommerce_purchase(connection, &company, command.purpose(), now).await?;
+                        if let CartMutation::Create(create) = &command {
+                            let currency = create.validate()?.currency;
+                            let mapping = erpx_commerce_server::public::ecommerce_listing_source::functional_currency(
+                                connection, &company,
+                            ).await?;
+                            if !mapping.is_some_and(|m| m.currency == currency && m.base_currency == currency) {
+                                return Err(BusinessError::invalid(
+                                    "ECOMMERCE_CURRENCY_MAPPING_REQUIRED",
+                                    "Use the configured Sales functional currency for this cart.",
+                                ).into());
+                            }
+                        }
+                        let mut repository = PgOwnerWrite::new(connection, company.as_str())
+                            .with_money(Arc::new(crate::ecommerce_checkout_commands::FinanceMoneySnapshot));
+                        let data = match command {
+                            CartMutation::Create(input) => EcommerceCartPostgresBackend::create_cart(
+                                &mut repository, &actor, &input, now,
+                            ).await?,
+                            CartMutation::Add(input) => EcommerceCartPostgresBackend::add_cart_line(
+                                &mut repository, &actor, &input, &CartQuoteBackend, now,
+                            ).await?,
+                            CartMutation::Abandon(input) => EcommerceCartPostgresBackend::abandon_cart(
+                                &mut repository, &actor, &input, now,
+                            ).await?,
+                        };
+                        Ok(EcommerceHttpResponse { data, context: work_context(current) })
+                    })
+                },
+            )
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -460,14 +542,6 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                             now,
                         )
                         .await?;
-                        // Replay divergence (accepted): TS replay-checks
-                        // before the version guard (`commerce.ts:90-91`)
-                        // and returns the stored result. Here the guard
-                        // runs first, so an exact retry conflicts (409)
-                        // instead of returning the prior receipt; the
-                        // deterministic order/submit keys prevent
-                        // duplicates. Checkout actions diverge the same
-                        // way (TS replay at `commerce.ts:102`).
                         let branch = actor.branch_id.clone();
                         let department = actor.department_id.clone();
                         let cart_row = sqlx::query(
@@ -501,6 +575,22 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                             status: cart_row.try_get("status")?,
                             version: cart_row.try_get("version")?,
                         };
+                        let checkout_command = CreateCheckout {
+                            key: CommandKey::new(&key)?,
+                            cart_id: RecordId::new(&cart_id)?,
+                            expected_version,
+                            order_date: order_date.clone(),
+                            due_date: due_date.clone(),
+                        };
+                        if let Some(data) = PgOwnerWrite::new(&mut *connection, company.as_str())
+                            .replay_checkout_create(&actor, &checkout_command, now)
+                            .await?
+                        {
+                            return Ok(EcommerceHttpResponse {
+                                data,
+                                context: work_context(current),
+                            });
+                        }
                         let line_rows = sqlx::query(
                             "SELECT product_id,quantity_milli,price_minor \
                              FROM ecommerce_cart_lines WHERE cart_id=$1 ORDER BY ordinal,id",
@@ -556,7 +646,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 rfq_version: None,
                             },
                         };
-                        let order_id = {
+                        let submitted = {
                             let mut repository = ComposedCommerceOrders::new(connection);
                             let outcome = save_order_outcome_native(
                                 &scoped, &command, &mut repository, now,
@@ -576,40 +666,25 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 expected_version: 1,
                                 reason: None,
                             };
-                            transition_order_guarded(&scoped, &submit, &mut repository, now)
+                            let receipt = transition_order_guarded(&scoped, &submit, &mut repository, now)
                                 .await?;
+                            if receipt.id != order_id || receipt.state != "submitted" {
+                                return Err(unavailable().into());
+                            }
                             repository.require_retained_conversion().await?;
-                            order_id
+                            receipt
                         };
-                        let checkout = ValidatedCheckout {
-                            id: derived.checkout_id.clone(),
-                            cart_id: cart_id.clone(),
-                            expected_version,
-                            sales_order_id: order_id,
-                        };
-                        let values = checkout_create_values(
-                            &checkout,
-                            actor.user_id.as_str(),
-                            now.get(),
-                        );
-                        let command_key = CommandKey::new(&key)?;
-                        run_owner_write(
-                            connection,
-                            company.as_str(),
-                            actor.user_id.as_str(),
-                            &command_key,
-                            "checkout.create",
-                            &checkout.id,
-                            values,
-                            now,
-                        )
-                        .await?;
+                        let data = PgOwnerWrite::new(&mut *connection, company.as_str())
+                            .persist_checkout_create(
+                                &actor,
+                                &checkout_command,
+                                submitted.id,
+                                submitted.version,
+                                now,
+                            )
+                            .await?;
                         Ok(EcommerceHttpResponse {
-                            data: json!({
-                                "id": checkout.id,
-                                "status": "submitted",
-                                "version": 1,
-                            }),
+                            data,
                             context: work_context(current),
                         })
                     })
@@ -802,13 +877,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 };
                                 run_owner_write(
                                     connection,
-                                    company.as_str(),
-                                    actor.user_id.as_str(),
-                                    &command_key,
-                                    "checkout.confirm",
-                                    &checkout_id,
-                                    action.values(&key, now.get()),
-                                    now,
+                                    OwnerWrite {
+                                        company: company.as_str(),
+                                        actor: actor.user_id.as_str(),
+                                        key: &command_key,
+                                        kind: "checkout.confirm",
+                                        record_id: &checkout_id,
+                                        values: action.values(&key, now.get()),
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -832,10 +909,13 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 // (`domain/order.rs:451-454`) has no
                                 // fulfillments field, so list them here.
                                 let fulfillment_rows = sqlx::query(
-                                    "SELECT id FROM commerce_fulfillments \
-                                     WHERE order_id=$1 ORDER BY created_at DESC, id DESC",
+                                    "SELECT f.id FROM commerce_fulfillments f \
+                                     JOIN commerce_orders o ON o.id=f.order_id \
+                                     WHERE f.order_id=$1 AND o.company_id=$2 \
+                                     ORDER BY f.created_at DESC, f.id DESC",
                                 )
                                 .bind(&sales_order_id)
+                                .bind(company.as_str())
                                 .fetch_all(&mut *connection)
                                 .await?;
                                 let mut fulfillment_ids = Vec::with_capacity(fulfillment_rows.len());
@@ -859,13 +939,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 };
                                 run_owner_write(
                                     connection,
-                                    company.as_str(),
-                                    actor.user_id.as_str(),
-                                    &command_key,
-                                    "checkout.fulfillment",
-                                    &checkout_id,
-                                    action.values(&key, now.get()),
-                                    now,
+                                    OwnerWrite {
+                                        company: company.as_str(),
+                                        actor: actor.user_id.as_str(),
+                                        key: &command_key,
+                                        kind: "checkout.fulfillment",
+                                        record_id: &checkout_id,
+                                        values: action.values(&key, now.get()),
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 (
@@ -956,13 +1038,15 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                                 };
                                 run_owner_write(
                                     connection,
-                                    company.as_str(),
-                                    actor.user_id.as_str(),
-                                    &command_key,
-                                    "checkout.return",
-                                    &checkout_id,
-                                    action.values(&key, now.get()),
-                                    now,
+                                    OwnerWrite {
+                                        company: company.as_str(),
+                                        actor: actor.user_id.as_str(),
+                                        key: &command_key,
+                                        kind: "checkout.return",
+                                        record_id: &checkout_id,
+                                        values: action.values(&key, now.get()),
+                                        now,
+                                    },
                                 )
                                 .await?;
                                 // TS `commitReturn` receipt carries
@@ -1009,10 +1093,25 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandBackend<C> {
         Self { policy, scopes, service }
     }
 
+    fn cart<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: CartMutation,
+    ) -> EcommerceRouteCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(headers)?;
+            self.service
+                .mutate_cart(host, proof, selection, command)
+                .await
+                .map_err(business)
+        })
+    }
+
     fn context(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -1020,13 +1119,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.configuration.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            CapturedHoldingMutation::capture(headers, branch, department),
         ))
     }
 }
@@ -1034,6 +1127,33 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandBackend<C> {
 impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandHttpBackend
     for EcommerceRouteCommandBackend<C>
 {
+    fn create_cart<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: CreateCart,
+    ) -> EcommerceRouteCommandHttpFuture<'a> {
+        self.cart(host, headers, CartMutation::Create(command))
+    }
+
+    fn add_cart_line<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: AddCartLine,
+    ) -> EcommerceRouteCommandHttpFuture<'a> {
+        self.cart(host, headers, CartMutation::Add(command))
+    }
+
+    fn abandon_cart<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+        command: AbandonCart,
+    ) -> EcommerceRouteCommandHttpFuture<'a> {
+        self.cart(host, headers, CartMutation::Abandon(command))
+    }
+
     fn create_checkout<'a>(
         &'a self,
         request: EcommerceRouteCheckoutCreateHttpRequest<'a>,
@@ -1044,7 +1164,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandHttpBackend
                 .create_checkout(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || selection.resolve(),
                     request.key.to_owned(),
                     request.cart_id.to_owned(),
                     request.expected_version,
@@ -1066,7 +1186,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandHttpBackend
                 .checkout_action(
                     request.host,
                     proof,
-                    move || Ok(selection),
+                    move || selection.resolve(),
                     request.key.to_owned(),
                     request.checkout_id.to_owned(),
                     request.body.clone(),
@@ -1296,12 +1416,12 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
             .await
     }
 
-    pub async fn checkout_parts<Input>(
+    pub async fn detail<Input>(
         &self,
         host: &str,
         proof: DeviceProof,
         input: Input,
-        checkout_id: String,
+        detail: EcommerceDetail,
     ) -> Result<Value, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
@@ -1322,7 +1442,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
                     let company = company.clone();
                     let clock = clock.clone();
                     let pool = pool.clone();
-                    let checkout_id = checkout_id.clone();
+                    let detail = detail.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -1340,45 +1460,36 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
                             now,
                         )
                         .await?;
-                        // TS `checkoutRecord(id, detail=true)` scope binds:
-                        // selected branch/department, NULL-tolerant.
-                        let branch = actor.branch_id.as_ref().map(|v| v.as_str().to_owned());
-                        let department =
-                            actor.department_id.as_ref().map(|v| v.as_str().to_owned());
-                        let row = sqlx::query(
-                            "SELECT x.sales_order_id,c.branch_id,c.department_id \
-                             FROM ecommerce_checkouts x \
-                             JOIN ecommerce_carts c ON c.id=x.cart_id \
-                             JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\
-                             \"department_id\",\"kind\",\"number\",\"party_id\",\
-                             \"warehouse_id\",\"currency\",\"order_date\",\"due_date\",\
-                             \"note\",\"state\",\"subtotal_minor\",\"tax_minor\",\
-                             \"source_id\",\"version\",\"created_by\",\"approved_by\",\
-                             \"created_at\",\"updated_at\",\"price_list_id\",\
-                             \"price_list_version\",\"discount_reason\",\
-                             \"discount_approval_required\",\"discount_approved_by\",\
-                             \"discount_approved_at\" FROM commerce_orders) o \
-                             ON o.id=x.sales_order_id \
-                             WHERE x.id=$1 AND c.company_id=$2 \
-                               AND ($3::text IS NULL OR c.branch_id=$3) \
-                               AND ($4::text IS NULL OR c.department_id=$4)",
-                        )
-                        .bind(checkout_id.as_str())
-                        .bind(company.as_str())
-                        .bind(branch.as_deref())
-                        .bind(department.as_deref())
-                        .fetch_optional(&mut *connection)
-                        .await?;
-                        let row = row.ok_or_else(|| {
-                            BusinessError::new(
-                                FailureKind::NotFound,
-                                "CHECKOUT_NOT_FOUND",
-                                "Checkout not found.",
-                            )
-                        })?;
-                        let sales_order_id: String = row.try_get("sales_order_id")?;
-                        let checkout_branch: String = row.try_get("branch_id")?;
-                        let checkout_department: Option<String> = row.try_get("department_id")?;
+                        actor.require_read(now)?;
+                        let (checkout_id, include_order) = match detail {
+                            EcommerceDetail::Cart(cart_id) => {
+                                let data = EcommerceCartPostgresBackend::read_authorized(
+                                    connection, &actor, &cart_id, now,
+                                ).await?;
+                                return Ok(json!({"data": data, "context": work_context(current)}));
+                            }
+                            EcommerceDetail::Checkout(id) => (id, false),
+                            EcommerceDetail::CheckoutWithOrder(id) => (id, true),
+                        };
+                        let checkout_scope = erpx_ecommerce_server::public::native_checkout_detail::CheckoutDetailScope {
+                            checkout_id: checkout_id.clone(),
+                            company_id: company.as_str().to_owned(),
+                            branch_id: actor.branch_id.as_ref().map(|id| id.as_str().to_owned()),
+                            department_id: actor.department_id.as_ref().map(|id| id.as_str().to_owned()),
+                        };
+                        let checkout = erpx_ecommerce_server::public::native_checkout_detail::PgCheckoutDetailRead::read_authorized(
+                            connection, &checkout_scope,
+                        ).await?;
+                        if !include_order {
+                            return Ok(json!({"checkout": checkout}));
+                        }
+                        let sales_order_id = checkout["sales_order_id"].as_str().ok_or_else(unavailable)?.to_owned();
+                        let checkout_branch = checkout["branch_id"].as_str().ok_or_else(unavailable)?.to_owned();
+                        let checkout_department = match checkout.get("department_id") {
+                            Some(Value::Null) => None,
+                            Some(Value::String(id)) => Some(id.clone()),
+                            _ => return Err(unavailable().into()),
+                        };
                         let scoped = scoped_actor(current, checkout_branch, checkout_department)?;
                         let mut order = {
                             let mut reads = PgCommerceOrders::new(&mut *connection);
@@ -1419,11 +1530,21 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
                             .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
                         order["lotAllocations"] =
                             order_section(connection, lots_statement.sql, &sales_order_id).await?;
-                        let links =
-                            read_detail_links(&PgDetailLinkRead::new(pool), &checkout_id).await?;
+                        if checkout_id.is_empty() || company_id.as_str().is_empty() {
+                            return Err(scope().into());
+                        }
+                        let links = read_detail_links(
+                            &PgDetailLinkRead::new(pool),
+                            &DetailLinkScope {
+                                checkout_id: checkout_id.clone(),
+                                company_id: company_id.as_str().to_owned(),
+                            },
+                        )
+                        .await?;
                         let purchase =
                             purchase_controls(connection, &company_id, current, now).await?;
                         let mut parts = json!({
+                            "checkout": checkout,
                             "order": order,
                             "fulfillmentLinks": links["fulfillmentLinks"],
                             "returnLinks": links["returnLinks"],
@@ -1431,7 +1552,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteReadService<C> {
                         if let Some(purchase) = purchase {
                             parts["purchase"] = purchase;
                         }
-                        Ok(parts)
+                        Ok(json!({"data": parts, "context": work_context(current)}))
                     })
                 },
             )
@@ -1501,17 +1622,116 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteHttpBackend for EcommerceRo
         })
     }
 
-    fn checkout_parts<'a>(
+    fn detail<'a>(
         &'a self,
         headers: &'a HeaderMap,
-        checkout_id: &'a str,
+        detail: EcommerceDetail,
     ) -> EcommerceRouteHttpFuture<'a, Value> {
         Box::pin(async move {
             let (host, proof, selection) = self.context(headers)?;
             self.service
-                .checkout_parts(&host, proof, move || Ok(selection), checkout_id.to_owned())
+                .detail(&host, proof, move || Ok(selection), detail)
                 .await
                 .map_err(business)
         })
+    }
+
+    fn authenticate<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+    ) -> EcommerceRouteHttpFuture<'a, ()> {
+        Box::pin(async move {
+            let host = headers
+                .get("host")
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(not_found)?
+                .to_owned();
+            let inbound = parse_inbound_account_request(&self.policy, headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            const PROBED: &'static str = "ECOMMERCE_AUTHENTICATION_PROBED";
+            let probed = self
+                .service
+                .authorizer
+                .execute_with_sources_deferred(
+                    &host,
+                    inbound.into_proof(),
+                    move || {
+                        Err::<HoldingWorkspaceRequest, BusinessError>(BusinessError::new(
+                            FailureKind::Conflict,
+                            PROBED,
+                            "Authentication verified.",
+                        ))
+                    },
+                    EcommerceRouteReadService::<C>::access(),
+                    RouteSources,
+                    authentication_probed,
+                )
+                .await;
+            match probed {
+                Ok(()) => Ok(()),
+                Err(PgTransactionError::Business(error)) if error.code == PROBED => Ok(()),
+                Err(PgTransactionError::Business(error)) => Err(error),
+                Err(PgTransactionError::Persistence(_)) => Err(unavailable()),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod command_workspace_tests {
+    use super::*;
+    use erpx_platform_shared_server::public::CompanyId;
+
+    fn headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", "company-1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment-version", "3"),
+        ] {
+            headers.insert(name, value.parse().unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn command_preserves_rendered_selection_for_live_authorization() {
+        let captured = CapturedHoldingMutation::capture(
+            &headers(),
+            Some("north".into()),
+            Some("sales".into()),
+        );
+        let company = CompanyId::new("company-1").unwrap();
+        let request = command_workspace(captured.resolve().unwrap(), &company).unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.branch_slug.as_deref(), Some("north"));
+        assert_eq!(request.department_slug.as_deref(), Some("sales"));
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn command_denies_missing_duplicate_and_cross_company_selections() {
+        let company = CompanyId::new("company-2").unwrap();
+        let capture = |headers: &HeaderMap| CapturedHoldingMutation::capture(headers, None, None);
+        assert!(command_workspace(capture(&headers()).resolve().unwrap(), &company).is_err());
+        let read = capture(&HeaderMap::new())
+            .resolve_read(company.clone())
+            .unwrap();
+        assert!(command_workspace(read, &company).is_err());
+        for name in headers().keys() {
+            let mut partial = headers();
+            let value = partial.remove(name).unwrap();
+            assert!(capture(&partial).resolve().is_err());
+            let mut duplicate = headers();
+            duplicate.append(name.clone(), value);
+            assert!(capture(&duplicate).resolve().is_err());
+        }
     }
 }

@@ -67,7 +67,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -271,7 +271,7 @@ fn bounded_scalar(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Null | serde_json::Value::Bool(_) => true,
         serde_json::Value::Number(number) => number.as_f64().is_some_and(|value| value.is_finite()),
-        serde_json::Value::String(text) => text.len() <= 8192,
+        serde_json::Value::String(text) => text.chars().count() <= 8192,
         _ => false,
     }
 }

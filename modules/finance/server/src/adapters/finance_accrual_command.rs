@@ -302,7 +302,7 @@ fn utf16_len(value: &str) -> usize {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10
+    value.chars().count() == 10
         && value.as_bytes().get(4) == Some(&b'-')
         && value.as_bytes().get(7) == Some(&b'-')
         && time::Date::parse(
@@ -320,7 +320,7 @@ fn valid_money(value: &str) -> bool {
     !whole.is_empty()
         && whole.bytes().all(|byte| byte.is_ascii_digit())
         && fraction.is_none_or(|fraction| {
-            (1..=2).contains(&fraction.len()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            (1..=2).contains(&fraction.chars().count()) && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }
 
@@ -741,23 +741,30 @@ async fn read_run(
     }))
 }
 
+struct Commit<'a, T> {
+    actor: &'a AccrualCommandActor,
+    kind: &'a str,
+    values: Vec<Value>,
+    key: &'a CommandKey,
+    now: i64,
+    operation: &'a str,
+    record_id: &'a str,
+    request_hash: &'a str,
+    result: &'a T,
+}
+
 /// Commit one admitted owner write with its workflow receipt envelope on
 /// the caller's unit.
 async fn commit<T>(
     c: &mut PgConnection,
-    actor: &AccrualCommandActor,
-    kind: &str,
-    values: Vec<Value>,
-    key: &CommandKey,
-    now: i64,
-    operation: &str,
-    record_id: &str,
-    request_hash: &str,
-    result: &T,
+    req: Commit<'_, T>,
 ) -> Result<T, Error>
 where
     T: Clone + Serialize,
 {
+    let Commit {
+        actor, kind, values, key, now, operation, record_id, request_hash, result,
+    } = req;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
@@ -878,40 +885,52 @@ pub async fn create_accrual_schedule(
     };
     commit(
         c,
-        actor,
-        CREATE_KIND,
-        vec![
-            json!(id),
-            json!(actor.company_id),
-            json!(prepared.description),
-            json!(prepared.debit_account_id),
-            json!(prepared.credit_account_id),
-            json!(prepared.currency),
-            json!(total),
-            json!(prepared.start_date),
-            json!(prepared.end_date),
-            json!(prepared.start_date),
-            json!(prepared.frequency),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-            json!(format!("accrual-event-{}", command.as_str())),
-            json!(id),
-            json!(actor.company_id),
-            json!("created"),
-            json!(actor.user_id),
-            json!("Schedule prepared for independent approval"),
-            json!(evidence),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.accrual.create",
-        &id,
-        &request_hash,
-        &result,
+        Commit {
+            actor,
+            kind: CREATE_KIND,
+            values: vec![
+                json!(id),
+                json!(actor.company_id),
+                json!(prepared.description),
+                json!(prepared.debit_account_id),
+                json!(prepared.credit_account_id),
+                json!(prepared.currency),
+                json!(total),
+                json!(prepared.start_date),
+                json!(prepared.end_date),
+                json!(prepared.start_date),
+                json!(prepared.frequency),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+                json!(format!("accrual-event-{}", command.as_str())),
+                json!(id),
+                json!(actor.company_id),
+                json!("created"),
+                json!(actor.user_id),
+                json!("Schedule prepared for independent approval"),
+                json!(evidence),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.accrual.create",
+            record_id: &id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
+}
+
+pub struct DecideAccrual<'a> {
+    pub actor: &'a AccrualCommandActor,
+    pub facts: &'a AccrualCommandFacts,
+    pub command: &'a CommandKey,
+    pub schedule_id: &'a str,
+    pub action: &'a str,
+    pub input: &'a AccrualDecisionInput,
+    pub now: i64,
 }
 
 /// Decide a schedule (`approve` / `cancel`) on the caller's unit. Retained
@@ -920,14 +939,11 @@ pub async fn create_accrual_schedule(
 /// version, transition + independent-approver checks, then commit.
 pub async fn decide_accrual_schedule(
     c: &mut PgConnection,
-    actor: &AccrualCommandActor,
-    facts: &AccrualCommandFacts,
-    command: &CommandKey,
-    schedule_id: &str,
-    action: &str,
-    input: &AccrualDecisionInput,
-    now: i64,
+    req: DecideAccrual<'_>,
 ) -> Result<AccrualDecisionResult, Error> {
+    let DecideAccrual {
+        actor, facts, command, schedule_id, action, input, now,
+    } = req;
     serializable(c).await?;
     if !actor_coherent(actor) {
         return Err(unavailable());
@@ -999,34 +1015,36 @@ pub async fn decide_accrual_schedule(
     };
     commit(
         c,
-        actor,
-        DECIDE_KIND,
-        vec![
-            json!(status),
-            json!(status),
-            json!(actor.user_id),
-            json!(now),
-            json!(schedule_id),
-            json!(format!("accrual-event-{}", command.as_str())),
-            json!(schedule_id),
-            json!(actor.company_id),
-            json!(if action == "approve" {
-                "approved"
-            } else {
-                "cancelled"
-            }),
-            json!(actor.user_id),
-            json!(version),
-            json!(decision.reason),
-            json!(evidence),
-            json!(now),
-        ],
-        command,
-        now,
-        &operation,
-        schedule_id,
-        &request_hash,
-        &result,
+        Commit {
+            actor,
+            kind: DECIDE_KIND,
+            values: vec![
+                json!(status),
+                json!(status),
+                json!(actor.user_id),
+                json!(now),
+                json!(schedule_id),
+                json!(format!("accrual-event-{}", command.as_str())),
+                json!(schedule_id),
+                json!(actor.company_id),
+                json!(if action == "approve" {
+                    "approved"
+                } else {
+                    "cancelled"
+                }),
+                json!(actor.user_id),
+                json!(version),
+                json!(decision.reason),
+                json!(evidence),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: &operation,
+            record_id: schedule_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1158,72 +1176,74 @@ pub async fn prepare_accrual_run(
     let event_id = format!("accrual-event-{}", command.as_str());
     commit(
         c,
-        actor,
-        PREPARE_KIND,
-        vec![
-            json!(journal_id),
-            json!(actor.company_id),
-            json!(chart_id),
-            json!(period_id),
-            json!(number),
-            json!(period_end_value),
-            json!(schedule.currency),
-            json!(1_000_000),
-            json!("accrual_schedule"),
-            json!(run_id),
-            json!(memo),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-            json!(format!("{journal_id}-0")),
-            json!(journal_id),
-            json!(schedule.debit_account_id),
-            json!(schedule.description),
-            json!(amount),
-            json!(0),
-            json!(amount),
-            json!(0),
-            json!("{}"),
-            json!(format!("{journal_id}-1")),
-            json!(journal_id),
-            json!(schedule.credit_account_id),
-            json!(schedule.description),
-            json!(0),
-            json!(amount),
-            json!(0),
-            json!(amount),
-            json!("{}"),
-            json!(run_id),
-            json!(schedule_id),
-            json!(actor.company_id),
-            json!(period_start),
-            json!(period_end_value),
-            json!(amount),
-            json!(schedule.currency),
-            json!(journal_id),
-            json!(schedule.version),
-            json!(source_hash),
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-            json!(event_id),
-            json!(schedule_id),
-            json!(run_id),
-            json!(actor.company_id),
-            json!("prepared"),
-            json!(actor.user_id),
-            json!(schedule.version),
-            json!(1),
-            json!("Prepare period accrual"),
-            json!(evidence),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.accrual.prepare",
-        &run_id,
-        &request_hash,
-        &result,
+        Commit {
+            actor,
+            kind: PREPARE_KIND,
+            values: vec![
+                json!(journal_id),
+                json!(actor.company_id),
+                json!(chart_id),
+                json!(period_id),
+                json!(number),
+                json!(period_end_value),
+                json!(schedule.currency),
+                json!(1_000_000),
+                json!("accrual_schedule"),
+                json!(run_id),
+                json!(memo),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+                json!(format!("{journal_id}-0")),
+                json!(journal_id),
+                json!(schedule.debit_account_id),
+                json!(schedule.description),
+                json!(amount),
+                json!(0),
+                json!(amount),
+                json!(0),
+                json!("{}"),
+                json!(format!("{journal_id}-1")),
+                json!(journal_id),
+                json!(schedule.credit_account_id),
+                json!(schedule.description),
+                json!(0),
+                json!(amount),
+                json!(0),
+                json!(amount),
+                json!("{}"),
+                json!(run_id),
+                json!(schedule_id),
+                json!(actor.company_id),
+                json!(period_start),
+                json!(period_end_value),
+                json!(amount),
+                json!(schedule.currency),
+                json!(journal_id),
+                json!(schedule.version),
+                json!(source_hash),
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+                json!(event_id),
+                json!(schedule_id),
+                json!(run_id),
+                json!(actor.company_id),
+                json!("prepared"),
+                json!(actor.user_id),
+                json!(schedule.version),
+                json!(1),
+                json!("Prepare period accrual"),
+                json!(evidence),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.accrual.prepare",
+            record_id: &run_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1323,39 +1343,41 @@ pub async fn post_accrual_run(
     };
     commit(
         c,
-        actor,
-        POST_KIND,
-        vec![
-            json!(actor.user_id),
-            json!(now),
-            json!(now),
-            json!(row.journal_id),
-            json!(actor.user_id),
-            json!(now),
-            json!(run_id),
-            json!(next),
-            json!(complete),
-            json!(now),
-            json!(row.schedule_id),
-            json!(row.schedule_version),
-            json!(format!("accrual-event-{}", command.as_str())),
-            json!(row.schedule_id),
-            json!(run_id),
-            json!(actor.company_id),
-            json!("posted"),
-            json!(actor.user_id),
-            json!(row.schedule_version + 1),
-            json!(version),
-            json!(decision.reason),
-            json!(evidence),
-            json!(now),
-        ],
-        command,
-        now,
-        "finance.accrual.post",
-        run_id,
-        &request_hash,
-        &result,
+        Commit {
+            actor,
+            kind: POST_KIND,
+            values: vec![
+                json!(actor.user_id),
+                json!(now),
+                json!(now),
+                json!(row.journal_id),
+                json!(actor.user_id),
+                json!(now),
+                json!(run_id),
+                json!(next),
+                json!(complete),
+                json!(now),
+                json!(row.schedule_id),
+                json!(row.schedule_version),
+                json!(format!("accrual-event-{}", command.as_str())),
+                json!(row.schedule_id),
+                json!(run_id),
+                json!(actor.company_id),
+                json!("posted"),
+                json!(actor.user_id),
+                json!(row.schedule_version + 1),
+                json!(version),
+                json!(decision.reason),
+                json!(evidence),
+                json!(now),
+            ],
+            key: command,
+            now,
+            operation: "finance.accrual.post",
+            record_id: run_id,
+            request_hash: &request_hash,
+            result: &result,
+        },
     )
     .await
 }
@@ -1387,7 +1409,6 @@ mod tests {
             "{\"description\":\"Monthly rent accrual\",\"debitAccountId\":\"acct-debit\",\
              \"creditAccountId\":\"acct-credit\",\"currency\":\"THB\",\"total\":\"1200.5\",\
              \"startDate\":\"2025-01-01\",\"endDate\":\"2025-12-01\",\"frequency\":\"monthly\"}"
-                .replace(" ", "")
         );
     }
 

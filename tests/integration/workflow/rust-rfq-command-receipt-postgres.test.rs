@@ -38,6 +38,14 @@ async fn exact_typescript_fingerprint_and_receipt_source_are_retained() {
         // Purchase classifies history from the row even when replay's hash conflicts.
         assert!(matches!(receipt.compare(&actor,"procurement.rfq.submit","other",&input).unwrap(),RfqReceiptMatch::Conflict));
         assert!(receipt.selects_purchase_history(&mut tx,"procurement.rfq.submit","user","company").await.unwrap());
+        let changed_user=SourceOrderedFingerprintActor{user_id:"other",assignment_id:"assignment",role:&role,company_id:"company",branch:CommandField::Null,department:CommandField::Null,authority:CommandField::Value(ScopedWorkAuthority{session_id:"session",revision:0,assignment_version:1})};
+        let revoked=SourceOrderedFingerprintActor{user_id:"user",assignment_id:"assignment",role:&role,company_id:"company",branch:CommandField::Null,department:CommandField::Null,authority:CommandField::Value(ScopedWorkAuthority{session_id:"session",revision:0,assignment_version:2})};
+        assert!(matches!(receipt.compare(&changed_user,"procurement.rfq.submit","rfq",&input).unwrap(),RfqReceiptMatch::Conflict));
+        assert!(matches!(receipt.compare(&revoked,"procurement.rfq.submit","rfq",&input).unwrap(),RfqReceiptMatch::Conflict));
+        assert!(matches!(receipt.compare(&actor,"procurement.rfq.submit","rfq",&input).unwrap(),RfqReceiptMatch::Match(Some("{\"id\":\"rfq\",\"version\":2}"))));
+        receipt.require_current(&mut tx).await.unwrap();
+        let effects:i64=sqlx::query_scalar::<_,i64>("SELECT count(*) FROM public.command_receipts WHERE command_id='key'").fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(effects,1);
         sqlx::query("INSERT INTO public.command_receipts VALUES('bad','hash',NULL,'procurement.rfq.submit','user','invalid')").execute(&mut *tx).await.unwrap();
         let bad=inspect_rfq_receipt(&mut tx,"bad").await.unwrap();
         sqlx::query("SAVEPOINT malformed_authority").execute(&mut *tx).await.unwrap();

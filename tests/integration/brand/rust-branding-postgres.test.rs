@@ -622,15 +622,28 @@ async fn presentation_reads_render_brand_workspace_documents_profiles_and_eviden
         assert_eq!(rendered["primary_attachment_id"], "attachment-logo");
         assert!(brand_evidence(&pool, &owner, "branch-other").await.unwrap().is_none());
 
-        let unprivileged = BrandActor::new(
+        let workspace_reader = BrandActor::new(
             "h001",
             command_actor("company", "owner", "assign-owner", "holding_owner"),
             vec![],
             vec!["records.read".into()],
         );
+        let shell_brand = workspace_brand(&pool, &workspace_reader, &context)
+            .await
+            .unwrap();
+        assert_eq!(shell_brand.scope_kind, "holding");
+        assert_eq!(shell_brand.scope_id, "h001");
+        assert_eq!(shell_brand.label, "Acme Holding");
+
+        let unprivileged = BrandActor::new(
+            "h001",
+            command_actor("company", "owner", "assign-owner", "holding_owner"),
+            vec![],
+            vec![],
+        );
         assert_eq!(
             code(workspace_brand(&pool, &unprivileged, &context).await.unwrap_err()),
-            "MODULE_FORBIDDEN"
+            "PERMISSION_REQUIRED"
         );
     })
     .await;

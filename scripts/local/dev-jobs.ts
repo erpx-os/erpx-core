@@ -2,9 +2,11 @@ import { accessSync, constants } from "node:fs";
 import { copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pinnedNode } from "./app-task";
+import { scannerChildEnvironment } from "./scanner-environment";
 
 // Use the production Node HTTPS implementation, including verified DNS pinning.
 const node = pinnedNode();
+const root = resolve(import.meta.dirname, "../..");
 const manifest = resolve(process.env.ERPX_JOBS_DATABASE_MANIFEST ?? ".runtime/local-test/config/databases-jobs.json");
 const candidates = [
   process.env.ERPX_NATIVE_SERVER_BIN,
@@ -36,7 +38,7 @@ if (!bundle.success) throw new Error("DEV_JOBS_BUILD_FAILED");
 const child = Bun.spawn([node, resolve(outdir, "jobs.mjs")], {
   stdout: "inherit", stderr: "inherit", stdin: "ignore",
   env: {
-    ...process.env,
+    ...scannerChildEnvironment(root, process.env),
     ERPX_PROCESS_ROLE: "jobs",
     ERPX_DATABASE_MANIFEST: manifest,
     ERPX_NATIVE_SERVER_BIN: native,

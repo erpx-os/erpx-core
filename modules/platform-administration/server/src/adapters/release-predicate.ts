@@ -127,10 +127,11 @@ function thbCurrencyProbeSql(source: string, condition: string) {
 
 export async function releaseCurrencyPredicate(companyExpression: string) {
   const finance = await financePlatformSources();
+  const commerce = await commercePlatformSources();
   // The scalar wrapper uses a parameter expression exactly once.
   return fillReadHead(predicateTemplates.currencyPredicate, {
     financeProbe: thbCurrencyProbeSql(finance.finance_charts, "c.base_currency<>'THB'"),
-    commerceProbe: thbCurrencyProbeSql(commercePlatformSources.commerce_settings, "c.currency<>'THB'"),
+    commerceProbe: thbCurrencyProbeSql(commerce.commerce_settings, "c.currency<>'THB'"),
     posProbe: thbCurrencyProbeSql(posPlatformSources.pos_settings, "c.currency<>'THB'"),
     pmsProbe: thbCurrencyProbeSql(pmsPlatformSources.pms_properties, "c.config_json::jsonb->>'currency' IS DISTINCT FROM 'THB'"),
     peopleProbe: thbCurrencyProbeSql(people_payrollPlatformSources.hr_pay_groups, "c.status='active' AND (c.country_code<>'TH' OR c.currency<>'THB')"),
@@ -142,8 +143,9 @@ export async function acceptedReleasePredicate(companyExpression: string, scope:
   if (artifact.softwareVersion === 'unbuilt') return 'FALSE';
   const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
   const criteria = criteriaForScope(scope).map(row => `(${literal(row.id)},${literal(row.permission)})`).join(',');
+  const identityAccess = await identity_accessPlatformSources();
   const requiredGate = fillReadHead(predicateTemplates.requiredGate, {
-    assignmentsProjection: identity_accessPlatformSources.assignments,
+    assignmentsProjection: identityAccess.assignments,
   });
   return fillReadHead(predicateTemplates.acceptedPredicate, {
     revisionTable: releaseRevisionTable(scope),

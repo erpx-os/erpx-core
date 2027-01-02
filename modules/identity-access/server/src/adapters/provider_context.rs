@@ -21,7 +21,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::get,
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -272,7 +272,7 @@ async fn snapshot(
     let mut choices = Vec::new();
     for assignment in assignments {
         let id: String = assignment.try_get("id").map_err(p)?;
-        if id.is_empty() || id.len() > 128 {
+        if id.is_empty() || id.chars().count() > 128 {
             continue;
         }
         let role_id: String = assignment.try_get("role").map_err(p)?;
@@ -800,16 +800,16 @@ fn bounded_with_cookie(seed: &ProviderContextSeed) -> Response {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-fn unique_header<'a>(
-    headers: &'a HeaderMap,
+fn unique_header(
+    headers: &HeaderMap,
     name: HeaderName,
-) -> Result<Option<&'a str>, BusinessError> {
+) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
@@ -874,7 +874,7 @@ fn actor(
 ) -> Result<(ProviderContextActor, Arc<dyn ProviderContextPort>), BusinessError> {
     let port = target(state, headers, slug)?.clone();
     let public_host = unique_header(headers, PREFERENCE_HOST)?
-        .filter(|value| !value.is_empty() && value.len() <= 253)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 253)
         .ok_or_else(|| {
             BusinessError::new(
                 FailureKind::Forbidden,
@@ -900,7 +900,7 @@ fn actor(
         }
     }
     let user_id = unique_header(headers, CONTEXT_USER)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(|| {
             BusinessError::new(
                 FailureKind::Unauthenticated,
@@ -909,15 +909,15 @@ fn actor(
             )
         })?;
     let session_id = unique_header(headers, CONTEXT_SESSION)?
-        .filter(|value| !value.is_empty() && value.len() <= 200)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 200)
         .ok_or_else(session_revoked)?;
     let audience = match unique_header(headers, PREFERENCE_AUDIENCE)? {
-        Some(value) if value.is_empty() || value.len() > 128 => return Err(malformed()),
+        Some(value) if value.is_empty() || value.chars().count() > 128 => return Err(malformed()),
         Some(value) => Some(value.to_owned()),
         None => None,
     };
     let selected_cookie = unique_header(headers, ASSIGNMENT_COOKIE)?
-        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 128)
         .map(str::to_owned);
     let remember = unique_header(headers, REMEMBER)?.is_some_and(|value| value == "1");
     Ok((
@@ -935,7 +935,7 @@ fn actor(
 fn selection_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, KEY_HEADER)?
         .filter(|value| {
-            (8..=128).contains(&value.len())
+            (8..=128).contains(&value.chars().count())
                 && value
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))

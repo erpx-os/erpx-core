@@ -122,9 +122,11 @@ fn actor(headers: &HeaderMap) -> Result<TimeActor, BusinessError> {
     })
 }
 
+type Configured = BTreeMap<(String, String), (TimeTarget, Arc<TimePorts>)>;
+
 fn configure(
     entries: impl IntoIterator<Item = (TimeTarget, Arc<TimePorts>)>,
-) -> Result<BTreeMap<(String, String), (TimeTarget, Arc<TimePorts>)>, BusinessError> {
+) -> Result<Configured, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()

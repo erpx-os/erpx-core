@@ -308,6 +308,58 @@ async fn confirmed_cancel_releases_only_open_reservations_and_writes_one_unit() 
                 .await
                 .unwrap();
         assert_eq!(version, 4);
+        let released: i64 = sqlx::query_scalar(
+            "SELECT released_milli FROM inventory_order_reservations WHERE id='res-open'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(released, 4000);
+
+        let duplicate_key = "sales-cancel-0002";
+        let error = run_error(
+            &pool,
+            reviewer(),
+            command("sales-confirmed", 4, duplicate_key),
+        )
+        .await;
+        assert_eq!(error.code, "SALES_CANCELLATION_CONFIRMED_REQUIRED");
+        assert_eq!(counts(&pool, duplicate_key).await, (0, 0, 0));
+        assert_eq!(counts(&pool, key).await, (1, 1, 1));
+        let row = sqlx::query(
+            "SELECT state,version,updated_at FROM commerce_orders WHERE id='sales-confirmed'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(row.get::<String, _>("state"), "cancelled");
+        assert_eq!(row.get::<i64, _>("version"), 4);
+        assert_eq!(row.get::<i64, _>("updated_at"), NOW.get());
+        let rows: Vec<(String, i64, i64, Option<String>)> = sqlx::query_as(
+            "SELECT id,released_milli,quantity_milli,release_reason \
+             FROM inventory_order_reservations WHERE order_line_id='sales-confirmed-line' \
+             ORDER BY id",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "res-already".into(),
+                    1500,
+                    2000,
+                    Some("Already released".into())
+                ),
+                (
+                    "res-open".into(),
+                    4000,
+                    5000,
+                    Some("Source order cancelled".into())
+                ),
+            ]
+        );
     })
     .await;
 }

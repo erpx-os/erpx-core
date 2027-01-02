@@ -27,7 +27,7 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU64, AtomicU8, Ordering},
     },
 };
 
@@ -79,6 +79,7 @@ fn private_directory() -> tempfile::TempDir {
 struct Bridge {
     pdf: Vec<u8>,
     mode: Arc<AtomicU8>,
+    epoch: Arc<AtomicU64>,
 }
 impl PgLegalProcessingBridge for Bridge {
     async fn authorize_queue(
@@ -222,7 +223,11 @@ impl PgLegalPdfVerificationBridge for Bridge {
         }
         Ok(LegalOriginalRead {
             source_data_sha256: hex::encode(Sha256::digest(
-                format!("synthetic-source-data/v1:{revision}").as_bytes(),
+                format!(
+                    "synthetic-source-data/v1:{revision}:{}",
+                    self.epoch.load(Ordering::SeqCst)
+                )
+                .as_bytes(),
             )),
             bytes: self.pdf.clone(),
             witness: "canonical-original-1".to_owned(),
@@ -321,6 +326,7 @@ async fn actual_rust_pdf_result_and_material_receipts_retain_with_the_owner_tran
                     let mut bridge = Bridge {
                         pdf: pdf(),
                         mode: Arc::new(AtomicU8::new(0)),
+                        epoch: Arc::new(AtomicU64::new(0)),
                     };
                     let mut ids = Identifiers {
                         prefix: "retained",
@@ -394,6 +400,7 @@ async fn authority_canonical_source_and_trust_changes_cannot_retain_a_valid_insp
                         let mut bridge = Bridge {
                             pdf: pdf(),
                             mode: change.clone(),
+                            epoch: Arc::new(AtomicU64::new(0)),
                         };
                         let mut ids = Identifiers {
                             prefix: "blocked",
@@ -460,7 +467,7 @@ async fn raw_object_key_and_self_approved_company_trust_are_refused_before_verif
         fixture::with_database(2,move |pool|async move {
             setup(&pool,canonical,self_approved).await;let uow=PgUnitOfWork::new(pool.clone());
             let result=uow.run::<(),BusinessError,_>(TransactionOptions::default(),|connection|Box::pin(async move {
-                let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0))};let mut ids=Identifiers{prefix:"never-retained",next:0};
+                let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0)),epoch:Arc::new(AtomicU64::new(0))};let mut ids=Identifiers{prefix:"never-retained",next:0};
                 let mut repository=PgPdfVerificationRepository::new(HoldingId::new("holding-a").unwrap(),CompanyId::new("company-a").unwrap(),connection,&mut bridge,&FixedClock,&mut ids);
                 repository.load_authorized(&job()).await?;Ok(())
             })).await;
@@ -491,14 +498,14 @@ async fn committed_job_lease_actual_pdf_inspection_and_completion_share_the_curr
         for (name,tool_unavailable) in [("queued-pdf",false),("queued-failed-tool",true)] {
             sqlx::query("INSERT INTO legal_processing_jobs(id,company_id,item_id,document_id,checksum,kind,state,actor_json,created_by,created_at)SELECT $1,'company-a','item','document',checksum,'verify','queued','{}','requester',0 FROM legal_documents WHERE id='document'").bind(name).execute(pool.raw()).await.unwrap();
             let lease=uow.run::<_,BusinessError,_>(TransactionOptions::default(),|connection|Box::pin(async move {
-                let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0))};let mut ids=Identifiers{prefix:"claimed-job",next:0};
+                let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0)),epoch:Arc::new(AtomicU64::new(0))};let mut ids=Identifiers{prefix:"claimed-job",next:0};
                 Ok(PgLegalProcessingRepository::new(HoldingId::new("holding-a").unwrap(),CompanyId::new("company-a").unwrap(),connection,&mut bridge,&FixedClock,&mut ids).claim(None).await?.lease.unwrap())
             })).await.unwrap();
             assert_eq!(lease.job.id.as_str(),name);
             let verifier=verifier.clone();
             let result=uow.run::<_,BusinessError,_>(TransactionOptions::default(),move|connection| {
                 let lease=lease.clone();let verifier=verifier.clone();Box::pin(async move {
-                    let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0))};let mut ids=Identifiers{prefix:if tool_unavailable{"tool-failed"}else{"real-job"},next:0};
+                    let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0)),epoch:Arc::new(AtomicU64::new(0))};let mut ids=Identifiers{prefix:if tool_unavailable{"tool-failed"}else{"real-job"},next:0};
                     let source=load_current_legal_processing_source(connection,LegalProcessingSourceRequest{holding_id:HoldingId::new("holding-a").unwrap(),company_id:CompanyId::new("company-a").unwrap(),job_id:lease.job.id.clone(),lease_token:lease.token.clone()},FixedClock.now().get()).await?;
                     source.require_current_or_completed(connection,FixedClock.now().get()).await?;
                     let result=if tool_unavailable {inspect_current_legal_pdf(connection,&mut bridge,&UnavailableVerifier,&FixedClock,&mut ids,&source).await?}
@@ -572,13 +579,13 @@ async fn split_pdf_computation_releases_locks_and_remints_current_source_and_tru
             sqlx::query("INSERT INTO legal_processing_jobs(id,company_id,item_id,document_id,checksum,kind,state,actor_json,created_by,created_at)SELECT 'split-job','company-a','item','document',checksum,'verify','queued','{}','requester',0 FROM legal_documents WHERE id='document'").execute(pool.raw()).await.unwrap();
             let uow=PgUnitOfWork::new(pool.clone());
             let lease=uow.run::<_,BusinessError,_>(TransactionOptions::default(),|connection|Box::pin(async move {
-                let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0))};let mut ids=Identifiers{prefix:"split-lease",next:0};
+                let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0)),epoch:Arc::new(AtomicU64::new(0))};let mut ids=Identifiers{prefix:"split-lease",next:0};
                 Ok(PgLegalProcessingRepository::new(HoldingId::new("holding-a").unwrap(),CompanyId::new("company-a").unwrap(),connection,&mut bridge,&FixedClock,&mut ids).claim(None).await?.lease.unwrap())
             })).await.unwrap();
             let prepared=uow.run::<_,BusinessError,_>(TransactionOptions::default(),move |connection| {
                 let lease=lease.clone();Box::pin(async move {
                     let source=load_current_legal_processing_source(connection,LegalProcessingSourceRequest{holding_id:lease.job.holding_id.clone(),company_id:lease.job.company_id.clone(),job_id:lease.job.id.clone(),lease_token:lease.token.clone()},FixedClock.now().get()).await?;
-                    let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0))};let mut ids=Identifiers{prefix:"prepared-only",next:0};
+                    let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(0)),epoch:Arc::new(AtomicU64::new(0))};let mut ids=Identifiers{prefix:"prepared-only",next:0};
                     prepare_current_legal_pdf(connection,&mut bridge,&FixedClock,&mut ids,&source).await
                 })
             }).await.unwrap();
@@ -591,7 +598,7 @@ async fn split_pdf_computation_releases_locks_and_remints_current_source_and_tru
                 let computed=computed.clone();Box::pin(async move {
                     let lease=computed.lease();
                     let source=load_current_legal_processing_source(connection,LegalProcessingSourceRequest{holding_id:lease.job.holding_id.clone(),company_id:lease.job.company_id.clone(),job_id:lease.job.id.clone(),lease_token:lease.token.clone()},OffsetClock(6_000).now().get()).await?;
-                    let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(if mutation=="allowed-authority-token-change"{2}else{0}))};let mut ids=Identifiers{prefix:"split-retained",next:0};
+                    let mut bridge=Bridge{pdf:pdf(),mode:Arc::new(AtomicU8::new(if mutation=="allowed-authority-token-change"{2}else{0})),epoch:Arc::new(AtomicU64::new(0))};let mut ids=Identifiers{prefix:"split-retained",next:0};
                     let result=retain_current_legal_pdf(connection,&mut bridge,&OffsetClock(6_000),&mut ids,&source,&computed).await?;
                     source.require_current_or_completed(connection,OffsetClock(6_000).now().get()).await?;
                     Ok(result)
@@ -608,4 +615,51 @@ async fn split_pdf_computation_releases_locks_and_remints_current_source_and_tru
             }
         }).await;
     }
+}
+
+#[tokio::test]
+async fn split_pdf_retention_refuses_changed_source_data_proof() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool, true, false).await;
+        sqlx::query("INSERT INTO legal_processing_jobs(id,company_id,item_id,document_id,checksum,kind,state,actor_json,created_by,created_at)SELECT 'proof-job','company-a','item','document',checksum,'verify','queued','{}','requester',0 FROM legal_documents WHERE id='document'").execute(pool.raw()).await.unwrap();
+        let uow = PgUnitOfWork::new(pool.clone());
+        let lease = uow.run::<_, BusinessError, _>(TransactionOptions::default(), |connection| Box::pin(async move {
+            let mut bridge = Bridge { pdf: pdf(), mode: Arc::new(AtomicU8::new(0)), epoch: Arc::new(AtomicU64::new(0)) };
+            let mut ids = Identifiers { prefix: "proof-lease", next: 0 };
+            Ok(PgLegalProcessingRepository::new(HoldingId::new("holding-a").unwrap(), CompanyId::new("company-a").unwrap(), connection, &mut bridge, &FixedClock, &mut ids).claim(None).await?.lease.unwrap())
+        })).await.unwrap();
+        assert_eq!(lease.job.id.as_str(), "proof-job");
+        let epoch = Arc::new(AtomicU64::new(0));
+        let prepare_epoch = epoch.clone();
+        let prepared = uow.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let lease = lease.clone();
+            let epoch = prepare_epoch.clone();
+            Box::pin(async move {
+                let source = load_current_legal_processing_source(connection, LegalProcessingSourceRequest { holding_id: lease.job.holding_id.clone(), company_id: lease.job.company_id.clone(), job_id: lease.job.id.clone(), lease_token: lease.token.clone() }, FixedClock.now().get()).await?;
+                let mut bridge = Bridge { pdf: pdf(), mode: Arc::new(AtomicU8::new(0)), epoch };
+                let mut ids = Identifiers { prefix: "proof-prepared", next: 0 };
+                prepare_current_legal_pdf(connection, &mut bridge, &FixedClock, &mut ids, &source).await
+            })
+        }).await.unwrap();
+        let directory = private_directory();
+        let verifier = BoundedPdfVerifier::new(Path::new(env!("CARGO_BIN_EXE_erpx-validate-pdf")), directory.path(), PdfProcessLimits::default()).unwrap();
+        let computed = Arc::new(compute_prepared_legal_pdf(prepared, &verifier, &FixedClock).await.unwrap());
+        assert_eq!(computed.report().status, ValidationState::Valid);
+        epoch.store(1, Ordering::SeqCst);
+        let retained = uow.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let computed = computed.clone();
+            let epoch = epoch.clone();
+            Box::pin(async move {
+                let lease = computed.lease();
+                let source = load_current_legal_processing_source(connection, LegalProcessingSourceRequest { holding_id: lease.job.holding_id.clone(), company_id: lease.job.company_id.clone(), job_id: lease.job.id.clone(), lease_token: lease.token.clone() }, FixedClock.now().get()).await?;
+                let mut bridge = Bridge { pdf: pdf(), mode: Arc::new(AtomicU8::new(0)), epoch };
+                let mut ids = Identifiers { prefix: "proof-retained", next: 0 };
+                retain_current_legal_pdf(connection, &mut bridge, &FixedClock, &mut ids, &source, &computed).await
+            })
+        }).await;
+        assert!(matches!(retained, Err(PgTransactionError::Business(ref error)) if error.code == "PDF_VERIFICATION_SNAPSHOT_CHANGED"));
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_document_inspections").fetch_one(pool.raw()).await.unwrap(), 0);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM legal_access_events WHERE action='document.verify'").fetch_one(pool.raw()).await.unwrap(), 0);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM legal_processing_jobs WHERE id='proof-job'").fetch_one(pool.raw()).await.unwrap(), "running");
+    }).await;
 }

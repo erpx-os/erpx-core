@@ -229,19 +229,17 @@ pub async fn read_current_maintenance_work<'a>(
         observed_at: now.get(),
     }))
 }
+const WORK_SELECT: &str = "SELECT CASE WHEN char_length(id)<=200 THEN id END id,CASE WHEN char_length(company_id)<=200 THEN company_id END company_id,CASE WHEN char_length(branch_id)<=200 THEN branch_id END branch_id,CASE WHEN char_length(department_id)<=200 THEN department_id END department_id,char_length(department_id)::bigint department_length,CASE WHEN char_length(asset_id)<=200 THEN asset_id END asset_id,owner_id,CASE WHEN char_length(status)<=32 THEN status END status,version,scheduled_at,downtime_started_at FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)";
 async fn row(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
     id: &RecordId,
     lock: bool,
 ) -> Result<Option<MaintenanceWorkSourceFacts>, Error> {
-    // Fixed selection from the owner's source; no title, evidence, reason, name,
-    // cost or unrelated profile is transferred merely to inspect action policy.
-    const SELECT: &str = "SELECT CASE WHEN octet_length(id)<=200 THEN id END id,CASE WHEN octet_length(company_id)<=200 THEN company_id END company_id,CASE WHEN octet_length(branch_id)<=200 THEN branch_id END branch_id,CASE WHEN octet_length(department_id)<=200 THEN department_id END department_id,octet_length(department_id)::bigint department_bytes,CASE WHEN octet_length(asset_id)<=200 THEN asset_id END asset_id,owner_id,CASE WHEN octet_length(status)<=32 THEN status END status,version,scheduled_at,downtime_started_at FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4)";
     let sql = if lock {
-        format!("{SELECT} FOR UPDATE")
+        format!("{WORK_SELECT} FOR UPDATE")
     } else {
-        SELECT.into()
+        WORK_SELECT.into()
     };
     let scope = current.selection().workspace();
     let Some(r) = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -254,7 +252,7 @@ async fn row(
     else {
         return Ok(None);
     };
-    if r.try_get::<Option<i64>, _>("department_bytes")?
+    if r.try_get::<Option<i64>, _>("department_length")?
         .is_some_and(|n| n > 200)
     {
         return Err(invalid().into());
@@ -314,4 +312,22 @@ fn changed() -> BusinessError {
 }
 fn invalid() -> PersistenceError {
     PersistenceError::new("MAINTENANCE_WORK_SOURCE_INVALID")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_select_counts_text_bounds_in_unicode_scalars() {
+        for column in ["id", "company_id", "branch_id", "department_id", "asset_id"] {
+            assert!(
+                WORK_SELECT.contains(&format!("char_length({column})<=200")),
+                "{column}"
+            );
+        }
+        assert!(WORK_SELECT.contains("char_length(status)<=32"));
+        assert!(WORK_SELECT.contains("char_length(department_id)::bigint department_length"));
+        assert!(!WORK_SELECT.contains("octet_length"));
+    }
 }

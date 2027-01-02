@@ -3,9 +3,9 @@ pub use crate::adapters::self_service::{
     NEXT_SHIFT_OPEN_PREDICATE, NEXT_SHIFT_SQL, PgNextShiftRead, next_shift_statement,
     read_next_shift,
 };
+pub use crate::adapters::self_service_http::{ActorPort, SelfServiceApplication, SystemClock};
 pub use crate::application::self_service::{
-    ActorPort, LeavePort, OvertimePort, SelfServiceApplication, SelfServiceFuture, ShiftPort,
-    Staff, StaffPort, WorkPort,
+    LeavePort, OvertimePort, SelfServiceFuture, ShiftPort, Staff, StaffPort, WorkPort,
 };
 pub use crate::domain::self_service::{
     ACTIONS, CONTRACT_VERSION, LeaveFacts, LeaveOutcome, NextShift, OvertimeFacts, OvertimeOutcome,

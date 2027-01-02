@@ -144,7 +144,11 @@ async fn payload(
         return Err(denied());
     }
     let journal = headers.remove(0);
-    let lines=rows(c,"SELECT (to_jsonb(l)||jsonb_build_object('code',a.code,'name',a.name))::text FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal LIMIT 10001 FOR SHARE OF l,a,j",actor.company_id.as_str(),id,&mut budget).await?;
+    let corrupt: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id LEFT JOIN finance_accounts a ON a.id=l.account_id WHERE j.company_id=$1 AND j.id=$2 AND (a.id IS NULL OR a.company_id<>j.company_id OR a.chart_id<>j.chart_id))").bind(actor.company_id.as_str()).bind(id).fetch_one(&mut *c).await?;
+    if corrupt {
+        return Err(denied());
+    }
+    let lines=rows(c,"SELECT (to_jsonb(l)||jsonb_build_object('code',a.code,'name',a.name))::text FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id WHERE j.company_id=$1 AND j.id=$2 ORDER BY l.ordinal LIMIT 10001 FOR SHARE OF l,a,j",actor.company_id.as_str(),id,&mut budget).await?;
     let history=rows(c,"SELECT to_jsonb(h)::text FROM finance_manual_draft_editions h WHERE h.company_id=$1 AND h.journal_id=$2 ORDER BY h.journal_version LIMIT 10001 FOR SHARE OF h",actor.company_id.as_str(),id,&mut budget).await?;
     Ok(FinanceJournalDetail {
         journal,
@@ -251,16 +255,18 @@ pub async fn read_journal_detail(
         let kind = text(&current, "source_type")?;
         let reversal = kind == "reversal";
         let root = !reversal;
-        if root
-            && !((kind == "manual"
-                && current.get("source_id") == Some(&FinanceLedgerValue::Null)
-                && integer(&current, "is_opening")? == 0)
-                || (depth == 0
-                    && kind == "opening_import"
-                    && text(&current, "source_id")? == text(&current, "chart_id")?
-                    && integer(&current, "is_opening")? == 1))
-        {
-            return Err(denied());
+        let manual_root = root
+            && kind == "manual"
+            && current.get("source_id") == Some(&FinanceLedgerValue::Null)
+            && integer(&current, "is_opening")? == 0;
+        let opening_root = root
+            && depth == 0
+            && kind == "opening_import"
+            && text(&current, "source_id")? == text(&current, "chart_id")?
+            && integer(&current, "is_opening")? == 1;
+        if root && !manual_root && !opening_root {
+            ancestors.push(current.clone());
+            break;
         }
         let key = current_id
             .strip_prefix(if root { "journal-" } else { "reversal-" })
@@ -271,7 +277,7 @@ pub async fn read_journal_detail(
         } else {
             text(&current, "source_id")?
         };
-        if root && kind == "manual" {
+        if manual_root {
             let proof = inspect_manual_draft_provenance_with_limit(
                 c,
                 &actor.company_id,
@@ -318,7 +324,7 @@ pub async fn read_journal_detail(
         origin_bytes = origin_bytes
             .checked_add(origin.retained_text_bytes())
             .ok_or_else(limit)?;
-        if origin_bytes > 4 * 1024 * 1024 || origin.result().as_str().len() > 16384 {
+        if origin_bytes > 4 * 1024 * 1024 || origin.result().as_str().chars().count() > 16384 {
             return Err(limit());
         }
         let result: Value = serde_json::from_str(origin.result().as_str()).map_err(|_| denied())?;
@@ -518,8 +524,10 @@ mod fixture;
 mod tests {
     use super::fixture;
     use super::*;
+    use crate::adapters::journal_list::{lock_journal_list_sources, read_journal_list};
     use erpx_platform_runtime_server::public::postgres::{
-        DatabasePool, MigrationTrack, load_migrations, migrate_database,
+        DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
+        migrate_database,
     };
     use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId};
     use sqlx::Connection;
@@ -590,6 +598,178 @@ mod tests {
                     PgTransactionError::Persistence(_) => {
                         panic!("business error must stay business")
                     }
+                }
+            }
+            transaction.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn journal_detail_cross_chart_line_denied() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+                 ('chart-cross','company','Cross chart','THB','system',0,0);\
+                 INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,is_control,control_kind,status,version,created_at,updated_at) VALUES \
+                 ('acct-valid','company','chart-1','1000','Cash','asset','THB',0,'none','active',1,0,0),\
+                 ('acct-cross','company','chart-cross','2000','Cross cash','asset','THB',0,'none','active',1,0,0);\
+                 INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,status,created_by,created_at,updated_at) VALUES \
+                 ('journal-cross','company','chart-1','period-1','JX1','2026-01-15','THB','manual','posted','creator-user',1,1),\
+                 ('journal-valid','company','chart-1','period-1','JX2','2026-01-15','THB','manual','posted','creator-user',1,1),\
+                 ('journal-reversal-valid','company','chart-1','period-1','JVX2','2026-01-16','THB','reversal','posted','creator-user',1,1);\
+                 INSERT INTO finance_journal_lines(id,journal_id,account_id,description,debit_minor,credit_minor,base_debit_minor,base_credit_minor,dimension_json,ordinal) VALUES \
+                 ('line-cross-valid','journal-cross','acct-valid','',100,0,100,0,'{}',0),\
+                 ('line-cross-cross','journal-cross','acct-cross','',0,100,0,100,'{}',1),\
+                 ('line-valid-debit','journal-valid','acct-valid','',100,0,100,0,'{}',0),\
+                 ('line-valid-credit','journal-valid','acct-valid','',0,100,0,100,'{}',1),\
+                 ('line-reversal-debit','journal-reversal-valid','acct-valid','',0,100,0,100,'{}',0),\
+                 ('line-reversal-credit','journal-reversal-valid','acct-valid','',100,0,100,0,'{}',1);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let actor = FinanceActor {
+                user_id: UserId::new("user-1").unwrap(),
+                holding_id: HoldingId::new("holding-1").unwrap(),
+                company_id: CompanyId::new("company").unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            };
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut transaction = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            lock_journal_detail_sources(&mut transaction).await.unwrap();
+            let error = match payload(&mut transaction, &actor, "journal-cross").await {
+                Ok(_) => panic!("cross-chart line detail must be denied"),
+                Err(error) => error,
+            };
+            match error {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.kind, FailureKind::NotFound);
+                    assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+                }
+                PgTransactionError::Persistence(_) => {
+                    panic!("business error must stay business")
+                }
+            }
+            for id in ["journal-valid", "journal-reversal-valid"] {
+                let detail = payload(&mut transaction, &actor, id).await.unwrap();
+                assert_eq!(detail.lines.len(), 2);
+                assert_eq!(
+                    detail.lines[0].get("code"),
+                    Some(&FinanceLedgerValue::Text("1000".to_owned()))
+                );
+            }
+            transaction.rollback().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn system_root_detail_matches_list_and_secondary_stays_denied() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let actor = FinanceActor {
+                user_id: UserId::new("user-1").unwrap(),
+                holding_id: HoldingId::new("holding-1").unwrap(),
+                company_id: CompanyId::new("company").unwrap(),
+                assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            };
+            let list_ids = |pool: DatabasePool, chart: &'static str| async move {
+                PgUnitOfWork::new(pool.clone())
+                    .run(TransactionOptions::default(), move |connection| {
+                        Box::pin(async move {
+                            lock_journal_list_sources(connection).await?;
+                            let list = read_journal_list(
+                                connection,
+                                "company",
+                                Some(chart),
+                                "all",
+                                None,
+                            )
+                            .await?;
+                            Ok(list
+                                .journals
+                                .iter()
+                                .filter_map(|row| {
+                                    row.get("id").and_then(Value::as_str).map(str::to_owned)
+                                })
+                                .collect::<Vec<_>>())
+                        })
+                    })
+                    .await
+                    .unwrap()
+            };
+            assert!(list_ids(pool.clone(), "chart-1")
+                .await
+                .iter()
+                .any(|id| id == "journal-nonmanual"));
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut transaction = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            lock_journal_detail_sources(&mut transaction).await.unwrap();
+            let source = read_journal_detail(
+                &mut transaction,
+                &actor,
+                &RecordId::new("journal-nonmanual").unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                source.detail().journal.get("id"),
+                Some(&FinanceLedgerValue::Text(
+                    "journal-nonmanual".to_owned()
+                ))
+            );
+            source.require_current(&mut transaction).await.unwrap();
+            transaction.rollback().await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+                 ('chart-2','company','Secondary','THB','system',0,0);\
+                 INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,status,created_by,created_at,updated_at) VALUES \
+                 ('journal-secondary','company','chart-2','period-1','J4','2026-01-15','THB','manual','draft','creator-user',2,2);\
+                 INSERT INTO finance_book_rules(id,company_id,primary_chart_id,secondary_chart_id,effective_date,status,version,prepared_by,reviewed_by,reason,opening_json,opening_hash,opening_period_id,created_at,reviewed_at) VALUES \
+                 ('rule-1','company','chart-1','chart-2','2026-01-01','approved',1,'fixture-a','fixture-b','Secondary book','[]','synthetic-opening-hash','period-1',0,0);\
+                 INSERT INTO finance_book_postings(primary_journal_id,secondary_journal_id,rule_id,company_id,source_version,created_at) VALUES \
+                 ('journal-manual','journal-secondary','rule-1','company',1,0);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            assert!(list_ids(pool.clone(), "chart-2").await.is_empty());
+            let mut transaction = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            lock_journal_detail_sources(&mut transaction).await.unwrap();
+            let error = match read_journal_detail(
+                &mut transaction,
+                &actor,
+                &RecordId::new("journal-secondary").unwrap(),
+            )
+            .await
+            {
+                Ok(_) => panic!("secondary journal detail must be denied"),
+                Err(error) => error,
+            };
+            match error {
+                PgTransactionError::Business(error) => {
+                    assert_eq!(error.kind, FailureKind::NotFound);
+                    assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+                }
+                PgTransactionError::Persistence(_) => {
+                    panic!("business error must stay business")
                 }
             }
             transaction.rollback().await.unwrap();

@@ -180,5 +180,172 @@ async fn bank_http_two_companies_preserve_auth_and_write_isolation() {
         let mut duplicate=make(Some(a),"company","finance-fixture-a","7","bank-duplicate","bank");duplicate.headers_mut().append("x-erpx-context-company","foreign".parse().unwrap());
         for (label,request,expected,code) in [("unauthenticated",make(None,"unknown","finance-fixture-a","7","bank-no-auth","bank"),StatusCode::UNAUTHORIZED,"UNAUTHENTICATED"),("foreign selection without actor role",make(Some(a),"foreign","finance-fixture-a","7","bank-forged","foreign-bank"),StatusCode::CONFLICT,"WORK_ROLE_REQUIRED"),("stale revision",make(Some(a),"company","finance-fixture-a","6","bank-stale","bank"),StatusCode::CONFLICT,"WORK_CONTEXT_CHANGED"),("missing selection",missing,StatusCode::CONFLICT,"WORK_COMPANY_REQUIRED"),("duplicate selection",duplicate,StatusCode::UNPROCESSABLE_ENTITY,"AMBIGUOUS_REQUEST_AUTHORITY"),("foreign account",make(Some(a),"company","finance-fixture-a","7","bank-cross-reference","foreign-bank"),StatusCode::UNPROCESSABLE_ENTITY,"BANK_ACCOUNT_INVALID")] {let response=app.clone().oneshot(request).await.unwrap();let status=response.status();let body=to_bytes(response.into_body(),65536).await.unwrap();let v:serde_json::Value=serde_json::from_slice(&body).unwrap();assert_eq!(status,expected,"{label}: {v}");assert_eq!(v["error"]["code"],code,"{label}: {v}");}
         let after:serde_json::Value=sqlx::query_scalar(snapshot_sql).fetch_one(db).await.unwrap();assert_eq!(after,before,"rejected commands must leave statements, transactions, receipts, audit and outbox unchanged");
+        let recon=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/bank/transactions/bankrow-bank-foreign-0/reconcile").header("host","acme.example.test").header("cookie",format!("__Host-erpx-product={a}")).header("origin","https://acme.example.test").header("x-erpx-context-company","company").header("x-erpx-context-assignment","finance-fixture-a").header("x-erpx-context-revision","7").header("x-erpx-context-assignment-version","3").header("idempotency-key","bank-cross-reconcile").header("content-type","application/json").body(Body::from(r#"{"expectedVersion":1,"matchedType":"payment","matchedId":"bank-payment","proof":"Reviewed the statement row against the released receipt.","attachmentSetIds":[]}"#)).unwrap();
+        let response=app.clone().oneshot(recon).await.unwrap();let status=response.status();let body=to_bytes(response.into_body(),65536).await.unwrap();let v:serde_json::Value=serde_json::from_slice(&body).unwrap();assert_eq!(status,StatusCode::CONFLICT,"direct foreign transaction URL: {v}");assert_eq!(v["error"]["code"],"BANK_EVIDENCE_CHANGED","direct foreign transaction URL: {v}");
+        let foreign:(String,Option<String>,i64)=sqlx::query_as("SELECT match_status,matched_id,version FROM finance_bank_transactions WHERE id='bankrow-bank-foreign-0'").fetch_one(db).await.unwrap();assert_eq!(foreign,("unmatched".into(),None,1));
+        let after_recon:serde_json::Value=sqlx::query_scalar(snapshot_sql).fetch_one(db).await.unwrap();assert_eq!(after_recon,before,"direct foreign transaction URL must leave statements, transactions, receipts, audit and outbox unchanged");
     }).await;
+}
+
+#[tokio::test]
+async fn bank_http_reconcile_without_finance_read_denies_and_leaves_row_unmatched() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        seed(&p).await;
+        let db = p.system.holdings[0].raw();
+        sqlx::raw_sql(
+            "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_finance_no_read','Current finance reviewer without finance read',false,1,'active');\
+             INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_no_read',1,'[\"finance.write\",\"finance.approve\",\"module.finance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',0);\
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES('finance-fixture-b-noread','fixture-b','custom_finance_no_read','[\"finance\"]','company',0,9000000000000,3,'holding');\
+             UPDATE active_work_contexts SET company_id='company',assignment_id='finance-fixture-b-noread',assignment_version=3,revision=7 WHERE user_id='fixture-b';",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        let denied_permissions: serde_json::Value = sqlx::query_scalar(
+            "SELECT permissions_json FROM iam_role_revisions WHERE company_id='*' AND role_id='custom_finance_no_read' AND revision=1",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            denied_permissions,
+            serde_json::json!(["finance.write", "finance.approve", "module.finance.read"])
+        );
+        let control_permissions: serde_json::Value = sqlx::query_scalar(
+            "SELECT permissions_json FROM iam_role_revisions WHERE company_id='*' AND role_id='custom_finance_review' AND revision=1",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            control_permissions,
+            serde_json::json!([
+                "finance.read",
+                "finance.write",
+                "finance.approve",
+                "module.finance.read"
+            ])
+        );
+        let app = router(&p);
+        let denied_cookie = format!("__Host-erpx-product={}", p.reviewer_token.expose());
+        let import = r#"{"bankAccount":"bank","statementNumber":"ST-NOREAD","statementDate":"2026-01-31","opening":"0.00","closing":"15.00","closingFxRate":"1.0","sourceHash":"noread-source","rows":[{"externalId":"NOREAD-1","transactionDate":"2026-01-05","description":"Settlement","amount":"15.00","currency":"THB"}]}"#;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/bank/statements/generic-import")
+            .header("host", "acme.example.test")
+            .header("cookie", &denied_cookie)
+            .header("origin", "https://acme.example.test")
+            .header("idempotency-key", "bank-no-read-import")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-b-noread")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .header("content-type", "application/json")
+            .body(Body::from(import))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{value}");
+        assert_eq!(value["data"]["id"], "statement-bank-no-read-import");
+        let snapshot_sql = "SELECT jsonb_build_array((SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]') FROM finance_bank_statements x),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]') FROM finance_bank_transactions x),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.command_id),'[]') FROM command_receipts x),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]') FROM audit_events x),(SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.id),'[]') FROM outbox_events x))";
+        let before: serde_json::Value = sqlx::query_scalar(snapshot_sql)
+            .fetch_one(db)
+            .await
+            .unwrap();
+        let row_before: (String, Option<String>, i64) = sqlx::query_as(
+            "SELECT match_status,matched_id,version FROM finance_bank_transactions WHERE id='bankrow-bank-no-read-import-0'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(row_before, ("unmatched".into(), None, 1));
+        let reconcile = r#"{"expectedVersion":1,"matchedType":"payment","matchedId":"bank-payment","proof":"Reviewed the statement row against the released receipt.","attachmentSetIds":[]}"#;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/bank/transactions/bankrow-bank-no-read-import-0/reconcile")
+            .header("host", "acme.example.test")
+            .header("cookie", &denied_cookie)
+            .header("origin", "https://acme.example.test")
+            .header("idempotency-key", "bank-no-read-reconcile")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-b-noread")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .header("content-type", "application/json")
+            .body(Body::from(reconcile))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED", "{value}");
+        let after: serde_json::Value = sqlx::query_scalar(snapshot_sql)
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(
+            after, before,
+            "denied reconcile must leave statements, transactions, receipts, audit and outbox unchanged"
+        );
+        let row_after: (String, Option<String>, i64) = sqlx::query_as(
+            "SELECT match_status,matched_id,version FROM finance_bank_transactions WHERE id='bankrow-bank-no-read-import-0'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(row_after, ("unmatched".into(), None, 1));
+        sqlx::query(
+            "UPDATE active_work_contexts SET company_id='company',assignment_id='finance-fixture-b',assignment_version=3,revision=7 WHERE user_id='fixture-b'",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/finance/bank/transactions/bankrow-bank-no-read-import-0/reconcile")
+            .header("host", "acme.example.test")
+            .header("cookie", &denied_cookie)
+            .header("origin", "https://acme.example.test")
+            .header("idempotency-key", "bank-read-reconcile")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-b")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .header("content-type", "application/json")
+            .body(Body::from(reconcile))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["status"], "matched");
+        assert_eq!(value["data"]["version"], 2);
+        let matched: (String, String, i64) = sqlx::query_as(
+            "SELECT match_status,matched_id,version FROM finance_bank_transactions WHERE id='bankrow-bank-no-read-import-0'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(matched, ("matched".into(), "bank-payment".into(), 2));
+        let import_versions: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT record_version FROM audit_events WHERE command_id='bank-no-read-import'),(SELECT aggregate_version FROM outbox_events WHERE command_id='bank-no-read-import')",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(import_versions, (1, 1));
+        let reconcile_versions: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT record_version FROM audit_events WHERE command_id='bank-read-reconcile'),(SELECT aggregate_version FROM outbox_events WHERE command_id='bank-read-reconcile')",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(reconcile_versions, (2, 2));
+    })
+    .await;
 }

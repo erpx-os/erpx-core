@@ -54,7 +54,6 @@
     "./lib/receipt-route": "./src/lib/receipt-route.ts",
     "./lib/workspace-command": "./src/lib/workspace-command.ts",
     "./adapters/server/native-pos-cash": "./src/adapters/server/native-pos-cash.ts",
-    "./public/native-pos-cash": "./src/public/native-pos-cash.ts",
     "./routes/holdings/[holdingSlug]/pos/receipts/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/pos/receipts/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/pos/receipts/[id]/page": "./src/routes/holdings/[holdingSlug]/pos/receipts/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/pos/settings/initial-stock/[id]/page": "./src/routes/holdings/[holdingSlug]/pos/settings/initial-stock/[id]/page.tsx",
@@ -89,7 +88,6 @@
     "@erpx/identity-access-ui": "workspace:*",
     "@erpx/inventory-ui": "workspace:*",
     "@erpx/records-ui": "workspace:*",
-    "@erpx/platform-runtime-ui": "workspace:*",
     "@erpx/platform-shared-ui": "workspace:*",
     "@erpx/support-ui": "workspace:*",
     "@erpx/work-projection-ui": "workspace:*",
@@ -98,7 +96,6 @@
     "@erpx/finance-server": "workspace:*",
     "@erpx/identity-access-server": "workspace:*",
     "@erpx/inventory-server": "workspace:*",
-    "@erpx/manage-erpx-server": "workspace:*",
     "@erpx/pos-server": "workspace:*",
     "@erpx/platform-runtime-server": "workspace:*",
     "@erpx/work-projection-server": "workspace:*",
@@ -107,7 +104,6 @@
     "lucide-react": "1.61.0",
     "next": "16.4.3",
     "qrcode": "1.5.4",
-    "react": "19.3.1",
-    "zod": "4.6.7"
+    "react": "19.3.1"
   }
 }

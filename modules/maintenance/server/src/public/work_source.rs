@@ -1,6 +1,6 @@
 //! Bounded current Work reference and owned Work plans. Cross-owner command
 //! assembly belongs to the Rust service composition root.
-pub use crate::adapters::work_source::{
+pub use crate::work::work_source::{
     CurrentMaintenanceAssetVacancy, CurrentMaintenanceWork, MaintenanceCreationPlan,
     MaintenanceWorkSourceFacts, MaintenanceWorkSourcePreparation,
     PgMaintenanceIssuePartEffects, PgMaintenanceIssuePartPlan, PgMaintenanceIssuePartReceipt,

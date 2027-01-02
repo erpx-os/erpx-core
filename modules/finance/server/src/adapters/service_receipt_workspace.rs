@@ -239,7 +239,7 @@ pub async fn service_payment_routing_facts(
     id: &str,
 ) -> Result<ServicePaymentRoutingFacts, Error> {
     unit(c).await?;
-    let row:Option<(String,String,bool)>=sqlx::query_as("SELECT p.kind,p.created_by,EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id WHERE a.payment_id=p.id AND i.source_type='field_service') FROM finance_payments p WHERE p.company_id=$1 AND p.id=$2 FOR SHARE OF p").bind(actor.company_id.as_str()).bind(id).fetch_optional(c).await?;
+    let row:Option<(String,String,bool)>=sqlx::query_as("SELECT p.kind,p.created_by,EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=a.company_id WHERE a.payment_id=p.id AND a.company_id=p.company_id AND i.source_type='field_service') FROM finance_payments p WHERE p.company_id=$1 AND p.id=$2 FOR SHARE OF p").bind(actor.company_id.as_str()).bind(id).fetch_optional(c).await?;
     let (kind, creator, field_allocation_marker) = row.ok_or_else(|| {
         BusinessError::new(
             FailureKind::NotFound,

@@ -24,11 +24,17 @@
 //! the other Legal owner reads; no transaction is opened or committed here.
 use crate::{
     adapters::native_read_plan::{
-        LEGAL_RD_VISIBLE_ITEM, LEGAL_RD_VISIBLE_ITEM_REQUEST, plan_legal_read,
+        LEGAL_RD_MEMBER_EDIT_POINT, LEGAL_RD_SETTINGS_ENABLED, LEGAL_RD_VISIBLE_ITEM,
+        LEGAL_RD_VISIBLE_ITEM_REQUEST, plan_legal_read,
     },
     domain::record_policy::LegalRecordActor,
 };
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+use erpx_files_server::public::legal_item_policy::{
+    LegalItemFacts, LegalItemFactsPort, LegalItemQuery,
+};
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
@@ -115,6 +121,38 @@ pub fn authorize_legal_item_attachment_purpose(
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LegalItemAttachmentFactsQuery {
+    pub target_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub user_id: String,
+    pub role: String,
+    pub purpose_key: String,
+    pub permission: String,
+}
+
+pub fn authorize_legal_item_attachment_facts_purpose(
+    permission: &str,
+    purpose: &str,
+) -> Result<(), BusinessError> {
+    if !is_registered_legal_item_attachment_purpose(purpose) {
+        return Err(BusinessError::invalid(
+            "ATTACHMENT_POLICY_UNKNOWN",
+            "This file purpose is not registered for the selected record and context.",
+        ));
+    }
+    if permission != "legal.read" && permission != "legal.edit" {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "PERMISSION_REQUIRED",
+            "Your selected role does not grant this permission.",
+        ));
+    }
+    Ok(())
+}
+
 fn visible_kind(role: &str) -> &'static str {
     if role == "legal_requester" {
         LEGAL_RD_VISIBLE_ITEM_REQUEST
@@ -126,28 +164,40 @@ fn visible_kind(role: &str) -> &'static str {
 /// Positional binds of the visible-item plans, in owner-plan order:
 /// `[id, company, branch, branch, department, department, user]`, plus a
 /// trailing `user` (the `created_by` bind) for `legal_requester`.
-fn bind_values(actor: &LegalRecordActor, id: &str) -> Vec<Value> {
-    let branch = actor
-        .branch_id
-        .as_ref()
-        .map_or(Value::Null, |v| json!(v.as_str()));
-    let department = actor
-        .department_id
-        .as_ref()
-        .map_or(Value::Null, |v| json!(v.as_str()));
+fn bind_values_for(
+    role: &str,
+    company_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+    user_id: &str,
+    id: &str,
+) -> Vec<Value> {
+    let branch = branch_id.map_or(Value::Null, |v| json!(v));
+    let department = department_id.map_or(Value::Null, |v| json!(v));
     let mut values = vec![
         json!(id),
-        json!(actor.company_id.as_str()),
+        json!(company_id),
         branch.clone(),
         branch,
         department.clone(),
         department,
-        json!(actor.user_id.as_str()),
+        json!(user_id),
     ];
-    if actor.role == "legal_requester" {
-        values.push(json!(actor.user_id.as_str()));
+    if role == "legal_requester" {
+        values.push(json!(user_id));
     }
     values
+}
+
+fn bind_values(actor: &LegalRecordActor, id: &str) -> Vec<Value> {
+    bind_values_for(
+        &actor.role,
+        actor.company_id.as_str(),
+        actor.branch_id.as_ref().map(|v| v.as_str()),
+        actor.department_id.as_ref().map(|v| v.as_str()),
+        actor.user_id.as_str(),
+        id,
+    )
 }
 
 /// Renumber the owner plan's `?` placeholders to Postgres `$n`.
@@ -198,13 +248,12 @@ fn facts_from_row(row: &sqlx::postgres::PgRow) -> Result<LegalItemAttachmentRead
 /// retained `visibility()` rule. `None` means missing, foreign, out of
 /// selected scope, non-member confidential, or (for `legal_requester`)
 /// not the actor's own request.
-async fn read_visible_facts(
+async fn read_first_row(
     connection: &mut PgConnection,
-    actor: &LegalRecordActor,
-    id: &str,
-) -> Result<Option<LegalItemAttachmentReadFacts>, Error> {
-    let planned = plan_legal_read(visible_kind(&actor.role), &bind_values(actor, id))
-        .map_err(Error::Business)?;
+    kind: &'static str,
+    values: &[Value],
+) -> Result<Option<sqlx::postgres::PgRow>, Error> {
+    let planned = plan_legal_read(kind, values).map_err(Error::Business)?;
     let sql = positional(&planned.sql);
     let mut query = sqlx::query(AssertSqlSafe(sql.as_str()));
     for value in &planned.values {
@@ -221,8 +270,38 @@ async fn read_visible_facts(
             }
         };
     }
-    let row = query.fetch_optional(&mut *connection).await?;
+    query.fetch_optional(&mut *connection).await.map_err(Error::from)
+}
+
+async fn read_visible_facts_for(
+    connection: &mut PgConnection,
+    role: &str,
+    company_id: &str,
+    branch_id: Option<&str>,
+    department_id: Option<&str>,
+    user_id: &str,
+    id: &str,
+) -> Result<Option<LegalItemAttachmentReadFacts>, Error> {
+    let values = bind_values_for(role, company_id, branch_id, department_id, user_id, id);
+    let row = read_first_row(connection, visible_kind(role), &values).await?;
     row.map(|row| facts_from_row(&row)).transpose()
+}
+
+async fn read_visible_facts(
+    connection: &mut PgConnection,
+    actor: &LegalRecordActor,
+    id: &str,
+) -> Result<Option<LegalItemAttachmentReadFacts>, Error> {
+    read_visible_facts_for(
+        connection,
+        &actor.role,
+        actor.company_id.as_str(),
+        actor.branch_id.as_ref().map(|v| v.as_str()),
+        actor.department_id.as_ref().map(|v| v.as_str()),
+        actor.user_id.as_str(),
+        id,
+    )
+    .await
 }
 
 /// Authorize one `legal_item` attachment *read* on the caller's connection
@@ -265,6 +344,117 @@ pub async fn require_legal_item_attachment_read_current(
         _ => Err(Error::Business(changed())),
     }
 }
+
+fn disabled() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "LEGAL_DISABLED",
+        "Legal is read-only until enabled for this Company.",
+    )
+}
+
+fn editor_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "LEGAL_EDITOR_REQUIRED",
+        "An editor membership is required.",
+    )
+}
+
+fn source_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "LEGAL_ITEM_ATTACHMENT_SOURCE_INVALID",
+        "The current Legal source is invalid.",
+    )
+}
+
+async fn read_enabled(connection: &mut PgConnection, company_id: &str) -> Result<bool, Error> {
+    let row = read_first_row(
+        connection,
+        LEGAL_RD_SETTINGS_ENABLED,
+        &[json!(company_id)],
+    )
+    .await?;
+    Ok(row.is_some())
+}
+
+async fn read_editor(
+    connection: &mut PgConnection,
+    target_id: &str,
+    user_id: &str,
+) -> Result<bool, Error> {
+    let row = read_first_row(
+        connection,
+        LEGAL_RD_MEMBER_EDIT_POINT,
+        &[json!(target_id), json!(user_id)],
+    )
+    .await?;
+    Ok(row.is_some())
+}
+
+pub async fn authorize_legal_item_attachment_facts(
+    connection: &mut PgConnection,
+    query: &LegalItemAttachmentFactsQuery,
+) -> Result<LegalItemAttachmentReadFacts, Error> {
+    authorize_legal_item_attachment_facts_purpose(&query.permission, &query.purpose_key)?;
+    require_transaction(connection).await?;
+    let facts = read_visible_facts_for(
+        connection,
+        &query.role,
+        &query.company_id,
+        query.branch_id.as_deref(),
+        query.department_id.as_deref(),
+        &query.user_id,
+        &query.target_id,
+    )
+    .await?
+    .ok_or_else(|| Error::Business(not_found()))?;
+    if facts.company_id != query.company_id || facts.id != query.target_id {
+        return Err(Error::Business(source_invalid()));
+    }
+    if query.permission != "legal.read" && !read_enabled(connection, &query.company_id).await? {
+        return Err(Error::Business(disabled()));
+    }
+    if query.permission == "legal.edit"
+        && !read_editor(connection, &query.target_id, &query.user_id).await?
+    {
+        return Err(Error::Business(editor_required()));
+    }
+    Ok(facts)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PgLegalItemAttachmentFacts;
+
+impl LegalItemFactsPort for PgLegalItemAttachmentFacts {
+    fn read_legal_item<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        query: &'a LegalItemQuery,
+    ) -> PgWorkFuture<'a, LegalItemFacts, BusinessError> {
+        Box::pin(async move {
+            let facts_query = LegalItemAttachmentFactsQuery {
+                target_id: query.target_id.clone(),
+                company_id: query.company_id.clone(),
+                branch_id: query.branch_id.clone(),
+                department_id: query.department_id.clone(),
+                user_id: query.user_id.clone(),
+                role: query.role.clone(),
+                purpose_key: query.purpose_key.clone(),
+                permission: query.permission.to_owned(),
+            };
+            let facts = authorize_legal_item_attachment_facts(connection, &facts_query).await?;
+            Ok(LegalItemFacts {
+                company_id: facts.company_id,
+                branch_id: facts.branch_id,
+                department_id: facts.department_id,
+                version: facts.version,
+            })
+        })
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -404,7 +594,10 @@ mod tests {
         use std::str::FromStr;
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(
+            matches!(admin_options.get_port(), 5432 | 49152),
+            "only the shared or ERPX macOS development PostgreSQL port is authorized"
+        );
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let token = format!(
@@ -620,5 +813,237 @@ mod tests {
         assert_eq!(other_req, "LEGAL_NOT_FOUND");
         assert_eq!(current_before, Ok(()));
         assert_eq!(current_after, "ATTACHMENT_FILE_READ_CHANGED");
+    }
+
+    #[test]
+    fn facts_purpose_requires_registered_purpose_then_known_permission() {
+        assert!(authorize_legal_item_attachment_facts_purpose("legal.read", "legal_document").is_ok());
+        assert!(
+            authorize_legal_item_attachment_facts_purpose("legal.edit", "legal_portal_submission")
+                .is_ok()
+        );
+        let unknown = authorize_legal_item_attachment_facts_purpose("legal.manage", "other")
+            .unwrap_err();
+        assert_eq!(unknown.kind, FailureKind::InvalidInput);
+        assert_eq!(unknown.code, "ATTACHMENT_POLICY_UNKNOWN");
+        let denied = authorize_legal_item_attachment_facts_purpose("legal.manage", "legal_document")
+            .unwrap_err();
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "PERMISSION_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn postgres_authorize_facts_write_gates_and_exact_version() {
+        let Ok(admin_url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
+            eprintln!("skipping legal item attachment facts: ERPX_TEST_ADMIN_URL absent");
+            return;
+        };
+        use sqlx::postgres::PgConnectOptions;
+        use std::str::FromStr;
+        let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
+        assert_eq!(admin_options.get_host(), "127.0.0.1");
+        assert!(
+            matches!(admin_options.get_port(), 5432 | 49152),
+            "only the shared or ERPX macOS development PostgreSQL port is authorized"
+        );
+        assert_eq!(admin_options.get_database(), Some("postgres"));
+        assert_eq!(admin_options.get_username(), "erpx_test_admin");
+        let token = format!(
+            "{:x}{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            std::process::id()
+        );
+        let name = format!("erpx_dev_rust_{token}");
+        let mut admin = PgConnection::connect_with(&admin_options)
+            .await
+            .expect("test administrator unavailable");
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE DATABASE \"{name}\" TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let run = async {
+            let mut conn = PgConnection::connect_with(&admin_options.database(&name))
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "CREATE TABLE legal_items(id text PRIMARY KEY,company_id text NOT NULL,branch_id text,department_id text,kind text NOT NULL,classification text NOT NULL,created_by text NOT NULL,state text NOT NULL,version integer NOT NULL);\
+                 CREATE TABLE legal_members(item_id text NOT NULL,user_id text NOT NULL,access text NOT NULL);\
+                 CREATE TABLE legal_settings(company_id text PRIMARY KEY,enabled boolean NOT NULL);\
+                 INSERT INTO legal_items VALUES\
+                  ('w1','co1','br1','de1','matter','internal','creator','draft',7),\
+                  ('w2','co1','br1','de1','contract','confidential','creator','draft',9);\
+                 INSERT INTO legal_members VALUES('w2','writer1','edit')",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let query = |target_id: &str,
+                         permission: &str,
+                         purpose_key: &str,
+                         branch_id: Option<&str>|
+             -> LegalItemAttachmentFactsQuery {
+                LegalItemAttachmentFactsQuery {
+                    target_id: target_id.to_owned(),
+                    company_id: "co1".to_owned(),
+                    branch_id: branch_id.map(str::to_owned),
+                    department_id: Some("de1".to_owned()),
+                    user_id: "writer1".to_owned(),
+                    role: "legal_counsel".to_owned(),
+                    purpose_key: purpose_key.to_owned(),
+                    permission: permission.to_owned(),
+                }
+            };
+            let read_disabled_ok = authorize_legal_item_attachment_facts(
+                &mut tx,
+                &query("w1", "legal.read", "legal_document", Some("br1")),
+            )
+            .await;
+            let edit_no_settings = code(
+                &authorize_legal_item_attachment_facts(
+                    &mut tx,
+                    &query("w1", "legal.edit", "legal_document", Some("br1")),
+                )
+                .await
+                .unwrap_err(),
+            );
+            sqlx::query("INSERT INTO legal_settings VALUES('co1',false)")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let edit_settings_disabled = code(
+                &authorize_legal_item_attachment_facts(
+                    &mut tx,
+                    &query("w1", "legal.edit", "legal_document", Some("br1")),
+                )
+                .await
+                .unwrap_err(),
+            );
+            sqlx::query("UPDATE legal_settings SET enabled=true WHERE company_id='co1'")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let edit_not_editor = code(
+                &authorize_legal_item_attachment_facts(
+                    &mut tx,
+                    &query("w1", "legal.edit", "legal_document", Some("br1")),
+                )
+                .await
+                .unwrap_err(),
+            );
+            let edit_allowed = authorize_legal_item_attachment_facts(
+                &mut tx,
+                &query("w2", "legal.edit", "legal_document", Some("br1")),
+            )
+            .await;
+            let edit_portal_purpose = authorize_legal_item_attachment_facts(
+                &mut tx,
+                &query("w2", "legal.edit", "legal_portal_submission", Some("br1")),
+            )
+            .await
+            .map(|facts| facts.version)
+            .map_err(|e| code(&e));
+            let port_facts = PgLegalItemAttachmentFacts
+                .read_legal_item(
+                    &mut tx,
+                    &LegalItemQuery {
+                        target_id: "w2".to_owned(),
+                        company_id: "co1".to_owned(),
+                        branch_id: Some("br1".to_owned()),
+                        department_id: Some("de1".to_owned()),
+                        user_id: "writer1".to_owned(),
+                        role: "legal_counsel".to_owned(),
+                        purpose_key: "legal_document".to_owned(),
+                        permission: "legal.edit",
+                    },
+                )
+                .await;
+            let invisible = code(
+                &authorize_legal_item_attachment_facts(
+                    &mut tx,
+                    &query("w1", "legal.edit", "legal_document", Some("brX")),
+                )
+                .await
+                .unwrap_err(),
+            );
+            let unknown_purpose = code(
+                &authorize_legal_item_attachment_facts(
+                    &mut tx,
+                    &query("w1", "legal.edit", "other", Some("br1")),
+                )
+                .await
+                .unwrap_err(),
+            );
+            let unknown_permission = code(
+                &authorize_legal_item_attachment_facts(
+                    &mut tx,
+                    &query("w1", "legal.manage", "legal_document", Some("br1")),
+                )
+                .await
+                .unwrap_err(),
+            );
+            tx.rollback().await.unwrap();
+            conn.close().await.unwrap();
+            (
+                read_disabled_ok,
+                edit_no_settings,
+                edit_settings_disabled,
+                edit_not_editor,
+                edit_allowed,
+                edit_portal_purpose,
+                port_facts,
+                invisible,
+                unknown_purpose,
+                unknown_permission,
+            )
+        }
+        .await;
+        sqlx::raw_sql(AssertSqlSafe(format!("DROP DATABASE \"{name}\"")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        admin.close().await.unwrap();
+        let (
+            read_disabled_ok,
+            edit_no_settings,
+            edit_settings_disabled,
+            edit_not_editor,
+            edit_allowed,
+            edit_portal_purpose,
+            port_facts,
+            invisible,
+            unknown_purpose,
+            unknown_permission,
+        ) = run;
+        assert_eq!(
+            read_disabled_ok.expect("read ignores enabled/editor gates").version,
+            7
+        );
+        assert_eq!(edit_no_settings, "LEGAL_DISABLED");
+        assert_eq!(edit_settings_disabled, "LEGAL_DISABLED");
+        assert_eq!(edit_not_editor, "LEGAL_EDITOR_REQUIRED");
+        let facts = edit_allowed.expect("enabled editor write is allowed");
+        assert_eq!(facts.id, "w2");
+        assert_eq!(facts.company_id, "co1");
+        assert_eq!(facts.branch_id.as_deref(), Some("br1"));
+        assert_eq!(facts.department_id.as_deref(), Some("de1"));
+        assert_eq!(facts.version, 9);
+        assert_eq!(edit_portal_purpose, Ok(9));
+        let port_facts = port_facts.expect("port maps owner facts");
+        assert_eq!(port_facts.company_id, "co1");
+        assert_eq!(port_facts.branch_id.as_deref(), Some("br1"));
+        assert_eq!(port_facts.department_id, Some("de1".to_owned()));
+        assert_eq!(port_facts.version, 9);
+        assert_eq!(invisible, "LEGAL_NOT_FOUND");
+        assert_eq!(unknown_purpose, "ATTACHMENT_POLICY_UNKNOWN");
+        assert_eq!(unknown_permission, "PERMISSION_REQUIRED");
     }
 }

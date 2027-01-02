@@ -23,6 +23,7 @@ pub struct FinanceAttachmentActor {
     pub company_id: String,
     pub role: String,
     pub scope_kind: String,
+    pub permissions: Vec<String>,
 }
 
 /// All facts needed for one whole-command binding. `command` is the single
@@ -73,6 +74,13 @@ impl FinanceAttachmentResult {
 /// Composition-owned Finance version port. Every method borrows the caller's
 /// connection, so assert, bind and bump share one transaction. No method may
 /// commit, retry, open a pool or mint a second command identity.
+pub struct BumpVersion<'a> {
+    pub target_type: &'a str,
+    pub target_id: &'a str,
+    pub expected_version: i64,
+    pub now: i64,
+}
+
 pub trait FinanceAttachmentVersionPort: Send {
     fn assert_version<'a>(
         &'a self,
@@ -88,10 +96,7 @@ pub trait FinanceAttachmentVersionPort: Send {
         c: &'a mut PgConnection,
         actor: &'a FinanceAttachmentActor,
         command: &'a CommandKey,
-        target_type: &'a str,
-        target_id: &'a str,
-        expected_version: i64,
-        now: i64,
+        call: BumpVersion<'a>,
     ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError>;
 }
 
@@ -115,10 +120,7 @@ impl FinanceAttachmentVersionPort for NoFinanceAttachmentVersionPort {
         _: &'a mut PgConnection,
         _: &'a FinanceAttachmentActor,
         _: &'a CommandKey,
-        _: &'a str,
-        _: &'a str,
-        _: i64,
-        _: i64,
+        _call: BumpVersion<'a>,
     ) -> PgWorkFuture<'a, FinanceVersionStep, BusinessError> {
         Box::pin(async { Err(unavailable().into()) })
     }
@@ -169,7 +171,7 @@ pub fn validate(command: &FinanceAttachmentCommand<'_>) -> Result<(), BusinessEr
         || !identifier(&actor.company_id, 200)
         || actor.company_id != command.company_id
         || actor.role.is_empty()
-        || actor.role.len() > 128
+        || actor.role.chars().count() > 128
         || !matches!(
             actor.scope_kind.as_str(),
             "company" | "holding" | "branch" | "department"
@@ -211,6 +213,7 @@ mod tests {
             company_id: "company".into(),
             role: "finance_writer".into(),
             scope_kind: "company".into(),
+            permissions: vec!["finance.write".to_owned()],
         }
     }
 

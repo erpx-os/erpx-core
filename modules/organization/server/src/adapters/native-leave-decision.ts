@@ -30,10 +30,10 @@ const unavailable = (): never => {
   throw new ApiError(503, 'PEOPLE_PAYROLL_LEAVE_DECISION_UNAVAILABLE', 'The native Leave decision service is unavailable.');
 };
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const text = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).length <= max;
+const text = (value: unknown, max = 400): value is string => typeof value === 'string' && value.length > 0 && [...value].length <= max;
 const identifier = (value: unknown): value is string => text(value) && !/[\u0000-\u001f/?#\\]/.test(value);
 const slug = (value: unknown): value is string => text(value, 128) && /^[a-z0-9_-]+$/.test(value);
-const leaveId = (value: string): boolean => value.length >= 1 && value.length <= 180 && /^[A-Za-z0-9_.:-]+$/.test(value);
+const leaveId = (value: string): boolean => [...value].length >= 1 && [...value].length <= 180 && /^[A-Za-z0-9_.:-]+$/.test(value);
 
 function configuration(raw = process.env[ENV]): Settings {
   if (raw === undefined) return unavailable();

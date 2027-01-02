@@ -5,11 +5,11 @@
 //! falls back to a TypeScript reader: the injected owner reader executes the
 //! single Manufacturing-owned SELECT and returns the complete projection.
 
+use crate::adapters::production_profiles_postgres::PgProductionProfilesRead;
 use crate::application::production_profiles::{
     AccountingProfilesHandler, AccountingProfilesQuery, AccountingProfilesRead,
 };
 use crate::domain::production_profiles::validate_company;
-use crate::adapters::production_profiles_postgres::PgProductionProfilesRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -55,10 +55,10 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
-        && slug
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+        && slug.chars().count() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
 }
 
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
@@ -124,8 +124,16 @@ fn handlers(reader: Arc<dyn AccountingProfilesRead>) -> TargetHandlers {
 }
 
 /// Build from one owner pool shared by all targets.
-pub fn router(pool: DatabasePool, targets: Vec<ProductionProfilesTarget>) -> Result<Router, BusinessError> {
-    router_for_holdings(targets.into_iter().map(|target| (target, pool.clone())).collect())
+pub fn router(
+    pool: DatabasePool,
+    targets: Vec<ProductionProfilesTarget>,
+) -> Result<Router, BusinessError> {
+    router_for_holdings(
+        targets
+            .into_iter()
+            .map(|target| (target, pool.clone()))
+            .collect(),
+    )
 }
 
 /// Build with one owner reader per target/pool, keyed by `(host, holding_slug)`.
@@ -227,8 +235,10 @@ mod tests {
         fn profiles<'a>(
             &'a self,
             company_id: &'a str,
-        ) -> crate::application::production_profiles::AccountingProfilesReadFuture<'a, Vec<AccountingProfileRow>>
-        {
+        ) -> crate::application::production_profiles::AccountingProfilesReadFuture<
+            'a,
+            Vec<AccountingProfileRow>,
+        > {
             let valid = validate_company(company_id).is_ok();
             Box::pin(async move {
                 if !valid {
@@ -260,7 +270,9 @@ mod tests {
         let router = router_with_reader(Arc::new(Probe), vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 
@@ -282,9 +294,18 @@ mod tests {
         .await;
         server.abort();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text:?}");
-        assert!(text.contains("cache-control: private, no-store\r\n"), "{text:?}");
-        assert!(text.contains("referrer-policy: no-referrer\r\n"), "{text:?}");
-        assert!(text.contains("x-content-type-options: nosniff\r\n"), "{text:?}");
+        assert!(
+            text.contains("cache-control: private, no-store\r\n"),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("referrer-policy: no-referrer\r\n"),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("x-content-type-options: nosniff\r\n"),
+            "{text:?}"
+        );
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         assert_eq!(
             body,
@@ -303,7 +324,10 @@ mod tests {
         server.abort();
         assert!(text.starts_with("HTTP/1.1 404 Not Found\r\n"), "{text:?}");
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        assert_eq!(body, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}");
+        assert_eq!(
+            body,
+            "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}"
+        );
     }
 
     #[tokio::test]
@@ -315,7 +339,10 @@ mod tests {
         )
         .await;
         server.abort();
-        assert!(text.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"), "{text:?}");
+        assert!(
+            text.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
+            "{text:?}"
+        );
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         assert_eq!(
             body,
@@ -332,7 +359,10 @@ mod tests {
         )
         .await;
         server.abort();
-        assert!(text.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"), "{text:?}");
+        assert!(
+            text.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
+            "{text:?}"
+        );
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         assert_eq!(
             body,
@@ -349,7 +379,10 @@ mod tests {
         )
         .await;
         server.abort();
-        assert!(text.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{text:?}");
+        assert!(
+            text.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "{text:?}"
+        );
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         assert_eq!(
             body,
@@ -380,7 +413,10 @@ mod tests {
         )
         .await;
         server.abort();
-        assert!(text.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"), "{text:?}");
+        assert!(
+            text.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"),
+            "{text:?}"
+        );
         assert!(text.contains("allow: GET,HEAD\r\n"), "{text:?}");
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         assert_eq!(body, "");
@@ -398,7 +434,10 @@ mod tests {
         server.abort();
         assert!(text.starts_with("HTTP/1.0 404 Not Found\r\n"), "{text:?}");
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
-        assert_eq!(body, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}");
+        assert_eq!(
+            body,
+            "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}"
+        );
     }
 
     #[tokio::test]
@@ -412,9 +451,18 @@ mod tests {
         .await;
         server.abort();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text:?}");
-        assert!(text.contains("cache-control: private, no-store\r\n"), "{text:?}");
-        assert!(text.contains("referrer-policy: no-referrer\r\n"), "{text:?}");
-        assert!(text.contains("x-content-type-options: nosniff\r\n"), "{text:?}");
+        assert!(
+            text.contains("cache-control: private, no-store\r\n"),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("referrer-policy: no-referrer\r\n"),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("x-content-type-options: nosniff\r\n"),
+            "{text:?}"
+        );
         let body = text.split("\r\n\r\n").nth(1).unwrap_or("");
         assert_eq!(body, "");
     }
@@ -464,21 +512,36 @@ mod tests {
         )
         .await;
         server.abort();
-        assert!(unknown_path.starts_with("HTTP/1.1 404 Not Found\r\n"), "{unknown_path:?}");
+        assert!(
+            unknown_path.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{unknown_path:?}"
+        );
         assert_eq!(unknown_path.split("\r\n\r\n").nth(1).unwrap_or(""), "");
-        assert!(trailing_slash.starts_with("HTTP/1.1 404 Not Found\r\n"), "{trailing_slash:?}");
+        assert!(
+            trailing_slash.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{trailing_slash:?}"
+        );
         assert_eq!(trailing_slash.split("\r\n\r\n").nth(1).unwrap_or(""), "");
-        assert!(query_string.starts_with("HTTP/1.1 200 OK\r\n"), "{query_string:?}");
+        assert!(
+            query_string.starts_with("HTTP/1.1 200 OK\r\n"),
+            "{query_string:?}"
+        );
         assert_eq!(
             query_string.split("\r\n\r\n").nth(1).unwrap_or(""),
             "{\"data\":[{\"chart_id\":\"chart-1\",\"currency\":\"THB\",\"id\":\"profile-1\",\"inventory_account_id\":\"inv\",\"labor_account_id\":\"labor\",\"overhead_account_id\":\"overhead\",\"status\":\"approved\",\"version\":2,\"wip_account_id\":\"wip\"}]}"
         );
-        assert!(control_slug.starts_with("HTTP/1.1 404 Not Found\r\n"), "{control_slug:?}");
+        assert!(
+            control_slug.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{control_slug:?}"
+        );
         assert_eq!(
             control_slug.split("\r\n\r\n").nth(1).unwrap_or(""),
             "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}"
         );
-        assert!(wrong_slug.starts_with("HTTP/1.1 404 Not Found\r\n"), "{wrong_slug:?}");
+        assert!(
+            wrong_slug.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "{wrong_slug:?}"
+        );
         assert_eq!(
             wrong_slug.split("\r\n\r\n").nth(1).unwrap_or(""),
             "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}"
@@ -492,7 +555,11 @@ mod tests {
                 text.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"),
                 "{label}: {text:?}"
             );
-            assert_eq!(text.split("\r\n\r\n").nth(1).unwrap_or(""), invalid_body, "{label}");
+            assert_eq!(
+                text.split("\r\n\r\n").nth(1).unwrap_or(""),
+                invalid_body,
+                "{label}"
+            );
         }
     }
 
@@ -502,9 +569,15 @@ mod tests {
         assert!(router_with_reader(probe.clone(), vec![target()]).is_ok());
         let dup = router_with_reader(probe.clone(), vec![target(), target()]).unwrap_err();
         assert_eq!(dup.code, "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID");
-        assert_eq!(dup.message, "Use exact distinct registered Holding targets.");
+        assert_eq!(
+            dup.message,
+            "Use exact distinct registered Holding targets."
+        );
         let empty = router_with_reader(probe.clone(), vec![]).unwrap_err();
-        assert_eq!(empty.code, "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID");
+        assert_eq!(
+            empty.code,
+            "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID"
+        );
         let bad_slug = router_with_reader(
             probe.clone(),
             vec![ProductionProfilesTarget {
@@ -513,7 +586,10 @@ mod tests {
             }],
         )
         .unwrap_err();
-        assert_eq!(bad_slug.code, "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID");
+        assert_eq!(
+            bad_slug.code,
+            "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID"
+        );
         let bad_host = router_with_reader(
             probe,
             vec![ProductionProfilesTarget {
@@ -522,7 +598,10 @@ mod tests {
             }],
         )
         .unwrap_err();
-        assert_eq!(bad_host.code, "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID");
+        assert_eq!(
+            bad_host.code,
+            "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID"
+        );
     }
 
     #[test]
@@ -530,26 +609,49 @@ mod tests {
         let probe = Arc::new(Probe);
         let long_slug = "a".repeat(129);
         for target in [
-            ProductionProfilesTarget { host: String::new(), holding_slug: "acme".into() },
-            ProductionProfilesTarget { host: "acme.example.test".into(), holding_slug: String::new() },
-            ProductionProfilesTarget { host: "acme.example.test".into(), holding_slug: "Acme".into() },
-            ProductionProfilesTarget { host: "acme.example.test".into(), holding_slug: "acme!".into() },
-            ProductionProfilesTarget { host: "acme.example.test".into(), holding_slug: long_slug },
+            ProductionProfilesTarget {
+                host: String::new(),
+                holding_slug: "acme".into(),
+            },
+            ProductionProfilesTarget {
+                host: "acme.example.test".into(),
+                holding_slug: String::new(),
+            },
+            ProductionProfilesTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "Acme".into(),
+            },
+            ProductionProfilesTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme!".into(),
+            },
+            ProductionProfilesTarget {
+                host: "acme.example.test".into(),
+                holding_slug: long_slug,
+            },
         ] {
             let error = router_with_reader(probe.clone(), vec![target]).unwrap_err();
-            assert_eq!(error.code, "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID");
-            assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+            assert_eq!(
+                error.code,
+                "MANUFACTURING_PRODUCTION_PROFILES_CONFIG_INVALID"
+            );
+            assert_eq!(
+                error.message,
+                "Use exact distinct registered Holding targets."
+            );
             assert_eq!(error.kind, FailureKind::InvalidInput);
         }
         for slug in ["a".repeat(128), "acme_1-x".to_owned()] {
-            assert!(router_with_reader(
-                probe.clone(),
-                vec![ProductionProfilesTarget {
-                    host: "acme.example.test".into(),
-                    holding_slug: slug,
-                }],
-            )
-            .is_ok());
+            assert!(
+                router_with_reader(
+                    probe.clone(),
+                    vec![ProductionProfilesTarget {
+                        host: "acme.example.test".into(),
+                        holding_slug: slug,
+                    }],
+                )
+                .is_ok()
+            );
         }
     }
 
@@ -559,8 +661,10 @@ mod tests {
         fn profiles<'a>(
             &'a self,
             _company_id: &'a str,
-        ) -> crate::application::production_profiles::AccountingProfilesReadFuture<'a, Vec<AccountingProfileRow>>
-        {
+        ) -> crate::application::production_profiles::AccountingProfilesReadFuture<
+            'a,
+            Vec<AccountingProfileRow>,
+        > {
             Box::pin(async move {
                 Err(BusinessError::new(
                     FailureKind::Unavailable,
@@ -577,17 +681,23 @@ mod tests {
         fn profiles<'a>(
             &'a self,
             _company_id: &'a str,
-        ) -> crate::application::production_profiles::AccountingProfilesReadFuture<'a, Vec<AccountingProfileRow>>
-        {
+        ) -> crate::application::production_profiles::AccountingProfilesReadFuture<
+            'a,
+            Vec<AccountingProfileRow>,
+        > {
             Box::pin(async move { Ok(vec![]) })
         }
     }
 
-    async fn serve_with(reader: Arc<dyn AccountingProfilesRead>) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve_with(
+        reader: Arc<dyn AccountingProfilesRead>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
         let router = router_with_reader(reader, vec![target()]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         (addr.port(), server)
     }
 
@@ -601,5 +711,4 @@ mod tests {
         let _ = stream.read_to_end(&mut bytes).await;
         String::from_utf8_lossy(&bytes).into_owned()
     }
-
 }

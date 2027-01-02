@@ -68,6 +68,21 @@ const ownerRoots: Partial<Record<ProductHostKey, string>> = {
 };
 function appKey(value: string): value is ProductHostKey { return (appKeys as readonly string[]).includes(value); }
 function validSegment(value: string) { return /^[a-z0-9][a-z0-9_-]*$/.test(value); }
+function registeredHoldingSlug(slug: string) { return slug === oasisDemoHolding.holdingSlug || holdingHostForSlug(slug, 'public') !== undefined || holdingHostForSlug(slug, 'contributor') !== undefined; }
+function validFormId(value: string) { return value !== '.' && value !== '..' && /^[A-Za-z0-9_.:-]{1,200}$/.test(value); }
+function publicFormId(holdingSlug: string, pathname: string) {
+  if (/[\\\u0000-\u001f\u007f%]/.test(pathname)) return null;
+  const parts = pathname.split('/');
+  if (parts[0] !== '' || parts.length < 3 || parts[1] !== 'forms' || parts.some((part, index) => index > 0 && !part)) return null;
+  const safe = (value: string) => validFormId(value) && !reservedWorkspaceSlug(value) && !registeredHoldingSlug(value);
+  if (parts.length === 3) return safe(parts[2]) ? parts[2] : null;
+  if (parts.length === 4 && parts[2] === holdingSlug) return safe(parts[3]) ? parts[3] : null;
+  return null;
+}
+function formsPathname(pathname: string) {
+  const first = pathname.split('/').filter(Boolean)[0] ?? '';
+  return first === 'forms' || first.startsWith('forms%') || first.startsWith('forms\\');
+}
 export function internalWorkspaceBase(holdingSlug: string, branchSlug?: string, departmentSlug?: string) {
   return `/holdings/${holdingSlug}${branchSlug ? `/branches/${branchSlug}` : ''}${departmentSlug ? `/departments/${departmentSlug}` : ''}`;
 }
@@ -104,6 +119,7 @@ export function parseHoldingRoute(holdingSlug: string, pathname: string, profile
     if (ticketHolding !== undefined && ticketHolding !== holdingSlug) return null;
     return { app: 'portal', internalPath: `/customer-portal/${holdingSlug}/tickets`, kind: 'page' };
   }
+  if (parts[0] === 'forms') { const formId = publicFormId(holdingSlug, pathname); return formId ? { app: 'forms', internalPath: `/forms/${holdingSlug}/${formId}`, kind: 'page' } : null; }
   if (publicRoots[parts[0]]) return { app: publicRoots[parts[0]], internalPath: `/${parts[0]}/${holdingSlug}${parts.length > 1 ? '/' + parts.slice(1).join('/') : ''}`, kind: 'page' };
   if (parts[0] === 'holdings') {
     if (!holdingPathMatches(holdingSlug, pathname)) return null;
@@ -140,9 +156,10 @@ export function parseHoldingRoute(holdingSlug: string, pathname: string, profile
 }
 export function holdingPathMatches(holdingSlug: string, pathname: string) {
   if (publicPortalTickets.test(pathname)) return true;
+  if (formsPathname(pathname)) return publicFormId(holdingSlug, pathname) !== null;
   const match = pathname.match(/^\/(?:api\/(?:v1|public)\/)?holdings\/([^/]+)(?:\/|$)/)
     ?? pathname.match(/^\/(?:api\/v1\/front|front)\/([^/]+)(?:\/|$)/)
-    ?? pathname.match(/^\/(?:api\/(?:public\/booking|customer-portal|legal-portal|public\/marketing)|book|customer-portal|legal-portal|forms)\/([^/]+)(?:\/|$)/);
+    ?? pathname.match(/^\/(?:api\/(?:public\/booking|customer-portal|legal-portal|public\/marketing)|book|customer-portal|legal-portal)\/([^/]+)(?:\/|$)/);
   return !match || match[1] === holdingSlug;
 }
 /** Translate an owner URL without changing its query, fragment, or record identity. */
@@ -181,6 +198,7 @@ export function holdingTransportPath(app: ProductHostKey, path: string) { return
 export function holdingPublicUiUrl(value:string,profile: OriginProfile = 'public'){
   const url=new URL(value,'https://owner.invalid'),match=url.pathname.match(/^\/(book|customer-portal|legal-portal|forms)\/([^/]+)(.*)$/);
   if(!match)return null;const origin=holdingOrigin(match[2],profile);if(!origin)return null;
+  if(match[1]==='forms'){const formId=match[3].match(/^\/([^/]+)$/)?.[1];if(!formId||!validFormId(formId)||reservedWorkspaceSlug(formId)||registeredHoldingSlug(formId))return null;}
   return origin+'/'+match[1]+match[3]+url.search+url.hash;
 }
 export function holdingFrontUiUrl(value:string,app:'pos'|'pms',profile: OriginProfile = 'public', companyInPath = false){

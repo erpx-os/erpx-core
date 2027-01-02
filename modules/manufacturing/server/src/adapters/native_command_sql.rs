@@ -114,11 +114,12 @@ fn scope_required(_kind: &str, field: BindField) -> BusinessError {
         BindField::IdentityVersion => "The Manufacturing read needs an identity version.",
         BindField::EmergencyUntil => "The Manufacturing read needs an emergency expiry.",
         BindField::Revision => "The Manufacturing read needs a work-context revision.",
-        BindField::HrAppointmentVersion => "The Manufacturing read needs an HR appointment version.",
+        BindField::HrAppointmentVersion => {
+            "The Manufacturing read needs an HR appointment version."
+        }
     };
     BusinessError::invalid("MANUFACTURING_READ_SCOPE_REQUIRED", message)
 }
-
 
 const ENG_SLOT: &str = "__ENG_SCHEDULED__";
 const ENG_FENCE: &str = "/*erpx-native-engineering-fence*/";
@@ -138,7 +139,9 @@ fn eng_artifact_version() -> &'static str {
 }
 
 fn is_lower_hex(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.chars().count() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn extract_literal<'a>(s: &'a str, marker: &str) -> Option<&'a str> {
@@ -184,8 +187,7 @@ fn validate_roster_identity(identity: &str) -> bool {
             return false;
         }
         let r2 = &r1[tok_end + "' AND d.oid=".len()..];
-        const OID_END: &str =
-            "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
+        const OID_END: &str = "::oid AND shobj_description(d.oid,'pg_database')='erpx-rust-test:";
         let Some(oid_end) = r2.find(OID_END) else {
             return false;
         };
@@ -267,7 +269,7 @@ fn split_eng_fragments(segment: &str) -> Option<Vec<String>> {
 /// supplied segment (its rendering depends on the compiled release
 /// artifact); every other byte is reconstructed from extracted constants.
 fn validate_eng_segment(segment: &str) -> bool {
-    if segment.is_empty() || segment.len() > 32768 || segment.contains('?') {
+    if segment.is_empty() || segment.chars().count() > 32768 || segment.contains('?') {
         return false;
     }
     let fence_count = segment.matches(ENG_FENCE).count();
@@ -327,7 +329,10 @@ fn validate_eng_segment(segment: &str) -> bool {
                 return false;
             }
         } else {
-            let prefix = format!("EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='{}' AND ", MODULES[idx]);
+            let prefix = format!(
+                "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id=engineering_subject.company_id AND f.module_id='{}' AND ",
+                MODULES[idx]
+            );
             if !accepted.starts_with(&prefix)
                 || !accepted.ends_with("END))")
                 || accepted.contains("engineering_verification_contexts")
@@ -359,11 +364,16 @@ fn validate_eng_segment(segment: &str) -> bool {
                 return false;
             }
         } else if identity
-            != format!("current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')")
+            != format!(
+                "current_database() IN ('erpx_browser_{run}_h001_db','erpx_browser_{run}_h002_db','erpx_browser_{run}_h003_db')"
+            )
         {
             return false;
         }
-        let expected = format!("(SELECT ({} OR ({} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='{}' AND engineering.source_fingerprint='{}' AND engineering.software_version='{}' AND engineering.release_manifest_sha256='{}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT manufacturing_setup_scope.company_id::text company_id) engineering_subject)", accepted, identity, run, fp, ver, manifest);
+        let expected = format!(
+            "(SELECT ({} OR ({} AND EXISTS(SELECT 1 FROM engineering_verification_contexts engineering WHERE engineering.company_id=engineering_subject.company_id AND engineering.run_id='{}' AND engineering.source_fingerprint='{}' AND engineering.software_version='{}' AND engineering.release_manifest_sha256='{}' AND engineering.enabled AND engineering.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) FROM (SELECT manufacturing_setup_scope.company_id::text company_id) engineering_subject)",
+            accepted, identity, run, fp, ver, manifest
+        );
         if expected != *frag {
             return false;
         }
@@ -524,7 +534,6 @@ mod tests {
         AND retained_at>=0 AND retained_at<=9007199254740991 AND source_grant_version>0 AND source_event_id<>'') purchase WHERE purchase.package_id='manufacturing' AND purchase.package_version=1)))";
     const ENG_FP: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const ENG_RUN: &str = "0123456789ab";
-    const ENG_MANIFEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn full_scope<'a>() -> ReadScope<'a> {
         ReadScope {
@@ -853,5 +862,4 @@ mod tests {
             );
         }
     }
-
 }

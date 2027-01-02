@@ -51,6 +51,8 @@ use std::sync::Arc;
 pub mod worker;
 
 type Error = PgTransactionError<BusinessError>;
+type RequestRow = (i64, String, Option<String>, Option<String>, String);
+type ProposalRow = (String, String, i64, String, Option<String>, Option<String>);
 
 const QUEUE_OPERATION: &str = "request.ai.prepare";
 
@@ -348,7 +350,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for QueueEffects<'_, C> {
         _: &CommandActor,
         _: &WorkflowRequest,
     ) -> Result<WorkflowOutput, Error> {
-        let row: Option<(i64, String, Option<String>, Option<String>, String)> = sqlx::query_as(
+        let row: Option<RequestRow> = sqlx::query_as(
             "SELECT version,requester_user_id,assignee_user_id,approval_json,description \
              FROM employee_requests WHERE id=$1 AND company_id=$2 FOR UPDATE",
         )
@@ -824,8 +826,7 @@ async fn request_ai_status(
     let allowed = requester == user
         || assignee.as_deref() == Some(user)
         || approval_allows(approval.as_deref(), user);
-    let proposal: Option<(String, String, i64, String, Option<String>, Option<String>)> =
-        sqlx::query_as(
+    let proposal: Option<ProposalRow> = sqlx::query_as(
             "SELECT id,state,source_version,provider_json,error,result_json \
              FROM request_ai_proposals WHERE request_id=$1 AND company_id=$2 \
              ORDER BY created_at DESC LIMIT 1",

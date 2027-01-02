@@ -13,7 +13,9 @@ use erpx_identity_access_server::public::{
     },
     work_context::HoldingWorkspaceRequest,
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+use erpx_platform_runtime_server::public::postgres::{
+    PersistenceError, PgTransactionError, PgWorkFuture,
+};
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, IdentifierSource,
     RecordId, TimestampMillis,
@@ -175,14 +177,12 @@ impl<C: Clock + Send + Sync + 'static> SupportSlaCommand<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let expected_company = self.company.clone();
         let company = self.company.clone();
         let clock = self.clock.clone();
-        let expected = key.clone();
         let (operation, record_id) = match &write {
             SlaWrite::CreatePolicy(_) => (
                 "support.sla.create".to_owned(),
-                format!("support-policy-{}", expected.as_str()),
+                format!("support-policy-{}", key.as_str()),
             ),
             SlaWrite::ChangePolicy { id, input } => {
                 (format!("support.sla.{}", input.action()), id.clone())
@@ -190,74 +190,177 @@ impl<C: Clock + Send + Sync + 'static> SupportSlaCommand<C> {
             SlaWrite::Attach { id, .. } => ("support.sla.attach".to_owned(), id.clone()),
             SlaWrite::Acknowledge { id, .. } => ("support.sla.acknowledge".to_owned(), id.clone()),
         };
-        self.authorizer
+        let workspace_request = workspace()?;
+        let access = || WorkAuthorizationRequest {
+            permission: WorkPermissionRequirement::Exact("support.manage".into()),
+            module: Some("support".into()),
+            destination: operation.clone(),
+            api: true,
+        };
+        let executed = self
+            .authorizer
             .execute_with_sources(
                 host,
-                proof,
-                workspace()?,
-                WorkAuthorizationRequest {
-                    permission: WorkPermissionRequirement::Exact("support.manage".into()),
-                    module: Some("support".into()),
-                    destination: operation.clone(),
-                    api: true,
-                },
+                proof.clone(),
+                workspace_request.clone(),
+                access(),
                 SupportSlaSources,
-                move |c, current| {
-                    let expected_company = expected_company.clone();
-                    let company = company.clone();
-                    let clock = clock.clone();
-                    let expected = expected.clone();
-                    let operation = operation.clone();
-                    let record_id = record_id.clone();
-                    let write = write.clone();
-                    let wire = wire.clone();
-                    Box::pin(async move {
-                        if current.selection().workspace().company_id != expected_company {
-                            return Err(BusinessError::new(
-                                FailureKind::Forbidden,
-                                "SUPPORT_SLA_SCOPE_REQUIRED",
-                                "Use the current Company.",
-                            )
-                            .into());
-                        }
-                        let clock_ref = clock.as_ref();
-                        let now = clock_ref.now();
-                        let actor = sla_actor(current, now)?;
-                        let request = WorkflowRequest {
-                            key: expected.as_str().to_owned(),
-                            operation,
-                            record_id,
-                            input: wire.clone(),
-                        };
-                        let mut authority = Authority {
-                            current,
-                            request: &request,
-                            clock: clock_ref,
-                            purchases: None,
-                        };
-                        let mut effects = Effects {
-                            company: &company,
-                            clock: clock_ref,
-                            request: &request,
-                            write: &write,
-                            actor,
-                            prepared: None,
-                        };
-                        let mut ids = Ids;
-                        let outcome = PgCommandLedger::new(
+                sla_action(
+                    company.clone(),
+                    company.clone(),
+                    clock.clone(),
+                    key.clone(),
+                    operation.clone(),
+                    record_id.clone(),
+                    write.clone(),
+                    wire.clone(),
+                    false,
+                ),
+            )
+            .await;
+        match executed {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => Err(PersistenceError::new("TRANSACTION_COMMIT_AMBIGUOUS").into()),
+            Err(error) if ambiguous_commit(&error) => {
+                let replayed = self
+                    .authorizer
+                    .execute_with_sources(
+                        host,
+                        proof,
+                        workspace_request,
+                        access(),
+                        SupportSlaSources,
+                        sla_action(
                             company.clone(),
-                            c,
-                            &mut authority,
-                            clock_ref,
-                            &mut ids,
-                        )
-                        .execute(&request, &mut effects)
-                        .await?;
-                        Ok(outcome.result)
-                    })
-                },
+                            company.clone(),
+                            clock.clone(),
+                            key.clone(),
+                            operation.clone(),
+                            record_id.clone(),
+                            write.clone(),
+                            wire.clone(),
+                            true,
+                        ),
+                    )
+                    .await;
+                match replayed {
+                    Ok(Some(result)) => Ok(result),
+                    _ => Err(error),
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn sla_action<C>(
+    company: CompanyId,
+    expected_company: CompanyId,
+    clock: Arc<C>,
+    expected: CommandKey,
+    operation: String,
+    record_id: String,
+    write: SlaWrite,
+    wire: CommandJson,
+    replay_only: bool,
+) -> impl for<'c> Fn(&'c mut PgConnection, &'c AuthorizedWorkContext) -> PgWorkFuture<
+    'c,
+    Option<CommandJson>,
+    BusinessError,
+> + Clone
+       + Send
+       + Sync
+       + 'static
+where
+    C: Clock + Send + Sync + 'static,
+{
+    move |c, current| {
+        let company = company.clone();
+        let expected_company = expected_company.clone();
+        let clock = clock.clone();
+        let expected = expected.clone();
+        let operation = operation.clone();
+        let record_id = record_id.clone();
+        let write = write.clone();
+        let wire = wire.clone();
+        Box::pin(async move {
+            sla_run(
+                company,
+                expected_company,
+                clock.as_ref(),
+                expected.as_str(),
+                operation,
+                record_id,
+                &write,
+                &wire,
+                replay_only,
+                c,
+                current,
             )
             .await
+        })
+    }
+}
+
+async fn sla_run<C: Clock + Sync>(
+    company: CompanyId,
+    expected_company: CompanyId,
+    clock: &C,
+    expected_key: &str,
+    operation: String,
+    record_id: String,
+    write: &SlaWrite,
+    wire: &CommandJson,
+    replay_only: bool,
+    c: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+) -> Result<Option<CommandJson>, Error> {
+    if current.selection().workspace().company_id != expected_company {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "SUPPORT_SLA_SCOPE_REQUIRED",
+            "Use the current Company.",
+        )
+        .into());
+    }
+    let actor = sla_actor(current, clock.now())?;
+    let request = WorkflowRequest {
+        key: expected_key.to_owned(),
+        operation,
+        record_id,
+        input: wire.clone(),
+    };
+    let mut authority = Authority {
+        current,
+        request: &request,
+        clock,
+        purchases: None,
+    };
+    let mut effects = Effects {
+        company: &company,
+        clock,
+        request: &request,
+        write,
+        actor,
+        prepared: None,
+    };
+    let mut ids = Ids;
+    let mut ledger = PgCommandLedger::new(company.clone(), c, &mut authority, clock, &mut ids);
+    if replay_only {
+        Ok(ledger.replay(&request, &mut effects).await?.map(|o| o.result))
+    } else {
+        Ok(Some(ledger.execute(&request, &mut effects).await?.result))
+    }
+}
+
+fn ambiguous_commit(error: &Error) -> bool {
+    match error {
+        PgTransactionError::Persistence(persistence) if !persistence.retryable() => {
+            persistence.code == "TRANSACTION_COMMIT_AMBIGUOUS"
+                || (persistence.code == "POSTGRES_OPERATION_FAILED"
+                    && persistence.sql_state().is_none())
+        }
+        _ => false,
     }
 }
 
@@ -933,5 +1036,32 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn persistence(code: &'static str) -> Error {
+        PgTransactionError::Persistence(PersistenceError::new(code))
+    }
+
+    #[test]
+    fn ambiguous_commit_lookup_covers_unknown_outcomes_only() {
+        assert!(ambiguous_commit(&persistence(
+            "TRANSACTION_COMMIT_AMBIGUOUS",
+        )));
+        assert!(ambiguous_commit(&persistence("POSTGRES_OPERATION_FAILED")));
+        assert!(!ambiguous_commit(&persistence("OTHER")));
+        assert!(!ambiguous_commit(&PgTransactionError::Persistence(
+            PersistenceError::serialization_failure("TEST_SER"),
+        )));
+        assert!(!ambiguous_commit(&PgTransactionError::Business(
+            BusinessError::invalid(
+                "SUPPORT_SLA_INPUT_INVALID",
+                "Provide a valid SLA action.",
+            ),
+        )));
     }
 }

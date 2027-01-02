@@ -2,14 +2,16 @@ pub(crate) mod cli;
 pub(crate) mod composition;
 pub(crate) mod control_plane_read_port;
 pub(crate) mod http;
+pub(crate) mod malware_scan;
 pub(crate) mod migration_inventory;
-pub(crate) mod native_command_http;
-pub(crate) mod native_command_postgres;
-pub(crate) mod native_command_sql;
+pub(crate) mod command_http;
+pub(crate) mod command_postgres;
+pub(crate) mod command_sql;
 #[cfg(feature = "owned-process")]
 pub(crate) mod owned_process;
 pub(crate) mod postgres;
 pub(crate) mod read_tail;
+pub(crate) mod receipt_lookup;
 
 pub(crate) mod business_readiness;
 pub(crate) mod executive_access;
@@ -27,5 +29,5 @@ pub(crate) mod executive_mcp;
 pub(crate) mod executive_mcp_postgres;
 pub(crate) mod executive_reads;
 pub(crate) mod executive_reads_http;
-pub mod native_lane_33;
-pub mod native_r3_ready;
+pub mod holding_bindings;
+pub mod readiness;

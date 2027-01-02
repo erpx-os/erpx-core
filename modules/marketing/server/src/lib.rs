@@ -4,7 +4,11 @@
 //! create, candidate capture, asset create/review, engagement and CRM-port
 //! handoff commands. Assets' Files-owned readiness, Finance cost linking and
 //! the composition HTTP mount remain outside this crate.
-mod adapters;
-mod application;
-mod domain;
+pub mod assets;
+pub mod campaigns;
+pub mod engagement;
+pub mod lead_candidates;
+pub mod native;
 pub mod public;
+pub mod public_forms;
+pub mod workspace;

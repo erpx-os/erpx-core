@@ -15,7 +15,7 @@ use crate::adapters::http_ingress::{
 use crate::domain::daily_plan::{canonicalize_links, parse_iso_date};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, Path, Request, Response, Router, State,
-    routing::{get, post},
+    routing::get,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;

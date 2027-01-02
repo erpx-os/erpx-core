@@ -99,6 +99,27 @@ async fn link_uses_caller_transaction_and_rolls_back_person_and_employee_effects
             current(&pool).await,
             (Some("user".into()), 4, Some("user".into()))
         );
+        let mut foreign = request("user");
+        foreign.company_id = CompanyId::new("foreign").unwrap();
+        assert!(link(&pool, foreign).await.is_err());
+        assert_eq!(
+            current(&pool).await,
+            (Some("user".into()), 4, Some("user".into()))
+        );
+        let foreign_row: (Option<String>, i64) = sqlx::query_as(
+            "SELECT user_id,version FROM hr_people WHERE id='foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_row, (None, 1));
+        let retry = link(&pool, request("user")).await.unwrap();
+        assert!(!retry.changed);
+        assert_eq!(retry.person_version, 4);
+        assert_eq!(
+            current(&pool).await,
+            (Some("user".into()), 4, Some("user".into()))
+        );
     })
     .await;
 }

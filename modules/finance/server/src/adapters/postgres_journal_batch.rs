@@ -55,7 +55,7 @@ pub trait PgJournalBatchPolicy: PgFinanceJournalReviewPolicy + Send {
         async move {
             let probe = JournalReviewCommand {
                 key,
-                journal_id: RecordId::new(first).map_err(|e| WorkflowError::Business(e))?,
+                journal_id: RecordId::new(first).map_err(WorkflowError::Business)?,
                 input: JournalReviewInput::Post {
                     expected_version: 1,
                 },
@@ -319,7 +319,7 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
             || actor.company_id != self.company
             || self.actor.as_ref().is_some_and(|bound| bound != actor)
         {
-            return Err(changed().into());
+            return Err(changed());
         }
         let ids: Vec<String> = command
             .input
@@ -365,9 +365,9 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         actor: &FinanceActor,
         command: &JournalBatchCommand,
     ) -> Result<CommandActor, Error> {
-        let bound = self.actor.as_ref().ok_or_else(|| changed())?.clone();
+        let bound = self.actor.as_ref().ok_or_else(changed)?.clone();
         if &bound != actor {
-            return Err(changed().into());
+            return Err(changed());
         }
         let current = self
             .policy
@@ -399,7 +399,7 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         authority: &CommandActor,
         command: &JournalBatchCommand,
     ) -> Result<Option<JournalBatchResult>, Error> {
-        let bound = self.authority.as_ref().ok_or_else(|| changed())?;
+        let bound = self.authority.as_ref().ok_or_else(changed)?;
         require_actor_bound(bound, authority)?;
         let normalized = self
             .normalized
@@ -438,13 +438,13 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         authority: &CommandActor,
         journal_id: &str,
     ) -> Result<Option<crate::domain::journal_batch::JournalBatchSnapshot>, Error> {
-        let bound = self.authority.as_ref().ok_or_else(|| changed())?;
+        let bound = self.authority.as_ref().ok_or_else(changed)?;
         require_actor_bound(bound, authority)?;
         let row = sqlx::query(
             "SELECT id,company_id,chart_id,period_id,currency,status,version,source_type FROM finance_journals WHERE id=$1 AND company_id=$2",
         )
         .bind(journal_id)
-        .bind(self.actor.as_ref().ok_or_else(|| changed())?.company_id.as_str())
+        .bind(self.actor.as_ref().ok_or_else(changed)?.company_id.as_str())
         .fetch_optional(&mut *self.connection)
         .await?;
         let Some(row) = row else { return Ok(None) };
@@ -496,7 +496,7 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         _: &CommandActor,
         child: JournalReviewCommand,
     ) -> Result<crate::application::journal_review::JournalReviewResult, Error> {
-        let actor = self.actor.as_ref().ok_or_else(|| changed())?.clone();
+        let actor = self.actor.as_ref().ok_or_else(changed)?.clone();
         let mut ports = PgJournalReview::new(
             self.holding.clone(),
             self.company.clone(),
@@ -516,9 +516,9 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         plans: &[BatchItemPlan],
     ) -> Result<(), Error> {
         if self.replayed || self.committed {
-            return Err(changed().into());
+            return Err(changed());
         }
-        let bound = self.authority.as_ref().ok_or_else(|| changed())?.clone();
+        let bound = self.authority.as_ref().ok_or_else(changed)?.clone();
         require_actor_bound(&bound, authority)?;
         let input = self
             .normalized
@@ -556,7 +556,7 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         .await
         .map_err(from_workflow)?;
         if outcome.replayed || decode(&outcome, command)? != *result {
-            return Err(changed().into());
+            return Err(changed());
         }
         self.committed = true;
         Ok(())
@@ -567,9 +567,9 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
         authority: &CommandActor,
         command: &JournalBatchCommand,
     ) -> Result<(), Error> {
-        let bound = self.authority.as_ref().ok_or_else(|| changed())?;
+        let bound = self.authority.as_ref().ok_or_else(changed)?;
         require_actor_bound(bound, authority)?;
-        let actor = self.actor.as_ref().ok_or_else(|| changed())?.clone();
+        let actor = self.actor.as_ref().ok_or_else(changed)?.clone();
         let current = self
             .policy
             .lock()
@@ -578,7 +578,7 @@ impl<P: PgJournalBatchPolicy, C: Clock + Sync, I: IdentifierSource + Send> Journ
             .await
             .map_err(from_workflow)?;
         if &current != authority {
-            return Err(changed().into());
+            return Err(changed());
         }
         self.policy
             .lock()
@@ -672,7 +672,7 @@ fn decode(
             )
         })?;
     if result.id != command.batch_id.as_str() || result.status != "posted" {
-        return Err(changed().into());
+        return Err(changed());
     }
     Ok(result)
 }

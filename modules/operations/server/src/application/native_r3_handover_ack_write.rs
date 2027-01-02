@@ -66,6 +66,16 @@ pub trait AckCommandLedger: Send + Sync {
     fn commit<'a>(&'a self, command: AckCommit<'a>) -> AckFuture<'a, ()>;
 }
 
+pub struct AckRequest<'a> {
+    pub company: &'a str,
+    pub holding_slug: &'a str,
+    pub user: &'a str,
+    pub post_id: &'a str,
+    pub key: &'a str,
+    pub version_header: Option<&'a str>,
+    pub now: i64,
+}
+
 #[derive(Clone)]
 pub struct AckWriteHandler {
     posts: Arc<dyn HandoverPostSource>,
@@ -95,14 +105,17 @@ impl AckWriteHandler {
     /// acknowledgement view.
     pub fn acknowledge<'a>(
         &'a self,
-        company: &'a str,
-        holding_slug: &'a str,
-        user: &'a str,
-        post_id: &'a str,
-        key: &'a str,
-        version_header: Option<&'a str>,
-        now: i64,
+        request: AckRequest<'a>,
     ) -> AckFuture<'a, Value> {
+        let AckRequest {
+            company,
+            holding_slug,
+            user,
+            post_id,
+            key,
+            version_header,
+            now,
+        } = request;
         let company = company.to_owned();
         let holding_slug = holding_slug.to_owned();
         let user = user.to_owned();
@@ -292,7 +305,15 @@ mod tests {
     async fn acknowledge_stages_the_insert_in_the_ledger_and_returns_the_view() {
         let (handler, seen) = handler();
         let view = handler
-            .acknowledge("acme", "acme", "u-2", "post-1", KEY, Some("3"), 1)
+            .acknowledge(AckRequest {
+                company: "acme",
+                holding_slug: "acme",
+                user: "u-2",
+                post_id: "post-1",
+                key: KEY,
+                version_header: Some("3"),
+                now: 1,
+            })
             .await
             .expect("acknowledged");
         assert_eq!(view["postId"], "post-1");
@@ -306,7 +327,15 @@ mod tests {
     async fn stale_version_and_missing_recipient_fail_before_the_commit() {
         let (stale_handler, stale_seen) = handler();
         let error = stale_handler
-            .acknowledge("acme", "acme", "u-2", "post-1", KEY, Some("4"), 1)
+            .acknowledge(AckRequest {
+                company: "acme",
+                holding_slug: "acme",
+                user: "u-2",
+                post_id: "post-1",
+                key: KEY,
+                version_header: Some("4"),
+                now: 1,
+            })
             .await
             .unwrap_err();
         assert_eq!(error.code, "HANDOVER_SOURCE_CHANGED");
@@ -314,7 +343,15 @@ mod tests {
 
         let (fresh_handler, fresh_seen) = handler();
         let error = fresh_handler
-            .acknowledge("acme", "acme", "u-9", "post-1", KEY, None, 1)
+            .acknowledge(AckRequest {
+                company: "acme",
+                holding_slug: "acme",
+                user: "u-9",
+                post_id: "post-1",
+                key: KEY,
+                version_header: None,
+                now: 1,
+            })
             .await
             .unwrap_err();
         assert_eq!(error.code, "HANDOVER_RECIPIENT_REQUIRED");
@@ -325,7 +362,15 @@ mod tests {
     async fn invalid_command_key_fails_before_any_owner_read() {
         let (handler, seen) = handler();
         let error = handler
-            .acknowledge("acme", "acme", "u-2", "post-1", "bad", None, 1)
+            .acknowledge(AckRequest {
+                company: "acme",
+                holding_slug: "acme",
+                user: "u-2",
+                post_id: "post-1",
+                key: "bad",
+                version_header: None,
+                now: 1,
+            })
             .await
             .unwrap_err();
         assert_eq!(error.code, "COMMAND_KEY_REQUIRED");

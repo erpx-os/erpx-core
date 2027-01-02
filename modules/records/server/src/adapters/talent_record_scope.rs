@@ -123,7 +123,7 @@ pub fn talent_workspace_record_source_sql() -> String {
 /// (same actor CTE, assignment probes and purchase terms); the caller binds
 /// `[id, ...sourceArgs]` and `permitted` selects the `TRUE`/`FALSE` literal.
 pub fn talent_workspace_record_read_sql(
-    actor: &TalentRecordScopeActor<'_>,
+    _actor: &TalentRecordScopeActor<'_>,
     permitted: bool,
 ) -> String {
     let scope_where = format!(
@@ -499,7 +499,7 @@ mod tests {
             assert!(!scope.where_clause.contains("--"));
             assert!(!scope.where_clause.contains("/*"));
             assert!(!scope.where_clause.contains("*/"));
-            assert!(scope.where_clause.len() <= 512 * 1024);
+            assert!(scope.where_clause.chars().count() <= 512 * 1024);
         }
     }
 }

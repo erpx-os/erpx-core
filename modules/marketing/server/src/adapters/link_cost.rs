@@ -113,12 +113,24 @@ fn finance_guard_failed() -> BusinessError {
     )
 }
 
-/// Posted-expense condition of the retained
-/// `finance_guard_marketing_posted_expense` guard
-/// (`modules/finance/server/src/adapters/native_finance_read_sql.rs`,
-/// `GUARD_FINANCE_GUARD_MARKETING_POSTED_EXPENSE`), renumbered
-/// `?` → `$n`. Binds: `$1` journal line id, `$2` Company id.
-pub const FINANCE_LINK_GUARD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_accounts acc ON acc.id=l.account_id WHERE l.id=$1 AND j.company_id=$2 AND j.status='posted' AND acc.company_id=j.company_id AND acc.category='expense' AND l.debit_minor>l.credit_minor)";
+/// ROI-valid posted-expense condition, matching the engagement ROI
+/// readback (`feature_engagement.rs`) and the finance marketing
+/// obligations reader (`native_finance_read_sql.rs`): the journal's
+/// chart must exist for the journal's Company, the journal must be
+/// posted, balanced with at least two lines, not a `book_projection`
+/// or a book-projection secondary, every line's account must belong
+/// to the journal's Company and chart, any primary book posting must
+/// be fully valid, the currency must be ROI-valid, and the linked
+/// line must be a debit excess on an expense account of the
+/// journal's Company and chart. Binds: `$1` journal line id,
+/// `$2` Company id.
+pub const FINANCE_LINK_GUARD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id JOIN finance_charts chart ON chart.id=j.chart_id AND chart.company_id=j.company_id JOIN finance_accounts acc ON acc.id=l.account_id AND acc.company_id=j.company_id AND acc.chart_id=j.chart_id WHERE l.id=$1 AND j.company_id=$2 AND j.status='posted' AND j.source_type<>'book_projection' AND j.currency ~ '^[A-Za-z]{1,8}$' AND acc.category='expense' AND l.debit_minor>l.credit_minor AND (SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=j.id)>=2 AND (SELECT sum(line.debit_minor-line.credit_minor) FROM finance_journal_lines line WHERE line.journal_id=j.id)=0 AND NOT EXISTS(SELECT 1 FROM finance_journal_lines line LEFT JOIN finance_accounts account ON account.id=line.account_id AND account.company_id=j.company_id AND account.chart_id=j.chart_id WHERE line.journal_id=j.id AND account.id IS NULL) AND NOT EXISTS(SELECT 1 FROM finance_book_postings secondary WHERE secondary.secondary_journal_id=j.id) AND NOT EXISTS(SELECT 1 FROM finance_book_postings book LEFT JOIN finance_journals secondary ON secondary.id=book.secondary_journal_id LEFT JOIN finance_book_rules rule ON rule.id=book.rule_id WHERE book.primary_journal_id=j.id AND (book.company_id<>j.company_id OR secondary.company_id IS DISTINCT FROM j.company_id OR secondary.status IS DISTINCT FROM 'posted' OR rule.company_id IS DISTINCT FROM j.company_id OR rule.status IS DISTINCT FROM 'approved' OR rule.reviewed_by IS NULL OR rule.reviewed_by=rule.prepared_by OR rule.primary_chart_id<>j.chart_id OR rule.secondary_chart_id<>secondary.chart_id OR secondary.currency<>j.currency OR secondary.source_type<>'book_projection' OR secondary.source_id<>j.id OR (SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=secondary.id)<>(SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=j.id) OR EXISTS(SELECT 1 FROM finance_journal_lines original LEFT JOIN finance_book_account_mappings mapping ON mapping.rule_id=rule.id AND mapping.primary_account_id=original.account_id LEFT JOIN finance_journal_lines projected ON projected.journal_id=secondary.id AND projected.ordinal=original.ordinal LEFT JOIN finance_accounts account ON account.id=projected.account_id AND account.company_id=j.company_id AND account.chart_id=secondary.chart_id WHERE original.journal_id=j.id AND (mapping.secondary_account_id IS NULL OR projected.id IS NULL OR projected.account_id<>mapping.secondary_account_id OR account.id IS NULL OR (projected.debit_minor,projected.credit_minor,projected.base_debit_minor,projected.base_credit_minor) IS DISTINCT FROM (original.debit_minor,original.credit_minor,original.base_debit_minor,original.base_credit_minor))))))";
+
+/// Exact-replay receipt condition for one link-cost command: same
+/// key, operation, record, request hash, actor and Company. Binds:
+/// `$1` command key, `$2` operation, `$3` record id, `$4` request
+/// hash, `$5` actor id, `$6` Company id.
+pub const LINK_COST_REPLAY_SQL: &str = "SELECT EXISTS(SELECT 1 FROM command_receipts receipt WHERE receipt.command_id=$1 AND receipt.operation=$2 AND receipt.record_id=$3 AND receipt.request_hash=$4 AND receipt.actor_id=$5 AND receipt.authority_json::jsonb->>'companyId'=$6)";
 
 /// Finance expense guard for one cost link (the retained
 /// `prepareMarketingExpenseGuard`): the journal line must exist as a
@@ -147,8 +159,8 @@ impl MarketingFinanceLinkGuard for UnboundMarketingFinanceLinkGuard {}
 
 /// Owner-local finance guard: runs [`FINANCE_LINK_GUARD_SQL`] on the
 /// caller's connection and fails the link unless the journal line is
-/// a posted expense in this Company. `campaign_id`/`key` are port
-/// parity only — the retained guard binds `[lineId, companyId]`
+/// an ROI-valid posted expense in this Company. `campaign_id`/`key`
+/// are port parity only — the guard binds `[lineId, companyId]`
 /// (campaign-exists is asserted separately by
 /// [`link_campaign_cost_on_connection`]).
 #[derive(Clone, Copy, Debug, Default)]
@@ -249,6 +261,12 @@ pub fn link_campaign_cost_command(
 /// Link one campaign cost on the caller's connection: owner
 /// campaign-exists assertion, the Finance guard port, then the
 /// statement-commit port. Returns the receipt `{id, version}`.
+/// An exact replay (same key, operation, record, request hash,
+/// actor and Company, after the command's permission checks) skips
+/// the campaign and Finance guards — journal or book drift after
+/// the original link must not break idempotent replay — and still
+/// goes through the commit port, which re-validates the stored
+/// receipt under its advisory lock before returning it.
 #[allow(clippy::too_many_arguments)]
 pub async fn link_campaign_cost_on_connection<
     G: MarketingFinanceLinkGuard + ?Sized,
@@ -263,25 +281,36 @@ pub async fn link_campaign_cost_on_connection<
     authority: Value,
 ) -> Result<Value, PgTransactionError<BusinessError>> {
     let command = link_campaign_cost_command(actor, link, now, authority)?;
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM marketing_campaigns WHERE id=$1 AND company_id=$2)",
-    )
-    .bind(link.campaign_id)
-    .bind(&actor.company_id)
-    .fetch_one(&mut *c)
-    .await?;
-    if !exists {
-        return Err(campaign_not_found().into());
-    }
-    guard
-        .guard_link_cost(
-            c,
-            &actor.company_id,
-            link.campaign_id,
-            link.journal_line_id,
-            link.command_key,
-        )
+    let replayed: bool = sqlx::query_scalar(LINK_COST_REPLAY_SQL)
+        .bind(link.command_key)
+        .bind(LINK_COST_OPERATION)
+        .bind(&command.record_id)
+        .bind(&command.request_hash)
+        .bind(&actor.user_id)
+        .bind(&actor.company_id)
+        .fetch_one(&mut *c)
         .await?;
+    if !replayed {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM marketing_campaigns WHERE id=$1 AND company_id=$2)",
+        )
+        .bind(link.campaign_id)
+        .bind(&actor.company_id)
+        .fetch_one(&mut *c)
+        .await?;
+        if !exists {
+            return Err(campaign_not_found().into());
+        }
+        guard
+            .guard_link_cost(
+                c,
+                &actor.company_id,
+                link.campaign_id,
+                link.journal_line_id,
+                link.command_key,
+            )
+            .await?;
+    }
     commit
         .commit_cost_link(
             c,
@@ -431,32 +460,51 @@ mod tests {
     }
 
     #[test]
-    fn finance_guard_sql_is_the_retained_posted_expense_condition() {
-        assert!(
-            FINANCE_LINK_GUARD_SQL.contains("l.id=$1"),
-            "{FINANCE_LINK_GUARD_SQL}"
-        );
-        assert!(
-            FINANCE_LINK_GUARD_SQL.contains("j.company_id=$2"),
-            "{FINANCE_LINK_GUARD_SQL}"
-        );
-        assert!(
-            FINANCE_LINK_GUARD_SQL.contains("j.status='posted'"),
-            "{FINANCE_LINK_GUARD_SQL}"
-        );
-        assert!(
-            FINANCE_LINK_GUARD_SQL.contains("acc.category='expense'"),
-            "{FINANCE_LINK_GUARD_SQL}"
-        );
-        assert!(
-            FINANCE_LINK_GUARD_SQL.contains("l.debit_minor>l.credit_minor"),
-            "{FINANCE_LINK_GUARD_SQL}"
-        );
+    fn finance_guard_sql_is_the_roi_valid_posted_expense_condition() {
+        for fragment in [
+            "l.id=$1",
+            "j.company_id=$2",
+            "JOIN finance_charts chart ON chart.id=j.chart_id AND chart.company_id=j.company_id",
+            "acc.company_id=j.company_id AND acc.chart_id=j.chart_id",
+            "j.status='posted'",
+            "j.source_type<>'book_projection'",
+            "j.currency ~ '^[A-Za-z]{1,8}$'",
+            "acc.category='expense'",
+            "l.debit_minor>l.credit_minor",
+            "(SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=j.id)>=2",
+            "(SELECT sum(line.debit_minor-line.credit_minor) FROM finance_journal_lines line WHERE line.journal_id=j.id)=0",
+            "account.company_id=j.company_id AND account.chart_id=j.chart_id WHERE line.journal_id=j.id AND account.id IS NULL",
+            "finance_book_postings secondary WHERE secondary.secondary_journal_id=j.id",
+            "secondary.source_type<>'book_projection'",
+            "secondary.source_id<>j.id",
+        ] {
+            assert!(
+                FINANCE_LINK_GUARD_SQL.contains(fragment),
+                "missing {fragment} in {FINANCE_LINK_GUARD_SQL}"
+            );
+        }
         assert_eq!(
             finance_guard_failed().code,
             "MARKETING_FINANCE_LINK_GUARD_FAILED"
         );
         assert!(matches!(finance_guard_failed().kind, FailureKind::Conflict));
         let _ = PgMarketingFinanceLinkGuard;
+    }
+
+    #[test]
+    fn replay_sql_requires_the_exact_stored_receipt() {
+        for fragment in [
+            "receipt.command_id=$1",
+            "receipt.operation=$2",
+            "receipt.record_id=$3",
+            "receipt.request_hash=$4",
+            "receipt.actor_id=$5",
+            "receipt.authority_json::jsonb->>'companyId'=$6",
+        ] {
+            assert!(
+                LINK_COST_REPLAY_SQL.contains(fragment),
+                "missing {fragment} in {LINK_COST_REPLAY_SQL}"
+            );
+        }
     }
 }

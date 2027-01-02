@@ -37,6 +37,8 @@ type Holding = Readonly<{
   holdingId: string;
   holdingSlug: string;
   companyId: string;
+  systemUserId?: string;
+  systemAssignmentId?: string;
 }>;
 type Settings = Readonly<{ base: string; timeoutMs: number; holdings: readonly Holding[] }>;
 
@@ -58,6 +60,10 @@ const identifier = (value: unknown, max = 200): value is string =>
   text(value, max) && !/[\u0000-\u001f/?#\\]/.test(value);
 const exactKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean =>
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const actorId = (value: unknown): value is string =>
+  text(value, 200) && !/[\s\u0000-\u001f]/.test(value);
+const hostname = (value: unknown): value is string =>
+  text(value, 253) && /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(value);
 
 /** Parse and validate 1..64 distinct registered Holdings from `ERPX_NATIVE_FILES_CONFIG`. */
 export function parseNativeDocumentDerivativeConfig(value: unknown): Settings {
@@ -93,8 +99,10 @@ export function parseNativeDocumentDerivativeConfig(value: unknown): Settings {
     return unavailable('NATIVE_DOCUMENT_DERIVATIVE_CONFIGURATION_INVALID');
 
   const holdings: Holding[] = [];
-  const ids = new Set<string>();
-  const targets = new Set<string>();
+  const byHolding = new Map<string, string>();
+  const byOrigin = new Map<string, string>();
+  const byTarget = new Map<string, string>();
+  const pairs = new Set<string>();
   for (const item of value.holdings) {
     if (
       !object(item) ||
@@ -102,7 +110,9 @@ export function parseNativeDocumentDerivativeConfig(value: unknown): Settings {
       !identifier(item.holdingId) ||
       !identifier(item.companyId) ||
       !text(item.holdingSlug, 128) ||
-      !/^[a-z0-9_-]+$/.test(item.holdingSlug)
+      !/^[a-z0-9_-]+$/.test(item.holdingSlug) ||
+      ((item.systemUserId !== undefined || item.systemAssignmentId !== undefined) &&
+        (!actorId(item.systemUserId) || !actorId(item.systemAssignmentId)))
     )
       return unavailable('NATIVE_DOCUMENT_DERIVATIVE_CONFIGURATION_INVALID');
     let origin: URL;
@@ -117,19 +127,35 @@ export function parseNativeDocumentDerivativeConfig(value: unknown): Settings {
       origin.port ||
       origin.username ||
       origin.password ||
-      ids.has(String(item.holdingId)) ||
-      targets.has(`${origin.host}\u0000${String(item.holdingSlug)}`)
+      !hostname(origin.host) ||
+      (item.host !== undefined && item.host !== origin.host)
     )
       return unavailable('NATIVE_DOCUMENT_DERIVATIVE_CONFIGURATION_INVALID');
-    ids.add(String(item.holdingId));
-    targets.add(`${origin.host}\u0000${String(item.holdingSlug)}`);
-    holdings.push({
+    const candidate: Holding = {
       origin: origin.origin,
       host: origin.host,
       holdingId: String(item.holdingId),
       holdingSlug: String(item.holdingSlug),
       companyId: String(item.companyId),
-    });
+      ...(item.systemUserId === undefined
+        ? {}
+        : { systemUserId: String(item.systemUserId), systemAssignmentId: String(item.systemAssignmentId) }),
+    };
+    const ambient = [candidate.origin, candidate.host, candidate.holdingId, candidate.holdingSlug, candidate.systemUserId ?? '', candidate.systemAssignmentId ?? ''].join('\u0000');
+    const targetKey = `${candidate.host}\u0000${candidate.holdingSlug}`;
+    const pairKey = `${candidate.holdingId}\u0000${candidate.companyId}`;
+    if (
+      (byHolding.has(candidate.holdingId) && byHolding.get(candidate.holdingId) !== ambient) ||
+      (byOrigin.has(candidate.origin) && byOrigin.get(candidate.origin) !== ambient) ||
+      (byTarget.has(targetKey) && byTarget.get(targetKey) !== ambient) ||
+      pairs.has(pairKey)
+    )
+      return unavailable('NATIVE_DOCUMENT_DERIVATIVE_CONFIGURATION_INVALID');
+    byHolding.set(candidate.holdingId, ambient);
+    byOrigin.set(candidate.origin, ambient);
+    byTarget.set(targetKey, ambient);
+    pairs.add(pairKey);
+    holdings.push(candidate);
   }
   return { base: base.origin, timeoutMs: value.timeoutMs, holdings };
 }
@@ -146,12 +172,12 @@ export function selectNativeDocumentDerivativeTarget(
     !identifier(actor.companyId)
   )
     return unavailable('NATIVE_DOCUMENT_DERIVATIVE_REQUEST_INVALID', 'Use one bounded Files document derivative request.');
-  const target = settings.holdings.find(
+  const candidates = settings.holdings.filter(
     holding => holding.holdingId === actor.holdingId && holding.holdingSlug === actor.holdingSlug,
   );
-  if (!target) return unavailable('NATIVE_DOCUMENT_DERIVATIVE_TARGET_UNAVAILABLE');
-  if (target.companyId !== actor.companyId)
-    return unavailable('NATIVE_DOCUMENT_DERIVATIVE_COMPANY_MISMATCH');
+  if (candidates.length === 0) return unavailable('NATIVE_DOCUMENT_DERIVATIVE_TARGET_UNAVAILABLE');
+  const target = candidates.find(holding => holding.companyId === actor.companyId);
+  if (!target) return unavailable('NATIVE_DOCUMENT_DERIVATIVE_COMPANY_MISMATCH');
   return target;
 }
 

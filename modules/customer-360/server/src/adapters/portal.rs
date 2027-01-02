@@ -10,7 +10,8 @@ use crate::application::portal::{CustomerPortalRepository, PortalFuture};
 use crate::domain::portal::{
     CustomerPortalItem, PortalAction, PortalActionFact, PortalActionRow, PortalBinding,
     PortalCommandFacts, PortalCustomerActor, PortalFulfillment, PortalPurchaseEnforcement,
-    PortalPurchaseScope, binding_unavailable, projection_invalid, source_invalid,
+    PortalPurchaseScope, PortalRefundFact, binding_unavailable, projection_invalid,
+    source_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
@@ -101,7 +102,12 @@ impl<'a> PgCustomerPortal<'a> {
              COALESCE((SELECT jsonb_agg(jsonb_build_object('number',f.number,'createdAt',f.created_at,'recorded',true) ORDER BY f.created_at) \
                FROM commerce_fulfillments f WHERE f.order_id=a.order_id),'[]'::jsonb) fulfillments,\
              COALESCE((SELECT jsonb_agg(jsonb_build_object('action',pa.action,'createdAt',pa.created_at) ORDER BY pa.created_at) \
-               FROM customer_portal_actions pa WHERE pa.binding_id=a.binding_id AND pa.user_id=$1),'[]'::jsonb) actions \
+               FROM customer_portal_actions pa WHERE pa.binding_id=a.binding_id AND pa.user_id=$1),'[]'::jsonb) actions,\
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('number',r.number,'amountMinor',o.amount_minor,'outstandingMinor',o.outstanding_minor,'currency',o.currency,'status',o.status,'createdAt',o.created_at) ORDER BY o.created_at,o.id) \
+               FROM commerce_returns r JOIN finance_refund_obligations o ON o.return_id=r.id \
+               JOIN customer_access_bindings cb ON cb.id=a.binding_id AND cb.company_id=o.company_id AND cb.company_id=r.company_id \
+               WHERE r.order_id=a.order_id AND o.party_id=cb.customer_id AND o.direction='outgoing' \
+               AND o.outstanding_minor>0 AND o.status IN ('pending','approved')),'[]'::jsonb) pending_refunds \
              FROM accessible a JOIN audit x ON x.binding_id=a.binding_id \
              ORDER BY a.updated_at DESC,a.binding_id",
         )
@@ -131,6 +137,10 @@ impl<'a> PgCustomerPortal<'a> {
                         .map_err(|_| PgTransactionError::Business(projection_invalid()))?,
                     actions: serde_json::from_value::<Vec<PortalActionFact>>(actions)
                         .map_err(|_| PgTransactionError::Business(projection_invalid()))?,
+                    pending_refunds: serde_json::from_value::<Vec<PortalRefundFact>>(
+                        row.try_get("pending_refunds")?,
+                    )
+                    .map_err(|_| PgTransactionError::Business(projection_invalid()))?,
                     shared_files: Vec::new(),
                     purchase: None,
                     support_threads: None,

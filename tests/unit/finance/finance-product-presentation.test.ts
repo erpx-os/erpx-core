@@ -9,7 +9,7 @@ vi.mock('../../../modules/finance/ui/src/adapters/server/native-service-payment'
 vi.mock('@erpx/finance-server/public/document-posting-preview',()=>({documentPostingPreview:mocks.preview}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:mocks.host,'x-product-host':'finance'})}));
 vi.mock('next/navigation',()=>({usePathname:()=>'/holdings/acme/finance/setup/thai-tax',useSearchParams:()=>new URLSearchParams(),useRouter:()=>({refresh:vi.fn(),push:vi.fn(),replace:vi.fn()})}));
-vi.mock("@erpx/identity-access-server/public/authorization",()=>({requireWorkContext:async()=>actor,publicScope:(value:WorkContext)=>value.scope}));
+vi.mock("@erpx/identity-access-server/public/authorization",()=>({requireWorkContext:async()=>actor,publicScope:(value:WorkContext)=>value.scope,currentSession:async()=>({requestHeaders:new Headers({host:mocks.host,'x-product-host':'finance'})})}));
 vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
 vi.mock("@erpx/finance-server/public/record-presentation",()=>({financeSourceDocumentBackdrop:mocks.source,financeDocumentPresentationAccess:mocks.access}));
 vi.mock("@erpx/records-ui/components/source-record-presentation",()=>({sourceRecordPresentation:vi.fn(async()=>null)}));

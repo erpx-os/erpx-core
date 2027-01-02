@@ -1,5 +1,6 @@
 pub mod campaign_attribution;
 pub mod campaign_attribution_http;
+pub mod feature_engagement;
 pub mod lead_candidate;
 pub mod lead_candidate_command_http;
 pub mod lead_candidate_http;
@@ -7,6 +8,7 @@ pub mod link_cost;
 pub mod marketing_route_command_http;
 pub mod marketing_route_http;
 pub mod marketing_workspace;
+pub mod marketing_plan_execute;
 pub mod marketing_select_head;
 pub mod native_command;
 pub mod native_command_http;
@@ -16,7 +18,7 @@ pub mod native_guard;
 pub mod native_read;
 pub mod native_read_http;
 pub mod record_purchases;
-pub use crate::adapters::native_read::{BoundPlan, ReadScope, bind};
+pub use crate::native::adapters::native_read::{BoundPlan, ReadScope, bind};
 
 pub mod asset_normalization;
 pub mod native_lane_40;

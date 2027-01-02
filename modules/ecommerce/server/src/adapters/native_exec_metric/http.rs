@@ -57,7 +57,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -151,10 +151,18 @@ pub fn router_for_holdings(
 
 fn bounded_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b':')
+}
+
+fn optional_id(headers: &HeaderMap, name: HeaderName) -> Result<Option<String>, BusinessError> {
+    match unique_header(headers, name)? {
+        None => Ok(None),
+        Some(value) if bounded_id(value) => Ok(Some(value.to_owned())),
+        Some(_) => Err(invalid()),
+    }
 }
 
 fn wire(value: &serde_json::Value) -> Result<(Metric, Breakdown, i64, i64), BusinessError> {
@@ -224,13 +232,12 @@ async fn read(State(state): State<Arc<AppState>>, request: Request) -> Response 
         let company = unique_header(&headers, CONTEXT_COMPANY)?
             .filter(|value| bounded_id(value))
             .ok_or_else(invalid)?;
-        let branch = unique_header(&headers, WORKSPACE_BRANCH)?.filter(|value| bounded_id(value));
-        let department =
-            unique_header(&headers, WORKSPACE_DEPARTMENT)?.filter(|value| bounded_id(value));
+        let branch = optional_id(&headers, WORKSPACE_BRANCH)?;
+        let department = optional_id(&headers, WORKSPACE_DEPARTMENT)?;
         let scope = Scope {
             company_id: company,
-            branch_id: branch,
-            department_id: department,
+            branch_id: branch.as_deref(),
+            department_id: department.as_deref(),
         };
         validate_scope(&scope)?;
         let value = read_exec_metric(reader.as_ref(), metric, breakdown, scope, from, to).await?;
@@ -270,6 +277,33 @@ mod tests {
             serde_json::json!({"metric": "receivables", "breakdown": "status", "from": 1, "to": 2});
         assert_eq!(
             wire(&bad).unwrap_err().code,
+            "ECOMMERCE_EXEC_METRIC_REQUEST_INVALID"
+        );
+    }
+
+    #[test]
+    fn optional_scope_header_fails_closed_on_present_invalid_values() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(optional_id(&headers, WORKSPACE_BRANCH).unwrap(), None);
+        headers.insert(
+            WORKSPACE_BRANCH,
+            erpx_platform_runtime_server::public::http_support::header::HeaderValue::from_static(
+                "branch-1",
+            ),
+        );
+        assert_eq!(
+            optional_id(&headers, WORKSPACE_BRANCH).unwrap(),
+            Some("branch-1".to_owned())
+        );
+        let mut bad = HeaderMap::new();
+        bad.insert(
+            WORKSPACE_BRANCH,
+            erpx_platform_runtime_server::public::http_support::header::HeaderValue::from_static(
+                "bad id",
+            ),
+        );
+        assert_eq!(
+            optional_id(&bad, WORKSPACE_BRANCH).unwrap_err().code,
             "ECOMMERCE_EXEC_METRIC_REQUEST_INVALID"
         );
     }

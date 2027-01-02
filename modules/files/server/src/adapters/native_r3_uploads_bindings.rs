@@ -32,8 +32,10 @@ use crate::adapters::postgres_attachment_scan_settlement::{
     fail_current_attachment_scan, retain_current_attachment_scan,
 };
 use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
+use crate::public::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
 };
 use crate::application::attachment_scan::{
     AttachmentSanitizationProvider, AttachmentScanComputeError, AttachmentScanSettlement,
@@ -44,7 +46,7 @@ use crate::application::attachment_upload::{
     GenericUploadTarget,
 };
 use crate::application::finance_attachment_command::FinanceAttachmentVersionPort;
-use crate::application::generic_attachment_bind::{
+use crate::adapters::generic_attachment_bind::{
     GenericBindAuthorizePort, GenericBindVersionPort,
 };
 use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};
@@ -301,16 +303,27 @@ pub trait UploadsActorResolver: Send + Sync {
     }
 }
 
+struct AuthorizeCall<'a> {
+    target_type: &'a str,
+    purpose_key: &'a str,
+    target_id: &'a str,
+    operation: Operation,
+    now: i64,
+}
+
 async fn authorize_via_dispatcher<P: AttachmentDispatcherPorts>(
     connection: &mut PgConnection,
     ports: &P,
     resolved: &UploadsDispatchActor,
-    target_type: &str,
-    purpose_key: &str,
-    target_id: &str,
-    operation: Operation,
-    now: i64,
+    call: AuthorizeCall<'_>,
 ) -> Result<AttachmentTargetScope, BusinessError> {
+    let AuthorizeCall {
+        target_type,
+        purpose_key,
+        target_id,
+        operation,
+        now,
+    } = call;
     let catalogue: Vec<&str> = resolved.catalogue.iter().map(String::as_str).collect();
     let scope = authorize_attachment_target(
         connection,
@@ -494,11 +507,13 @@ where
                 c,
                 self.ports.as_ref(),
                 &resolved,
-                target.target_type,
-                target.purpose_key,
-                target.target_id,
-                Operation::Read,
-                (self.now)(),
+                AuthorizeCall {
+                    target_type: target.target_type,
+                    purpose_key: target.purpose_key,
+                    target_id: target.target_id,
+                    operation: Operation::Read,
+                    now: (self.now)(),
+                },
             )
             .await
             .map_err(PgTransactionError::Business)
@@ -530,11 +545,13 @@ where
                 c,
                 self.ports.as_ref(),
                 &resolved,
-                target.target_type,
-                target.purpose_key,
-                target.target_id,
-                Operation::Write,
-                (self.now)(),
+                AuthorizeCall {
+                    target_type: target.target_type,
+                    purpose_key: target.purpose_key,
+                    target_id: target.target_id,
+                    operation: Operation::Write,
+                    now: (self.now)(),
+                },
             )
             .await
             .map_err(PgTransactionError::Business)
@@ -634,11 +651,13 @@ where
                 connection,
                 self.ports.as_ref(),
                 &resolved,
-                target.target_type,
-                reservation.purpose_key,
-                target.target_id,
-                Operation::Write,
-                (self.now)(),
+                AuthorizeCall {
+                    target_type: target.target_type,
+                    purpose_key: reservation.purpose_key,
+                    target_id: target.target_id,
+                    operation: Operation::Write,
+                    now: (self.now)(),
+                },
             )
             .await
         })
@@ -670,11 +689,13 @@ where
                 connection,
                 self.ports.as_ref(),
                 &resolved,
-                target.target_type,
-                reservation.purpose_key,
-                target.target_id,
-                Operation::Read,
-                (self.now)(),
+                AuthorizeCall {
+                    target_type: target.target_type,
+                    purpose_key: reservation.purpose_key,
+                    target_id: target.target_id,
+                    operation: Operation::Read,
+                    now: (self.now)(),
+                },
             )
             .await
         })
@@ -800,13 +821,13 @@ where
             if source_id.is_empty() {
                 return Err(source_required());
             }
-            let row: Option<(String, String)> =
+            let row: Option<(Option<String>, String)> =
                 sqlx::query_as("SELECT company_id,source_state FROM attachments WHERE id=$1")
                     .bind(source_id)
                     .fetch_optional(&mut *connection)
                     .await
                     .map_err(|_| unavailable())?;
-            let Some((company_id, current_state)) = row else {
+            let Some((Some(company_id), current_state)) = row else {
                 return Err(source_not_found());
             };
             self.provider.require_ready(self.clock.as_ref()).await?;

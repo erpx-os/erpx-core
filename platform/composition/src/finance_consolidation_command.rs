@@ -27,13 +27,16 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_consolidation_command::{
-    ConsolidationCommandActor, ConsolidationCommandFacts, create_consolidation_elimination,
-    create_consolidation_run, decide_consolidation_elimination, decide_consolidation_run,
+    ConsolidationCommandActor, ConsolidationCommandFacts, ConsolidationEliminationDecisionRequest,
+    ConsolidationRunDecisionRequest, create_consolidation_elimination, create_consolidation_run,
+    decide_consolidation_elimination, decide_consolidation_run,
     lock_finance_consolidation_command_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -61,6 +64,17 @@ fn scope() -> BusinessError {
         "COMPANY_FINANCE_REQUIRED",
         "Use a current Company Finance assignment.",
     )
+}
+
+fn mutation_workspace(
+    captured: CapturedHoldingMutation,
+    company: &CompanyId,
+) -> Result<HoldingWorkspaceRequest, BusinessError> {
+    let request = captured.resolve()?;
+    if request.company_id != *company {
+        return Err(scope());
+    }
+    Ok(request)
 }
 
 fn business_consolidation(error: PgTransactionError<BusinessError>) -> BusinessError {
@@ -127,30 +141,38 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
+struct PurchaseScope<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
+    mode: PackageEnforcementMode,
+    now: TimestampMillis,
+}
+
 async fn inspect_allowed(
     c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
-    mode: PackageEnforcementMode,
+    scope: &PurchaseScope<'_>,
     capability: &str,
     purpose: CapabilityPurpose,
-    now: TimestampMillis,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if scope.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
-    let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
-            .inspect(
-                &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
-                },
-                now,
-            )
-            .await?;
+    let inspection = PgCompanyPurchaseReader::new(
+        scope.holding.clone(),
+        scope.company.clone(),
+        &mut *c,
+        scope.catalogue,
+    )
+    .inspect(
+        &PurchaseRequest {
+            capabilities: vec![capability.to_owned()],
+            purpose,
+            mode: scope.mode,
+        },
+        scope.now,
+    )
+    .await?;
     let witness = inspection.require_allowed()?.clone();
     let purchased = inspection.access.iter().all(|a| a.allowed_by_mode);
     Ok((purchased, Some(witness)))
@@ -244,13 +266,15 @@ async fn inspect_group_scopes(
 ) -> Result<(bool, bool, Vec<(CompanyId, PurchaseWitness)>), Error> {
     let (advanced_purchased, advanced_witness) = inspect_allowed(
         c,
-        holding,
-        actor_company,
-        catalogue,
-        mode,
+        &PurchaseScope {
+            holding,
+            company: actor_company,
+            catalogue,
+            mode,
+            now,
+        },
         "finance.advanced",
         purpose,
-        now,
     )
     .await?;
     let mut witnesses = Vec::new();
@@ -262,13 +286,15 @@ async fn inspect_group_scopes(
         let company_id = CompanyId::new(company.clone())?;
         let (source_purchased, witness) = inspect_allowed(
             c,
-            holding,
-            &company_id,
-            catalogue,
-            mode,
+            &PurchaseScope {
+                holding,
+                company: &company_id,
+                catalogue,
+                mode,
+                now,
+            },
             "finance.accounting",
             CapabilityPurpose::History,
-            now,
         )
         .await?;
         history_purchased = history_purchased && source_purchased;
@@ -302,10 +328,8 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
     ) -> erpx_finance_server::public::finance_consolidation_command_http::FinanceConsolidationCommandHttpFuture<'a, erpx_finance_server::public::finance_consolidation_command::ConsolidationRunResult> {
         Box::pin(async move {
             let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -316,20 +340,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                 .execute_with_sources_deferred(
                     request.host,
                     proof,
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
-                    },
+                    move || mutation_workspace(captured, &input_company),
                     WorkAuthorizationRequest {
                         permission: ("finance.write").into(),
                         module: Some("finance".into()),
@@ -350,7 +361,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -359,11 +370,11 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -385,10 +396,8 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
     ) -> erpx_finance_server::public::finance_consolidation_command_http::FinanceConsolidationCommandHttpFuture<'a, erpx_finance_server::public::finance_consolidation_command::ConsolidationRunDecisionResult> {
         Box::pin(async move {
             let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -406,20 +415,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                 .execute_with_sources_deferred(
                     request.host,
                     proof,
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
-                    },
+                    move || mutation_workspace(captured, &input_company),
                     WorkAuthorizationRequest {
                         permission: (permission).into(),
                         module: Some("finance".into()),
@@ -441,7 +437,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission(permission)?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -450,17 +446,17 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
                             };
-                            let result = decide_consolidation_run(c, &actor, &facts, &command_key, &run_id, action, &input, clock.now().get()).await?;
+                            let result = decide_consolidation_run(c, ConsolidationRunDecisionRequest { actor: &actor, facts: &facts, command: &command_key, run_id: &run_id, action, input: &input, now: clock.now().get() }).await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now()).await?;
                             Ok(result)
                         })
@@ -476,10 +472,8 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
     ) -> erpx_finance_server::public::finance_consolidation_command_http::FinanceConsolidationCommandHttpFuture<'a, erpx_finance_server::public::finance_consolidation_command::ConsolidationEliminationResult> {
         Box::pin(async move {
             let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -491,20 +485,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                 .execute_with_sources_deferred(
                     request.host,
                     proof,
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
-                    },
+                    move || mutation_workspace(captured, &input_company),
                     WorkAuthorizationRequest {
                         permission: ("finance.write").into(),
                         module: Some("finance".into()),
@@ -526,7 +507,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.write")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -535,11 +516,11 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
@@ -561,10 +542,8 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
     ) -> erpx_finance_server::public::finance_consolidation_command_http::FinanceConsolidationCommandHttpFuture<'a, erpx_finance_server::public::finance_consolidation_command::ConsolidationEliminationDecisionResult> {
         Box::pin(async move {
             let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -577,20 +556,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                 .execute_with_sources_deferred(
                     request.host,
                     proof,
-                    move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
-                            return Err(scope());
-                        }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
-                    },
+                    move || mutation_workspace(captured, &input_company),
                     WorkAuthorizationRequest {
                         permission: ("finance.approve").into(),
                         module: Some("finance".into()),
@@ -612,7 +578,7 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let history_enforced = mode == PackageEnforcementMode::Enforced;
                             let source_companies = registered_group_companies(c, &holding).await?;
@@ -621,17 +587,17 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                                 CapabilityPurpose::SettleExisting, &source_companies, clock.now(),
                             ).await?;
                             lock_finance_consolidation_command_sources(c).await?;
-                            let actor = consolidation_actor(&current);
+                            let actor = consolidation_actor(current);
                             let facts = ConsolidationCommandFacts {
                                 has_write_permission: current.has_permission("finance.write"),
                                 has_approve_permission: current.has_permission("finance.approve"),
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 purchased,
                                 history_purchased,
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                                 history_enforced,
                             };
-                            let result = decide_consolidation_elimination(c, &actor, &facts, &command_key, &elimination_id, action, &input, clock.now().get()).await?;
+                            let result = decide_consolidation_elimination(c, ConsolidationEliminationDecisionRequest { actor: &actor, facts: &facts, command: &command_key, elimination_id: &elimination_id, action, input: &input, now: clock.now().get() }).await?;
                             revalidate_witnesses(c, &holding, &witnesses, &catalogue, clock.now()).await?;
                             Ok(result)
                         })
@@ -640,5 +606,99 @@ impl erpx_finance_server::public::finance_consolidation_command_http::FinanceCon
                 .await
                 .map_err(business_consolidation)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapturedHoldingMutation, mutation_workspace};
+    use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderValue};
+    use erpx_platform_shared_server::public::CompanyId;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    fn resolve(headers: &HeaderMap) -> Result<super::HoldingWorkspaceRequest, super::BusinessError> {
+        mutation_workspace(
+            CapturedHoldingMutation::capture(headers, None, None),
+            &CompanyId::new("co-a").unwrap(),
+        )
+    }
+
+    #[test]
+    fn mutation_resolves_complete_expected_selection() {
+        let request = resolve(&complete()).unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.company_id.as_str(), "co-a");
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_rejects_missing_and_partial_stamps() {
+        for headers in [
+            headers(&[("x-erpx-context-company", "co-a")]),
+            headers(&[
+                ("x-erpx-context-company", "co-a"),
+                ("x-erpx-context-assignment-version", "3"),
+                ("x-erpx-context-assignment", "grant-1"),
+            ]),
+            headers(&[
+                ("x-erpx-context-company", "co-a"),
+                ("x-erpx-context-revision", "7"),
+                ("x-erpx-context-assignment-version", "3"),
+            ]),
+            headers(&[
+                ("x-erpx-context-company", "co-a"),
+                ("x-erpx-context-revision", "7"),
+                ("x-erpx-context-assignment", "grant-1"),
+            ]),
+            HeaderMap::new(),
+        ] {
+            let error = resolve(&headers).unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        }
+    }
+
+    #[test]
+    fn mutation_rejects_non_canonical_stamps() {
+        for (revision, version) in [("seven", "3"), ("07", "3"), ("7", "three"), ("7", "0")] {
+            let headers = headers(&[
+                ("x-erpx-context-company", "co-a"),
+                ("x-erpx-context-revision", revision),
+                ("x-erpx-context-assignment", "grant-1"),
+                ("x-erpx-context-assignment-version", version),
+            ]);
+            let error = resolve(&headers).unwrap_err();
+            assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        }
+    }
+
+    #[test]
+    fn mutation_rejects_other_company() {
+        let headers = headers(&[
+            ("x-erpx-context-company", "co-b"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]);
+        let error = resolve(&headers).unwrap_err();
+        assert_eq!(error.code, "COMPANY_FINANCE_REQUIRED");
     }
 }

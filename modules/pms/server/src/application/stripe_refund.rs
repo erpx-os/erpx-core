@@ -18,8 +18,8 @@
 use crate::application::refund::PmsRefundProperty;
 use crate::application::room_board::PmsBoardFuture;
 use crate::application::stripe_payment::{
-    CounterPaymentProvider, CounterPaymentRepository, CounterPurchaseGuard, recover_counter_refund,
-    request_counter_refund,
+    CounterPaymentProvider, CounterPaymentRepository, CounterPurchaseGuard, CounterRecovery,
+    recover_counter_refund, request_counter_refund,
 };
 use crate::domain::refund::{PmsRefundEffects, conflict, reserve_refund};
 use crate::domain::room_board::{PmsBoardActor, PmsRecord, record_not_found};
@@ -782,12 +782,14 @@ where
         repository,
         provider,
         guard,
-        actor,
-        person_ids,
-        id,
-        reason,
-        payer_email,
-        now,
+        CounterRecovery {
+            actor,
+            person_ids,
+            id,
+            reason,
+            payer_email,
+            now,
+        },
     )
     .await?;
     Ok(StripeRefundActionResult { id, state })

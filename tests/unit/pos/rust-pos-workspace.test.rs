@@ -71,6 +71,7 @@ fn shift() -> PosShiftRow {
         closed_at: None,
         version: 2,
         cash_expected_minor: 150_000,
+        tender_totals: Vec::new(),
     }
 }
 
@@ -135,7 +136,11 @@ fn payment() -> PosPaymentRow {
         state: "succeeded".into(),
         amount_minor: 107_000,
         tendered_minor: 120_000,
+        refunded_minor: 0,
         reference: String::new(),
+        payer_email: None,
+        checkout_url: None,
+        qr_data: None,
         created_by: "cashier".into(),
         created_at: 1_700_000_300_000,
         version: 1,
@@ -416,6 +421,8 @@ fn workspace_serializes_the_exact_retained_fields() {
         assert_eq!(value["lines"][0]["fulfillment_state"], "delivered");
         assert_eq!(value["payments"][0]["provider_payment_confirmed"], false);
         assert_eq!(value["payments"][0]["tendered_minor"], 120_000);
+        assert_eq!(value["payments"][0]["checkout_url"], serde_json::Value::Null);
+        assert_eq!(value["payments"][0]["qr_data"], serde_json::Value::Null);
         assert_eq!(value["userId"], "cashier");
         assert_eq!(value["companyId"], "company");
         assert_eq!(value["branchId"], "branch");
@@ -572,7 +579,7 @@ fn corrupt_amounts_references_and_dates_fail_closed() {
             source,
         )
     };
-    let mutations: [fn(&mut PosWorkspaceSource); 12] = [
+    let mutations: [fn(&mut PosWorkspaceSource); 14] = [
         |value| value.settings.as_mut().unwrap().currency = "thb".into(),
         |value| value.settings.as_mut().unwrap().timezone = "".into(),
         |value| value.settings.as_mut().unwrap().cashier_discount_bps = 10_001,
@@ -585,6 +592,8 @@ fn corrupt_amounts_references_and_dates_fail_closed() {
         |value| value.lines[0].returned_milli = value.lines[0].quantity_milli + 1,
         |value| value.payments[0].tendered_minor = 1,
         |value| value.payments[0].method = "cheque".into(),
+        |value| value.payments[0].checkout_url = Some("https://evil.example.test/c/pay/x".into()),
+        |value| value.payments[0].qr_data = Some(String::new()),
     ];
     for mutate in mutations {
         let mut value = source();

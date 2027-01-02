@@ -696,7 +696,7 @@ mod tests {
     use super::fixture;
     use super::*;
     use crate::adapters::count_attachment_purchase::{
-        CountAttachmentPurpose, count_attachment_purchase_scope_pg,
+        CountAttachmentCtx, CountAttachmentPurpose, count_attachment_purchase_scope_pg,
     };
     use crate::adapters::flow_purchase_guard::{
         InventoryPurchaseAccessPort, InventoryPurchasedAccess,
@@ -1077,10 +1077,12 @@ mod tests {
             "stock_count",
             "count-plain",
             CountAttachmentPurpose::SettleExisting,
-            InventoryEnforcementMode::Enforced,
-            TimestampMillis::new(1_700_000_000_000),
-            &GrantedFacts,
-            &AllowAuthority,
+            CountAttachmentCtx {
+                mode: InventoryEnforcementMode::Enforced,
+                now: TimestampMillis::new(1_700_000_000_000),
+                facts: &GrantedFacts,
+                authority: &AllowAuthority,
+            },
         )
         .await
         .unwrap()

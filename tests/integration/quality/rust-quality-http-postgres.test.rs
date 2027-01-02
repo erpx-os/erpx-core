@@ -131,27 +131,49 @@ async fn seed_quality(p: &review::Prepared) {
 }
 
 /// The prepared authorizer owns the actual Account/IAM control database.
-fn prepared_router(p: &review::Prepared) -> axum::Router {
-    let policy = review::account::fixture::account::policy();
-    let service = QualityService::new(
-        p.authorizer.clone(),
-        QualityConfiguration::new(
-            HoldingId::new("h001").unwrap(),
-            CompanyId::new("company").unwrap(),
-        ),
-        p.system.scenario.clock.clone(),
-    );
-    let backend = QualityBackend::new(
-        Arc::new(policy),
+fn prepared_backend(p: &review::Prepared, company: &str) -> Arc<QualityBackend<review::TestClock>> {
+    Arc::new(QualityBackend::<review::TestClock>::new(
+        Arc::new(review::account::fixture::account::policy()),
         Arc::new(FieldServiceReadScopeHeaders),
-        Arc::new(service),
-    );
+        Arc::new(QualityService::<review::TestClock>::new(
+            p.authorizer.clone(),
+            QualityConfiguration::new(
+                HoldingId::new("h001").unwrap(),
+                CompanyId::new(company).unwrap(),
+            ),
+            p.system.scenario.clock.clone(),
+        )),
+    ))
+}
+
+fn prepared_router(p: &review::Prepared) -> axum::Router {
     quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "company".into(),
         origin: "https://acme.example.test".into(),
-        backend: Arc::new(backend),
+        backend: prepared_backend(p, "company"),
     }])
+    .unwrap()
+}
+
+fn prepared_multi_company_router(p: &review::Prepared) -> axum::Router {
+    quality_router(vec![
+        QualityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "company".into(),
+            origin: "https://acme.example.test".into(),
+            backend: prepared_backend(p, "company"),
+        },
+        QualityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "beacon-co".into(),
+            origin: "https://beacon.example.test".into(),
+            backend: prepared_backend(p, "beacon-co"),
+        },
+    ])
     .unwrap()
 }
 
@@ -342,6 +364,84 @@ async fn quality_http_reads_history_and_cancels_over_the_real_session() {
             json(self_review).await["error"]["code"],
             "INDEPENDENT_CANCELLATION_REQUIRED"
         );
+
+        sqlx::query(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+             VALUES('*','custom_finance_review',3,'[\"finance.read\",\"quality.read\",\"quality.hold\",\"quality.inspect\",\"module.quality.read\",\"inventory.approve\"]','[]','[\"holding\"]','fixture',0)",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE iam_roles SET published_revision=3 WHERE company_id='*' AND id='custom_finance_review'",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        let unreleased_approve = app
+            .clone()
+            .oneshot(command_request(
+                "/api/v1/holdings/acme/quality/cancel-hold/cancel",
+                &p,
+                true,
+                "quality-history-unreleased-approve",
+                r#"{"expectedVersion":2,"action":"approve","reason":"Independent review without release permission must not approve."}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unreleased_approve.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json(unreleased_approve).await["error"]["code"],
+            "QUALITY_ACCESS_CHANGED"
+        );
+        let unreleased_reject = app
+            .clone()
+            .oneshot(command_request(
+                "/api/v1/holdings/acme/quality/cancel-hold/cancel",
+                &p,
+                true,
+                "quality-history-unreleased-reject",
+                r#"{"expectedVersion":2,"action":"reject","reason":"Independent review without release permission must not reject."}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unreleased_reject.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            json(unreleased_reject).await["error"]["code"],
+            "QUALITY_ACCESS_CHANGED"
+        );
+        let (state, version, cancellations): (String, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT status FROM inventory_quality_holds WHERE id='cancel-hold'),\
+                    (SELECT version FROM inventory_quality_holds WHERE id='cancel-hold'),\
+                    (SELECT count(*) FROM inventory_quality_cancellations WHERE hold_id='cancel-hold')",
+        )
+        .fetch_one(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (state.as_str(), version, cancellations),
+            ("cancel_pending", 2, 1),
+            "denied approve and reject leave the pending cancellation untouched"
+        );
+        let (receipts, audits, outbox): (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM command_receipts WHERE command_id IN ('quality-history-unreleased-approve','quality-history-unreleased-reject')),\
+                    (SELECT count(*) FROM audit_events WHERE command_id IN ('quality-history-unreleased-approve','quality-history-unreleased-reject')),\
+                    (SELECT count(*) FROM outbox_events WHERE command_id IN ('quality-history-unreleased-approve','quality-history-unreleased-reject'))",
+        )
+        .fetch_one(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            (receipts, audits, outbox),
+            (0, 0, 0),
+            "denied approve and reject write no receipt, audit or outbox event"
+        );
+        sqlx::query(
+            "UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review'",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
 
         let approved = app
             .clone()
@@ -1171,6 +1271,68 @@ async fn quality_alert_acknowledgement_is_native_purchase_gated_and_replayable()
         .unwrap();
         assert_eq!(refused, 4, "refused acknowledgements persist no alert write");
 
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn quality_http_multi_company_targets_require_exact_company_selection() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_quality(&p).await;
+        seed_quality(&p).await;
+        let app = prepared_multi_company_router(&p);
+
+        let exact = app
+            .clone()
+            .oneshot(read_request(
+                "/api/v1/holdings/acme/quality",
+                &p,
+                false,
+                "company",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(exact.status(), StatusCode::OK);
+        let exact = json(exact).await;
+        assert_eq!(exact["data"]["holds"].as_array().unwrap().len(), 2);
+
+        let unselected = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/holdings/acme/quality")
+                    .header("host", "acme.example.test")
+                    .header("cookie", cookie(&p, false))
+                    .header("x-erpx-context-assignment", "finance-fixture-a")
+                    .header("x-erpx-context-revision", "7")
+                    .header("x-erpx-context-assignment-version", "4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unselected.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json(unselected).await["error"]["code"],
+            "WORK_COMPANY_REQUIRED"
+        );
+
+        let changed = app
+            .oneshot(read_request(
+                "/api/v1/holdings/acme/quality",
+                &p,
+                false,
+                "unknown-company",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            json(changed).await["error"]["code"],
+            "WORK_CONTEXT_CHANGED"
+        );
     })
     .await;
 }

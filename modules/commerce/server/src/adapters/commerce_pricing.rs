@@ -61,7 +61,9 @@ fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, Error> {
     for (index, column) in row.columns().iter().enumerate() {
         let value = match column.type_info().name() {
             "BOOL" => cell::<bool>(row, index)?.map(Value::Bool),
-            "INT2" | "INT4" | "INT8" => cell::<i64>(row, index)?.map(|v| json!(v)),
+            "INT2" => cell::<i16>(row, index)?.map(|v| json!(i64::from(v))),
+            "INT4" => cell::<i32>(row, index)?.map(|v| json!(i64::from(v))),
+            "INT8" => cell::<i64>(row, index)?.map(|v| json!(v)),
             "FLOAT4" | "FLOAT8" | "NUMERIC" => cell::<f64>(row, index)?.map(|v| json!(v)),
             "JSON" | "JSONB" => cell::<Value>(row, index)?,
             "DATE" => {

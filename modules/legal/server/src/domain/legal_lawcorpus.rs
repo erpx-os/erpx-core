@@ -159,7 +159,7 @@ pub fn official_law_url(value: &str) -> Result<String, BusinessError> {
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("HTTPS://"))
         .ok_or_else(malformed)?;
-    let authority_end = rest.find(|c| c == '/' || c == '?').unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     let tail = &rest[authority_end..];
     if authority.is_empty() {
@@ -177,14 +177,13 @@ pub fn official_law_url(value: &str) -> Result<String, BusinessError> {
         }
         None => (authority, None),
     };
-    if let Some(port) = port {
-        if !port.is_empty() {
+    if let Some(port) = port
+        && !port.is_empty() {
             let parsed: u16 = port.parse().map_err(|_| rejected())?;
             if parsed != 443 {
                 return Err(rejected());
             }
         }
-    }
     let host = host.to_ascii_lowercase();
     if host.is_empty()
         || host.ends_with('.')
@@ -209,6 +208,7 @@ pub fn official_law_url(value: &str) -> Result<String, BusinessError> {
 
 /// Gregorian civil-from-days (Hinnant's algorithm), returning
 /// `(year, month, day)` for a count of days since 1970-01-01.
+#[cfg(test)]
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -224,6 +224,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 /// Retained `bangkokSourceCheckDate`: the Bangkok (UTC+7) calendar date of
 /// `now` in epoch milliseconds, or `None` before 06:00 Bangkok time.
+#[cfg(test)]
 pub fn bangkok_source_check_date(now_ms: i64) -> Option<String> {
     let local_ms = now_ms.checked_add(7 * 3_600_000)?;
     let days = local_ms.div_euclid(86_400_000);

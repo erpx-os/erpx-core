@@ -300,7 +300,7 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn valid_date(value: &str) -> bool {
-    value.len() == 10 && parse_date(value).is_some()
+    value.chars().count() == 10 && parse_date(value).is_some()
 }
 
 /// Retained `z.email()` boundary, matching the reservation planner: one
@@ -1655,8 +1655,8 @@ pub fn plan_reservation_create(
                 child_rendered.join(","),
                 line.quantity,
                 json_string(&room_name),
-                json_string(&data_str(rate_data, "name")),
-                json_string(&data_str(rate_data, "package")),
+                json_string(data_str(rate_data, "name")),
+                json_string(data_str(rate_data, "package")),
                 policy_part,
                 nights_rendered.join(","),
                 line_total,
@@ -1878,12 +1878,11 @@ pub fn plan_reservation_create(
                 "prices": nightly.iter().map(NightPrice::value).collect::<Vec<_>>(),
                 "segments": [],
             });
-            if let Some(policy) = &stay_policy {
-                if let Some(object) = stay_data.as_object_mut() {
+            if let Some(policy) = &stay_policy
+                && let Some(object) = stay_data.as_object_mut() {
                     // Appended last, the retained `bookingPolicy` position.
                     object.insert("bookingPolicy".into(), policy.clone());
                 }
-            }
             records.push(PmsRecord {
                 id: stay_id.clone(),
                 kind: "stay".to_owned(),

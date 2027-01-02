@@ -12,7 +12,8 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
-pub type PrereqHttpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type PrereqHttpFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 #[derive(Clone, Debug)]
 pub struct PrereqHttpRequest<'a> {
@@ -95,7 +96,9 @@ pub fn prerequisites_router(targets: Vec<PrereqHttpTarget>) -> Result<Router, Bu
             "/api/v1/holdings/{holding_slug}/production/posting-setup/prerequisites",
             get(read_prerequisites),
         )
-        .with_state(Arc::new(PrereqHttpState { targets: configured })))
+        .with_state(Arc::new(PrereqHttpState {
+            targets: configured,
+        })))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -115,17 +118,19 @@ fn error_response(error: BusinessError) -> Response {
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     response
 }
 
 fn bounded(value: Value) -> Response {
     let mut response = (StatusCode::OK, Json(value)).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     response
 }
 
@@ -166,7 +171,10 @@ mod tests {
     #[test]
     fn envelope_is_exactly_data() {
         assert_eq!(
-            PrereqHttpResponse { data: serde_json::json!({"charts":[]}) }.value(),
+            PrereqHttpResponse {
+                data: serde_json::json!({"charts":[]})
+            }
+            .value(),
             serde_json::json!({"data": {"charts":[]}})
         );
     }
@@ -181,11 +189,13 @@ mod tests {
         assert!(prerequisites_router(vec![target()]).is_ok());
         assert!(prerequisites_router(vec![target(), target()]).is_err());
         assert!(prerequisites_router(vec![]).is_err());
-        assert!(prerequisites_router(vec![PrereqHttpTarget {
-            host: "".into(),
-            ..target()
-        }])
-        .is_err());
+        assert!(
+            prerequisites_router(vec![PrereqHttpTarget {
+                host: "".into(),
+                ..target()
+            }])
+            .is_err()
+        );
     }
 
     #[test]
@@ -193,30 +203,40 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append("host", HeaderValue::from_static("a.example"));
         headers.append("host", HeaderValue::from_static("b.example"));
-        assert_eq!(unique_header(&headers, "host").unwrap_err().code, "MANUFACTURING_POSTING_REQUEST_INVALID");
+        assert_eq!(
+            unique_header(&headers, "host").unwrap_err().code,
+            "MANUFACTURING_POSTING_REQUEST_INVALID"
+        );
     }
 
     struct Noop;
 
     impl PrereqHttpBackend for Noop {
         fn prerequisites<'a>(&'a self, _: PrereqHttpRequest<'a>) -> PrereqHttpFuture<'a, Value> {
-            Box::pin(async { Ok(serde_json::json!({"charts":[],"accounts":[],"periods":[],"rates":[]})) })
+            Box::pin(async {
+                Ok(serde_json::json!({"charts":[],"accounts":[],"periods":[],"rates":[]}))
+            })
         }
     }
 
     struct Capture;
 
     impl PrereqHttpBackend for Capture {
-        fn prerequisites<'a>(&'a self, request: PrereqHttpRequest<'a>) -> PrereqHttpFuture<'a, Value> {
-            let cookie = request.headers.get("cookie").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        fn prerequisites<'a>(
+            &'a self,
+            request: PrereqHttpRequest<'a>,
+        ) -> PrereqHttpFuture<'a, Value> {
+            let cookie = request
+                .headers
+                .get("cookie")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
             let company = request
                 .headers
                 .get("x-erpx-context-company")
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned);
-            Box::pin(async move {
-                Ok(serde_json::json!({"cookie": cookie, "company": company}))
-            })
+            Box::pin(async move { Ok(serde_json::json!({"cookie": cookie, "company": company})) })
         }
     }
 
@@ -234,7 +254,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(raw.as_bytes()).await.unwrap();
         let mut bytes = Vec::new();
@@ -259,8 +281,14 @@ mod tests {
         let raw = format!("GET {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
         let (status, body, head) = call(probe_router(), raw).await;
         assert_eq!(status, 200);
-        assert_eq!(body, r#"{"data":{"accounts":[],"charts":[],"periods":[],"rates":[]}}"#);
-        assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+        assert_eq!(
+            body,
+            r#"{"data":{"accounts":[],"charts":[],"periods":[],"rates":[]}}"#
+        );
+        assert!(
+            head.to_lowercase()
+                .contains("cache-control: private, no-store")
+        );
     }
 
     #[tokio::test]
@@ -295,10 +323,18 @@ mod tests {
 
     #[tokio::test]
     async fn unregistered_host_is_404_exact_body() {
-        let raw = format!("GET {PATH} HTTP/1.1\r\nHost: attacker.example.test\r\nConnection: close\r\n\r\n");
+        let raw = format!(
+            "GET {PATH} HTTP/1.1\r\nHost: attacker.example.test\r\nConnection: close\r\n\r\n"
+        );
         let (status, body, head) = call(probe_router(), raw).await;
         assert_eq!(status, 404);
-        assert_eq!(body, r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#);
-        assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#
+        );
+        assert!(
+            head.to_lowercase()
+                .contains("cache-control: private, no-store")
+        );
     }
 }

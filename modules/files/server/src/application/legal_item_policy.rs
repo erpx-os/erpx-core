@@ -22,9 +22,8 @@ use crate::domain::legal_item_policy::{
     LegalItemActor, LegalItemFacts, LegalItemScope, Operation, legal_item_precheck,
     legal_item_required_permission, legal_item_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the Legal access read, mirroring the TypeScript
 /// `legalAccess(actor, id, permission)` inputs the Files branch
@@ -71,12 +70,14 @@ pub fn legal_item_query(
 /// `LEGAL_DISABLED` 409, `LEGAL_EDITOR_REQUIRED` 403) unchanged.
 /// There is no missing-row/`None` outcome: the owner fn throws
 /// instead of returning null, and the port mirrors that.
-pub trait LegalItemFactsPort: Sync {
+pub type LegalItemFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait LegalItemFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_legal_item<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a LegalItemQuery,
-    ) -> PgWorkFuture<'a, LegalItemFacts, BusinessError>;
+    ) -> LegalItemFactsReadFuture<'a, LegalItemFacts, E>;
 }
 
 /// Authorize one legal-item attachment target, mirroring the
@@ -88,26 +89,27 @@ pub trait LegalItemFactsPort: Sync {
 /// editor denials propagate unchanged; on allow the proven row
 /// projects onto the Files scope.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_legal_item_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_legal_item_attachment_target<E, F>(
+    facts: &mut F,
     actor: &LegalItemActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<LegalItemScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<LegalItemScope>, E>
 where
-    F: LegalItemFactsPort,
+    E: From<BusinessError>,
+    F: LegalItemFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     // Files-side permission precheck first (retained owner order):
     // a missing grant refuses before any owner read.
-    legal_item_precheck(actor, operation).map_err(PgTransactionError::from)?;
+    legal_item_precheck(actor, operation)?;
     let query = legal_item_query(actor, target_id, purpose_key, operation);
-    let row = facts.read_legal_item(c, &query).await?;
+    let row = facts.read_legal_item(&query).await?;
     Ok(Some(legal_item_scope(operation, &row)))
 }
 
@@ -118,6 +120,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::legal_item_policy::{LegalItemFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use crate::domain::legal_item_policy::LegalItemFacts;
     use erpx_platform_shared_server::public::FailureKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -218,30 +223,26 @@ mod tests {
             let stub = Stub::new();
 
             // Outside the family: falls through without any read.
-            let scope = authorize_legal_item_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_legal_item_attachment_target(&mut stub.bind_legal_item_facts(&mut connection),
                 &actor(),
                 "product",
                 "product_image",
                 "item-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
             assert_eq!(stub.reads.load(Ordering::SeqCst), 0);
 
             // Happy read: query carries legal.read, scope echoes row.
-            let scope = authorize_legal_item_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_legal_item_attachment_target(&mut stub.bind_legal_item_facts(&mut connection),
                 &actor(),
                 "legal_item",
                 "legal_document",
                 "item-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -257,15 +258,13 @@ mod tests {
                 permissions: Vec::new(),
                 ..actor()
             };
-            let precheck_error = authorize_legal_item_attachment_target(
-                &mut connection,
-                &stub,
+            let precheck_error = authorize_legal_item_attachment_target(&mut stub.bind_legal_item_facts(&mut connection),
                 &ungranted,
                 "legal_item",
                 "legal_document",
                 "item-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap_err();
             match precheck_error {
@@ -287,15 +286,13 @@ mod tests {
                 permissions: vec!["legal.read".into(), "legal.edit".into()],
                 ..actor()
             };
-            let error = authorize_legal_item_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_legal_item_attachment_target(&mut stub.bind_legal_item_facts(&mut connection),
                 &editor_actor,
                 "legal_item",
                 "legal_portal_submission",
                 "item-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap_err();
             match error {

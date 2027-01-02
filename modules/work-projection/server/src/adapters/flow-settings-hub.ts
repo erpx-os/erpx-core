@@ -22,7 +22,7 @@ const ENV = "ERPX_NATIVE_PEOPLE_PAYROLL_LEAVE_POLICIES_CONFIG";
 const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const unavailable = (): never => { throw new ApiError(503, "PEOPLE_PAYROLL_LEAVE_POLICIES_UNAVAILABLE", "The native leave-policy read is unavailable."); };
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-const text = (value: unknown, max = 200): value is string => typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= max;
+const text = (value: unknown, max = 200): value is string => typeof value === "string" && [...value].length > 0 && [...value].length <= max;
 const identifier = (value: unknown): value is string => text(value) && !/[\u0000-\u001f/?#\\]/.test(value);
 const slug = (value: unknown): value is string => text(value, 128) && /^[a-z0-9_-]+$/.test(value);
 

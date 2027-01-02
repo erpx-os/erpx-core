@@ -780,7 +780,7 @@ mod tests {
                 "limit:25".to_owned(),
             ]
         );
-        let _ = server.abort();
+        server.abort();
 
         let router = executive_evidence_read_http_router(vec![target(Arc::new(Probe {
             seen: Arc::new(Mutex::new(Vec::new())),
@@ -799,6 +799,6 @@ mod tests {
         .await;
         assert_eq!(code, 403);
         assert_eq!(body["error"]["code"], "EVIDENCE_FORBIDDEN");
-        let _ = server.abort();
+        server.abort();
     }
 }

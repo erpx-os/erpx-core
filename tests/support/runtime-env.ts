@@ -7,11 +7,12 @@ import { LocalFileStore } from "@erpx/platform-runtime-server/adapters/runtime/f
 import { migrateDatabase, refreshMigrationCoverage } from "@erpx/platform-runtime-server/public/runtime/migrations";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { assertSuiteDatabaseIdentity, createSuiteDatabases, cleanupSuiteDatabases, databaseTracks, type DatabaseSlot, type NativeFixturePlan } from './postgres-templates';
-import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy } from './native-account-sso';
+import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy, nativeStartupDiagnostic } from './native-account-sso';
+import { createSuiteNativeMigrationPlanner } from "../../scripts/local/dev-native-migration-plan";
 
 const adminUrl=process.env.ERPX_TEST_ADMIN_URL ?? 'postgresql://erpx_test_admin@127.0.0.1:5432/postgres';
 const parsedAdminUrl=new URL(adminUrl);
-if(parsedAdminUrl.hostname!=='127.0.0.1'||parsedAdminUrl.port!=='5432'||parsedAdminUrl.username!=='erpx_test_admin'||parsedAdminUrl.pathname!=='/postgres')throw new Error('LOCAL_TEST_DATABASE_REQUIRED');
+if(!['postgres:','postgresql:'].includes(parsedAdminUrl.protocol)||parsedAdminUrl.hostname!=='127.0.0.1'||!['5432','49152'].includes(parsedAdminUrl.port)||parsedAdminUrl.username!=='erpx_test_admin'||parsedAdminUrl.pathname!=='/postgres'||parsedAdminUrl.search||parsedAdminUrl.hash)throw new Error('LOCAL_TEST_DATABASE_REQUIRED');
 const fixturePrefixEnv = process.env.ERPX_TEST_FIXTURE_PREFIX;
 if (fixturePrefixEnv !== undefined && !/^erpx_test_[a-f0-9]{10}$/.test(fixturePrefixEnv)) throw new Error('ERPX_TEST_FIXTURE_PREFIX_INVALID');
 const prefix = fixturePrefixEnv ?? `erpx_test_${randomUUID().replaceAll('-','').slice(0,10)}`;
@@ -98,7 +99,7 @@ export async function setupDatabases(){
     // cases; those cases apply their own exact migration roots. The native
     // Account fixture never reads this slot.
     for (const name of selectedNames.filter(name => name !== 'CONTROL_READ_DB'))
-      await migrateDatabase(databases[name], databaseTracks[name]);
+      await migrateDatabase(databases[name], databaseTracks[name], undefined, createSuiteNativeMigrationPlanner({ database: `${prefix}_${name.toLowerCase()}` }));
   }
   const manifestPath=join(directory,'databases.json'),manifestDatabases=Object.fromEntries(selectedNames.map(name=>{const url=new URL(adminUrl);url.pathname=`${prefix}_${name.toLowerCase()}`;return [name,url.href];}));
   const slots=['h001','h002','h003'].filter(id=>selectedNames.includes(`${id.toUpperCase()}_DB` as DatabaseSlot)&&selectedNames.includes(`${id.toUpperCase()}_READ_DB` as DatabaseSlot)).map(id=>({id,write:`${id.toUpperCase()}_DB`,read:`${id.toUpperCase()}_READ_DB`,files:`${id.toUpperCase()}_FILES`}));
@@ -111,7 +112,11 @@ export async function setupDatabases(){
 }
 export async function cleanupDatabases(){
   if(fixturePlan?.benchmark)await writeFile(join(fixturePlan.benchmark.directory,prefix+'.json'),JSON.stringify({file:fixtureFile,mode:fixturePlan.benchmark.mode,...fixtureTimings})+'\n',{mode:0o600});
-  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') await stopNativeAccountSsoProxy();
+  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') {
+    const diagnostic = nativeStartupDiagnostic();
+    if (diagnostic) console.error(`NATIVE_ACCOUNT_TEST_STARTUP_DIAGNOSTIC:stage=${diagnostic.stage}:code=${diagnostic.code}${diagnostic.exit ? `:exit=${diagnostic.exit}` : ''}`);
+    await stopNativeAccountSsoProxy();
+  }
   try{
     await Promise.all(Object.values(databases).map(db=>db.close()));
     if(fixturePlan){if(brokerDatabasesCreated)await cleanupSuiteDatabases(fixturePlan.root,prefix);}

@@ -183,8 +183,8 @@ pub async fn create_sales_service_product(
     .bind(actor_id)
     .bind(&request_hash)
     .bind(&id)
-    .bind(&result)
-    .bind(&authority)
+    .bind(result.to_string())
+    .bind(authority.to_string())
     .bind(now)
     .execute(&mut *c)
     .await

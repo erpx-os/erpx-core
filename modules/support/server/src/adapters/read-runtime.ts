@@ -5,7 +5,7 @@ import{holdingResources}from '@erpx/platform-runtime-server/public/runtime';
 import{ApiError}from '@erpx/platform-runtime-server/public/http';
 import{requirePermission}from '@erpx/identity-access-server/public/iam-permissions';
 import {readPurchasedAccess, type PurchasedAccess} from '@erpx/commercial-server/public/purchase-boundary-client';
-import {supportPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {supportPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import type{CapabilityPurpose}from '@erpx/commercial-server/public/packages';
 export function nativeSupportReadRuntime(actor:WorkContext,supplied?:SqlDatabase){let db = supplied;
 const database = async () => db ??= (await holdingResources(actor.holdingId)).write;

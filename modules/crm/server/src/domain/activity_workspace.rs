@@ -269,7 +269,7 @@ pub fn work_items(all: &[CrmActivityRow], actor: &ActivityActor) -> Vec<CrmWorkI
 /// write path validates ISO dates before persistence.
 pub fn due_date_millis(date: &str) -> i64 {
     let bytes = date.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if date.chars().count() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return 0;
     }
     let number = |from: usize, to: usize| -> Option<i64> {

@@ -400,8 +400,9 @@ pub fn project_organization(data: &AccessData, definition: &Value) -> AccessData
                 &field_opt_str(person, "department_id").unwrap_or_default(),
             );
             let mut out = person.clone();
-            if changed_position && position.is_some() {
-                let position = position.unwrap();
+            if changed_position
+                && let Some(position) = position
+            {
                 set_field(
                     &mut out,
                     "position_id",
@@ -491,16 +492,6 @@ pub fn person_placement(person: &Value) -> Value {
         "departmentId": person.get("department_id").cloned().unwrap_or(Value::Null),
         "levelId": person.get("level_id").cloned().unwrap_or(Value::Null),
         "managerPersonId": person.get("manager_person_id").cloned().unwrap_or(Value::Null),
-    })
-}
-
-/// Retained `positionPlacement`.
-pub fn position_placement(position: &Value) -> Value {
-    serde_json::json!({
-        "branchId": position.get("branch_id").cloned().unwrap_or(Value::Null),
-        "departmentId": position.get("department_id").cloned().unwrap_or(Value::Null),
-        "levelId": position.get("level_id").cloned().unwrap_or(Value::Null),
-        "reportsToPositionId": position.get("reports_to_position_id").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -929,28 +920,21 @@ pub fn organization_draft_diff(data: &AccessData, definition: &Value) -> Vec<Val
         .collect()
 }
 
-/// Retained `draftGraphBlockers` (effective date in UTC — see
-/// `utc_date_of_ms` deviation note).
-pub fn draft_graph_blockers(data: &AccessData, definition: &Value) -> Vec<String> {
+pub fn draft_graph_blockers(data: &AccessData, definition: &Value, date: &str) -> Vec<String> {
     let next = project_organization(data, definition);
     let changed = changed_people(data, &next);
     let changed_ids: BTreeSet<String> = changed
         .iter()
         .filter_map(|row| field_str(row, "engagement_id"))
         .collect();
-    let effective_at = definition
-        .get("effectiveAt")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let date = utc_date_of_ms(effective_at);
     let mut blockers: Vec<String> = Vec::new();
     for person in &next.people {
         let engagement_id = field_str(person, "engagement_id").unwrap_or_default();
         let Some(before) = find_person(&data.people, &engagement_id) else {
             continue;
         };
-        let prior = reporting_issues(&before, &data.people, &data.positions, &date);
-        for issue in reporting_issues(person, &next.people, &next.positions, &date) {
+        let prior = reporting_issues(&before, &data.people, &data.positions, date);
+        for issue in reporting_issues(person, &next.people, &next.positions, date) {
             if changed_ids.contains(&engagement_id) || !prior.contains(&issue) {
                 blockers.push(format!(
                     "{}: {}",
@@ -1800,6 +1784,74 @@ fn key_is_level_default(key: &str) -> bool {
     matches!(chars.next(), Some('1'..='6')) && chars.as_str() == "-default"
 }
 
+pub fn remap_snapshot(saved: &Value, mappings: &[Mapping]) -> Value {
+    let mut out = saved.clone();
+    for key in ["people", "positions"] {
+        if let Some(rows) = out.get_mut(key).and_then(Value::as_array_mut) {
+            for row in rows.iter_mut() {
+                let department_id = field_opt_str(row, "departmentId").unwrap_or_default();
+                if let Some(mapping) = mappings.iter().find(|m| m.old_id == department_id) {
+                    let new_id = mapping.new_id.clone();
+                    let branch_id = mapping.branch_id.clone();
+                    set_field(row, "departmentId", Value::String(new_id));
+                    set_field(row, "branchId", Value::String(branch_id));
+                }
+            }
+        }
+    }
+    if let Some(rows) = out.get_mut("nodes").and_then(Value::as_array_mut) {
+        for row in rows.iter_mut() {
+            let id = field_str(row, "id").unwrap_or_default();
+            if let Some(mapping) = mappings.iter().find(|m| m.old_id == id) {
+                set_field(row, "id", Value::String(mapping.new_id.clone()));
+                set_field(row, "branchId", Value::String(mapping.branch_id.clone()));
+                set_field(row, "status", Value::String("active".to_owned()));
+                set_field(row, "version", serde_json::json!(1));
+            }
+        }
+        rows.sort_by_key(|row| field_str(row, "id").unwrap_or_default());
+    }
+    out
+}
+
+pub fn saved_actor(actor_json: &Value, company_id: &str) -> DraftActor {
+    let permission_list = |value: Option<&Value>| -> Vec<String> {
+        value
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut permissions =
+        permission_list(actor_json.get("iam").and_then(|iam| iam.get("permissions")));
+    if permissions.is_empty() {
+        permissions = permission_list(actor_json.get("permissions"));
+    }
+    if permissions.is_empty() {
+        permissions = vec!["people.manage".to_owned(), "organization.manage".to_owned()];
+    }
+    DraftActor {
+        company_id: company_id.to_owned(),
+        user_id: field_str(actor_json, "userId").unwrap_or_default(),
+        assignment_id: field_str(actor_json, "assignmentId").unwrap_or_default(),
+        permissions,
+        branch_id: field_opt_str(actor_json, "branchId"),
+        department_id: field_opt_str(actor_json, "departmentId"),
+        scope_kind: actor_json
+            .get("scope")
+            .and_then(|scope| scope.get("kind"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .unwrap_or_default(),
+        assignment_scope: field_str(actor_json, "assignmentScope").unwrap_or_default(),
+        holding_id: field_str(actor_json, "holdingId").unwrap_or_default(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1886,6 +1938,59 @@ mod tests {
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn graph_blockers_use_supplied_business_date() {
+        let definition = serde_json::json!({
+            "items": [{"kind": "person", "id": "eng-1", "parked": false, "positionId": "pos-3"}],
+            "reason": "Move staff",
+            "effectiveAt": 1767288600000_i64,
+            "timezone": "Asia/Bangkok",
+            "managers": {},
+            "leave": {},
+        });
+        let data = AccessData {
+            people: vec![
+                serde_json::json!({
+                    "engagement_id": "eng-1", "person_id": "per-1", "position_id": "pos-1",
+                    "branch_id": "br-1", "department_id": "dep-1", "level_id": "lvl-2",
+                    "level_number": 2, "manager_person_id": "per-2", "job_title": "Staff",
+                    "company_id": "acme-co", "status": "active", "person_status": "active",
+                    "legal_name": "Person One", "start_date": "2026-01-01", "end_date": null,
+                }),
+                serde_json::json!({
+                    "engagement_id": "eng-2", "person_id": "per-2", "position_id": "pos-2",
+                    "branch_id": "br-1", "department_id": "dep-1", "level_id": "lvl-1",
+                    "level_number": 1, "manager_person_id": null, "job_title": "Lead",
+                    "company_id": "acme-co", "status": "active", "person_status": "active",
+                    "legal_name": "Manager One", "start_date": "2026-01-02", "end_date": null,
+                }),
+            ],
+            positions: vec![
+                serde_json::json!({"id": "pos-1", "branch_id": "br-1", "department_id": "dep-1", "level_id": "lvl-2", "level_number": 2, "reports_to_position_id": null, "title": "Old", "active": 1, "company_id": "acme-co", "is_ceo": 0}),
+                serde_json::json!({"id": "pos-2", "branch_id": "br-1", "department_id": "dep-1", "level_id": "lvl-1", "level_number": 1, "reports_to_position_id": null, "title": "Lead", "active": 1, "company_id": "acme-co", "is_ceo": 0}),
+                serde_json::json!({"id": "pos-3", "branch_id": "br-1", "department_id": "dep-1", "level_id": "lvl-2", "level_number": 2, "reports_to_position_id": null, "title": "New", "active": 1, "company_id": "acme-co", "is_ceo": 0}),
+            ],
+            nodes: vec![
+                serde_json::json!({"id": "br-1", "kind": "branch", "display_name": "HQ", "branch_id": null, "status": "active", "hierarchy_revision": 1}),
+                serde_json::json!({"id": "dep-1", "kind": "department", "display_name": "Ops", "branch_id": "br-1", "status": "active", "hierarchy_revision": 1}),
+            ],
+            levels: vec![
+                serde_json::json!({"id": "lvl-1", "name": "Lead", "level_number": 1}),
+                serde_json::json!({"id": "lvl-2", "name": "Staff", "level_number": 2}),
+            ],
+        };
+        let before = draft_graph_blockers(&data, &definition, "2026-01-01");
+        assert_eq!(
+            before,
+            vec![
+                "Person One: The reporting manager needs one active engagement in this company."
+                    .to_owned()
+            ]
+        );
+        assert!(draft_graph_blockers(&data, &definition, "2026-01-02").is_empty());
+    }
 
     #[test]
     fn utc_dates() {
@@ -1895,6 +2000,55 @@ mod extra_tests {
             Some(days_from_civil(2026, 2, 1))
         );
         assert_eq!(iso_of_days(days_from_civil(2026, 3, 1) - 1), "2026-02-28");
+    }
+
+    #[test]
+    fn remap_snapshot_moves_department_and_nodes() {
+        let saved = json!({
+            "people": [{"id": "e1", "departmentId": "dep-old", "branchId": "br-1"}],
+            "positions": [{"id": "p1", "departmentId": "dep-old"}],
+            "nodes": [
+                {"id": "dep-old", "branchId": null, "status": "archived", "version": 7},
+                {"id": "br-1"}
+            ],
+            "members": ["e1"],
+        });
+        let mappings = vec![Mapping {
+            old_id: "dep-old".to_owned(),
+            new_id: "dep-new".to_owned(),
+            branch_id: "br-9".to_owned(),
+        }];
+        let out = remap_snapshot(&saved, &mappings);
+        assert_eq!(out["people"][0]["departmentId"], "dep-new");
+        assert_eq!(out["people"][0]["branchId"], "br-9");
+        assert_eq!(out["positions"][0]["departmentId"], "dep-new");
+        assert_eq!(out["nodes"][0]["id"], "br-1");
+        assert_eq!(out["nodes"][1]["id"], "dep-new");
+        assert_eq!(out["nodes"][1]["status"], "active");
+        assert_eq!(out["nodes"][1]["version"], 1);
+        assert_eq!(out["members"][0], "e1");
+    }
+
+    #[test]
+    fn saved_actor_restores_permissions_and_company() {
+        let actor = saved_actor(
+            &json!({
+                "userId": "u1", "assignmentId": "a1", "companyId": "other",
+                "branchId": null, "departmentId": null,
+                "scope": {"kind": "holding"}, "assignmentScope": "holding",
+                "holdingId": "h1",
+                "iam": {"permissions": ["people.manage", "organization.manage", "iam.read"]},
+            }),
+            "co-1",
+        );
+        assert_eq!(actor.company_id, "co-1");
+        assert_eq!(actor.user_id, "u1");
+        assert!(actor.has("iam.read"));
+        let fallback = saved_actor(
+            &json!({"userId": "u2", "assignmentId": "a2", "role": "holding_owner"}),
+            "co-2",
+        );
+        assert!(fallback.has("people.manage") && fallback.has("organization.manage"));
     }
 }
 

@@ -56,11 +56,13 @@ pub struct InventoryReorderHttpTarget<C> {
     pub command: Arc<InventoryReorderCommand<C>>,
 }
 
+type Targets<C> = BTreeMap<(String, String, String), Arc<C>>;
+
 #[derive(Clone)]
 struct TransferState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String, String), Arc<InventoryTransferCommand<C>>>,
+    targets: Targets<InventoryTransferCommand<C>>,
     allow_default: bool,
 }
 
@@ -68,20 +70,20 @@ struct TransferState<C> {
 struct LandedCostState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String, String), Arc<InventoryLandedCostCommand<C>>>,
+    targets: Targets<InventoryLandedCostCommand<C>>,
 }
 
 #[derive(Clone)]
 struct ReorderState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String, String), Arc<InventoryReorderCommand<C>>>,
+    targets: Targets<InventoryReorderCommand<C>>,
 }
 
 fn keyed<C>(
     targets: Vec<(String, String, Arc<C>)>,
     company: impl Fn(&C) -> &erpx_platform_shared_server::public::CompanyId,
-) -> Result<BTreeMap<(String, String, String), Arc<C>>, BusinessError> {
+) -> Result<Targets<C>, BusinessError> {
     let mut registered = BTreeMap::new();
     for (host, holding_slug, command) in targets {
         let key = (host, holding_slug, company(&command).as_str().to_owned());
@@ -293,13 +295,13 @@ fn transfer_target<C: Clock + Send + Sync + 'static>(
             headers,
             "x-erpx-context-company",
         )?;
-    match selected_company_target(&state.targets, &host, holding_slug, headers) {
+    match selected_company_target(&state.targets, host, holding_slug, headers) {
         Ok(target) => {
             if state.allow_default
-                && let Some(requested) = requested.as_deref()
+                && let Some(requested) = requested
                 && requested != target.company.as_str()
             {
-                let mut command = InventoryTransferCommand {
+                let command = InventoryTransferCommand {
                     authorizer: target.authorizer.clone(),
                     holding: target.holding.clone(),
                     company: erpx_platform_shared_server::public::CompanyId::new(
@@ -327,7 +329,7 @@ fn transfer_target<C: Clock + Send + Sync + 'static>(
     let mut candidates = state
         .targets
         .iter()
-        .filter(|((h, s, _), _)| h == &host && s == holding_slug)
+        .filter(|((h, s, _), _)| h == host && s == holding_slug)
         .map(|(_, target)| target.clone());
     let template = candidates.next().ok_or_else(|| {
         BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
@@ -339,7 +341,7 @@ fn transfer_target<C: Clock + Send + Sync + 'static>(
             "Not found.",
         ));
     }
-    let mut command = InventoryTransferCommand {
+    let command = InventoryTransferCommand {
         authorizer: template.authorizer.clone(),
         holding: template.holding.clone(),
         company: erpx_platform_shared_server::public::CompanyId::new(requested).map_err(|_| {

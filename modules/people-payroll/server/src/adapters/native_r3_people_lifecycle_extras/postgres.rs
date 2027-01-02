@@ -64,7 +64,7 @@ pub const SQL_LINKED_ACCOUNTS: &str = "SELECT DISTINCT u.user_id FROM (SELECT us
 pub const SQL_FINAL_TASK: &str = "SELECT t.id,t.version,t.status,t.assignee_id,t.clearance_type,t.case_id,c.person_id,c.definition::text definition_text,e.id engagement_id,e.pay_group_id,e.currency,e.end_date FROM people_preparation_tasks t JOIN people_lifecycle_cases c ON c.id=t.case_id AND c.company_id=t.company_id JOIN hr_engagements e ON e.id=c.engagement_id AND e.company_id=c.company_id WHERE t.id=$1 AND t.company_id=$2";
 /// Workflow replay read (binds `[key]`).
 pub const SQL_REPLAY: &str =
-    "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1";
+    "SELECT request_hash,result_json,operation,actor_id,record_id,authority_json FROM command_receipts WHERE command_id=$1";
 /// `pp_people_templates_stmt_1` (4 binds).
 pub const SQL_TEMPLATE_UPDATE: &str = "UPDATE people_holding_templates SET version=version+1,name=$1,definition=$2,updated_at=$3 WHERE id=$4";
 /// `pp_people_templates_stmt_2` (6 binds).
@@ -342,6 +342,71 @@ fn prior_result<T: serde::de::DeserializeOwned>(
     }
     let text_value = raw.ok_or_else(unavailable)?;
     serde_json::from_str(&text_value).map_err(|_| unavailable())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bound_prior<T: serde::de::DeserializeOwned>(
+    stored_hash: &str,
+    raw: Option<String>,
+    expected: &str,
+    stored_op: &str,
+    stored_actor: &str,
+    stored_record: &str,
+    authority_json: Option<&str>,
+    op: &str,
+    actor: &ExtrasActor,
+    record: &str,
+) -> Result<T, BusinessError> {
+    if stored_op != op || stored_actor != actor.user_id || stored_record != record {
+        return Err(conflict());
+    }
+    let authority = authority_json
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let company = authority
+        .as_ref()
+        .and_then(|value| value.get("companyId"))
+        .and_then(serde_json::Value::as_str)
+        .map(ToOwned::to_owned);
+    if company.as_deref() != Some(actor.company_id.as_str()) {
+        return Err(conflict());
+    }
+    prior_result(stored_hash, raw, expected)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pool_prior<T: serde::de::DeserializeOwned>(
+    stored_hash: &str,
+    raw: Option<String>,
+    expected: &str,
+    stored_op: &str,
+    stored_actor: &str,
+    stored_record: &str,
+    authority_json: Option<&str>,
+    ops: &[&str],
+    record: Option<&str>,
+) -> Result<T, BusinessError> {
+    if !ops.contains(&stored_op) {
+        return Err(conflict());
+    }
+    if record.is_some_and(|value| value != stored_record) {
+        return Err(conflict());
+    }
+    let authority = authority_json
+        .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+        .ok_or_else(conflict)?;
+    if authority.get("userId").and_then(serde_json::Value::as_str) != Some(stored_actor)
+        || authority
+            .get("companyId")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+        || authority
+            .get("assignmentId")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+    {
+        return Err(conflict());
+    }
+    prior_result(stored_hash, raw, expected)
 }
 
 /// One Pg store implementing the extras reads and write units.
@@ -641,10 +706,14 @@ fn key_gate(key: &str) -> Result<(), BusinessError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn replay_in_tx<T: serde::de::DeserializeOwned>(
     connection: &mut sqlx::PgConnection,
     key: &str,
     hash: &str,
+    actor: &ExtrasActor,
+    op: &str,
+    record: &str,
 ) -> Result<Option<T>, TxError> {
     let prior = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -657,7 +726,29 @@ async fn replay_in_tx<T: serde::de::DeserializeOwned>(
                 .try_get("request_hash")
                 .map_err(|_| biz(unavailable()))?;
             let raw: Option<String> = row.try_get("result_json").map_err(|_| biz(unavailable()))?;
-            Ok(Some(prior_result(&stored, raw, hash).map_err(biz)?))
+            let stored_op: String = row.try_get("operation").map_err(|_| biz(unavailable()))?;
+            let stored_actor: String =
+                row.try_get("actor_id").map_err(|_| biz(unavailable()))?;
+            let stored_record: String =
+                row.try_get("record_id").map_err(|_| biz(unavailable()))?;
+            let authority: Option<String> = row
+                .try_get("authority_json")
+                .map_err(|_| biz(unavailable()))?;
+            Ok(Some(
+                bound_prior(
+                    &stored,
+                    raw,
+                    hash,
+                    &stored_op,
+                    &stored_actor,
+                    &stored_record,
+                    authority.as_deref(),
+                    op,
+                    actor,
+                    record,
+                )
+                .map_err(biz)?,
+            ))
         }
         None => Ok(None),
     }
@@ -667,6 +758,8 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
     pool: &DatabasePool,
     key: &str,
     hash: &str,
+    ops: &[&str],
+    record: Option<&str>,
 ) -> Result<Option<T>, BusinessError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(SQL_REPLAY))
         .bind(key)
@@ -677,7 +770,23 @@ async fn replay_pool<T: serde::de::DeserializeOwned>(
         Some(row) => {
             let stored: String = row.try_get("request_hash").map_err(|_| unavailable())?;
             let raw: Option<String> = row.try_get("result_json").map_err(|_| unavailable())?;
-            Ok(Some(prior_result(&stored, raw, hash)?))
+            let stored_op: String = row.try_get("operation").map_err(|_| unavailable())?;
+            let stored_actor: String = row.try_get("actor_id").map_err(|_| unavailable())?;
+            let stored_record: String = row.try_get("record_id").map_err(|_| unavailable())?;
+            let authority: Option<String> = row
+                .try_get("authority_json")
+                .map_err(|_| unavailable())?;
+            Ok(Some(pool_prior(
+                &stored,
+                raw,
+                hash,
+                &stored_op,
+                &stored_actor,
+                &stored_record,
+                authority.as_deref(),
+                ops,
+                record,
+            )?))
         }
         None => Ok(None),
     }
@@ -977,7 +1086,9 @@ impl ExtrasUnit for PgLifecycleExtras {
     ) -> ExtrasFuture<'a, Option<PublishResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, &[OP_TEMPLATE_PUBLISH], None).await
+        })
     }
 
     fn commit_publish<'a>(
@@ -1012,8 +1123,15 @@ impl ExtrasUnit for PgLifecycleExtras {
                 let result = result.clone();
                 let definition_json = definition_json.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<PublishResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<PublishResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &actor,
+                        OP_TEMPLATE_PUBLISH,
+                        &template_id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1085,7 +1203,9 @@ impl ExtrasUnit for PgLifecycleExtras {
     ) -> ExtrasFuture<'a, Option<AdoptResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, &[OP_TEMPLATE_ADOPT], None).await
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1122,8 +1242,15 @@ impl ExtrasUnit for PgLifecycleExtras {
                 let hash = hash.clone();
                 let key = key.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<AdoptResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<AdoptResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &actor,
+                        OP_TEMPLATE_ADOPT,
+                        &template.id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1177,7 +1304,16 @@ impl ExtrasUnit for PgLifecycleExtras {
     ) -> ExtrasFuture<'a, Option<SavePackageResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(
+                &self.pool,
+                &key,
+                &hash,
+                &[OP_PACKAGE_DRAFT, OP_PACKAGE_PUBLISH],
+                None,
+            )
+            .await
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1209,8 +1345,20 @@ impl ExtrasUnit for PgLifecycleExtras {
                 let hash = hash.clone();
                 let key = key.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<SavePackageResult>(&mut *connection, &key, &hash).await?
+                    let operation = if publish {
+                        OP_PACKAGE_PUBLISH
+                    } else {
+                        OP_PACKAGE_DRAFT
+                    };
+                    if let Some(prior) = replay_in_tx::<SavePackageResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &actor,
+                        operation,
+                        &package_id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1297,11 +1445,6 @@ impl ExtrasUnit for PgLifecycleExtras {
                         version,
                         revision,
                     };
-                    let operation = if publish {
-                        OP_PACKAGE_PUBLISH
-                    } else {
-                        OP_PACKAGE_DRAFT
-                    };
                     insert_ledger(
                         &mut *connection,
                         &actor,
@@ -1349,13 +1492,25 @@ impl ExtrasUnit for PgLifecycleExtras {
         let hash = hash.to_owned();
         Box::pin(async move {
             if preview_only {
-                Ok(replay_pool::<BindPreviewResult>(&self.pool, &key, &hash)
-                    .await?
-                    .map(BindOutcome::Preview))
+                Ok(replay_pool::<BindPreviewResult>(
+                    &self.pool,
+                    &key,
+                    &hash,
+                    &[OP_POSITION_PREVIEW],
+                    None,
+                )
+                .await?
+                .map(BindOutcome::Preview))
             } else {
-                Ok(replay_pool::<BindResult>(&self.pool, &key, &hash)
-                    .await?
-                    .map(BindOutcome::Bound))
+                Ok(replay_pool::<BindResult>(
+                    &self.pool,
+                    &key,
+                    &hash,
+                    &[OP_POSITION_BIND],
+                    None,
+                )
+                .await?
+                .map(BindOutcome::Bound))
             }
         })
     }
@@ -1390,14 +1545,33 @@ impl ExtrasUnit for PgLifecycleExtras {
                 let key = key.clone();
                 let hash = hash.clone();
                 Box::pin(async move {
+                    let operation = if preview_only {
+                        OP_POSITION_PREVIEW
+                    } else {
+                        OP_POSITION_BIND
+                    };
                     if preview_only {
-                        if let Some(prior) =
-                            replay_in_tx::<BindPreviewResult>(&mut *connection, &key, &hash).await?
+                        if let Some(prior) = replay_in_tx::<BindPreviewResult>(
+                            &mut *connection,
+                            &key,
+                            &hash,
+                            &actor,
+                            operation,
+                            &input.position_id,
+                        )
+                        .await?
                         {
                             return Ok(BindOutcome::Preview(prior));
                         }
-                    } else if let Some(prior) =
-                        replay_in_tx::<BindResult>(&mut *connection, &key, &hash).await?
+                    } else if let Some(prior) = replay_in_tx::<BindResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &actor,
+                        operation,
+                        &input.position_id,
+                    )
+                    .await?
                     {
                         return Ok(BindOutcome::Bound(prior));
                     }
@@ -1447,11 +1621,6 @@ impl ExtrasUnit for PgLifecycleExtras {
                         });
                     }
                     let token = bind_token(&position, &pkg, &people);
-                    let operation = if preview_only {
-                        OP_POSITION_PREVIEW
-                    } else {
-                        OP_POSITION_BIND
-                    };
                     if preview_only {
                         let definition: serde_json::Value =
                             serde_json::from_str(&pkg.definition_text)
@@ -1550,7 +1719,9 @@ impl ExtrasUnit for PgLifecycleExtras {
     ) -> ExtrasFuture<'a, Option<RequestAccessResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            replay_pool(&self.pool, &key, &hash, &[OP_REQUEST_ACCESS], None).await
+        })
     }
 
     fn commit_request<'a>(
@@ -1582,8 +1753,15 @@ impl ExtrasUnit for PgLifecycleExtras {
                 let key = key.clone();
                 let hash = hash.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<RequestAccessResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<RequestAccessResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &actor,
+                        OP_REQUEST_ACCESS,
+                        &plan.case.id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1667,7 +1845,10 @@ impl ExtrasUnit for PgLifecycleExtras {
     ) -> ExtrasFuture<'a, Option<FinalPayResult>> {
         let key = key.to_owned();
         let hash = hash.to_owned();
-        Box::pin(async move { replay_pool(&self.pool, &key, &hash).await })
+        Box::pin(async move {
+            let prep = format!("final-pay-{key}");
+            replay_pool(&self.pool, &key, &hash, &[OP_FINAL_PAY], Some(&prep)).await
+        })
     }
 
     fn commit_final_pay<'a>(
@@ -1713,8 +1894,15 @@ impl ExtrasUnit for PgLifecycleExtras {
                 let run_id = run_id.clone();
                 let result = result.clone();
                 Box::pin(async move {
-                    if let Some(prior) =
-                        replay_in_tx::<FinalPayResult>(&mut *connection, &key, &hash).await?
+                    if let Some(prior) = replay_in_tx::<FinalPayResult>(
+                        &mut *connection,
+                        &key,
+                        &hash,
+                        &actor,
+                        OP_FINAL_PAY,
+                        &prep_id,
+                    )
+                    .await?
                     {
                         return Ok(prior);
                     }
@@ -1894,5 +2082,133 @@ mod tests {
                 "INSERT INTO people_lifecycle_settings(company_id,version,definition) VALUES($1,1,$2) ON CONFLICT(company_id) DO UPDATE SET version=people_lifecycle_settings.version+1,definition=excluded.definition"
             )
         );
+    }
+
+    #[test]
+    fn replay_binds_persisted_context_before_decode() {
+        assert!(SQL_REPLAY.contains("operation,actor_id,record_id,authority_json"));
+        let actor = ExtrasActor {
+            company_id: "co-1".to_owned(),
+            holding_id: Some("hold-1".to_owned()),
+            user_id: "user-1".to_owned(),
+            assignment_id: "asg-1".to_owned(),
+            permissions: Vec::new(),
+            branch_id: None,
+            department_id: None,
+        };
+        let authority = r#"{"assignmentId":"asg-1","companyId":"co-1","userId":"user-1"}"#;
+        let raw = r#"{"id":"final-pay-key-1","version":2}"#;
+        let prior = bound_prior::<PublishResult>(
+            "h",
+            Some(raw.to_owned()),
+            "h",
+            OP_FINAL_PAY,
+            "user-1",
+            "final-pay-key-1",
+            Some(authority),
+            OP_FINAL_PAY,
+            &actor,
+            "final-pay-key-1",
+        )
+        .unwrap();
+        assert_eq!(prior.id, "final-pay-key-1");
+        assert_eq!(prior.version, 2);
+        let mismatches = [
+            (OP_PACKAGE_DRAFT, "user-1", "final-pay-key-1", Some(authority)),
+            (OP_FINAL_PAY, "user-2", "final-pay-key-1", Some(authority)),
+            (OP_FINAL_PAY, "user-1", "case-9", Some(authority)),
+            (
+                OP_FINAL_PAY,
+                "user-1",
+                "final-pay-key-1",
+                Some(r#"{"companyId":"co-2"}"#),
+            ),
+            (OP_FINAL_PAY, "user-1", "final-pay-key-1", None),
+            (OP_FINAL_PAY, "user-1", "final-pay-key-1", Some("not json")),
+        ];
+        for (stored_op, stored_actor, stored_record, stored_authority) in mismatches {
+            let err = bound_prior::<PublishResult>(
+                "h",
+                Some("not json".to_owned()),
+                "h",
+                stored_op,
+                stored_actor,
+                stored_record,
+                stored_authority,
+                OP_FINAL_PAY,
+                &actor,
+                "final-pay-key-1",
+            )
+            .unwrap_err();
+            assert_eq!(err.kind, FailureKind::Conflict);
+            assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        }
+    }
+
+    #[test]
+    fn pool_replay_requires_operation_and_authority_binding() {
+        let authority = r#"{"assignmentId":"asg-1","companyId":"co-1","userId":"user-1"}"#;
+        let raw = r#"{"id":"tpl-1","version":2}"#;
+        let prior = pool_prior::<PublishResult>(
+            "h",
+            Some(raw.to_owned()),
+            "h",
+            OP_TEMPLATE_PUBLISH,
+            "user-1",
+            "tpl-1",
+            Some(authority),
+            &[OP_TEMPLATE_PUBLISH],
+            None,
+        )
+        .unwrap();
+        assert_eq!(prior.id, "tpl-1");
+        assert_eq!(prior.version, 2);
+        let mismatches = [
+            (OP_TEMPLATE_ADOPT, "user-1", "tpl-1", Some(authority), None),
+            (OP_TEMPLATE_PUBLISH, "user-2", "tpl-1", Some(authority), None),
+            (OP_TEMPLATE_PUBLISH, "user-1", "tpl-1", None, None),
+            (
+                OP_TEMPLATE_PUBLISH,
+                "user-1",
+                "tpl-1",
+                Some("not json"),
+                None,
+            ),
+            (
+                OP_TEMPLATE_PUBLISH,
+                "user-1",
+                "tpl-1",
+                Some(r#"{"assignmentId":"asg-1","userId":"user-1"}"#),
+                None,
+            ),
+            (
+                OP_FINAL_PAY,
+                "user-1",
+                "tpl-9",
+                Some(authority),
+                Some("final-pay-key-1"),
+            ),
+        ];
+        for (stored_op, stored_actor, stored_record, stored_authority, record) in mismatches {
+            let ops: &[&str] = if record.is_some() {
+                &[OP_FINAL_PAY]
+            } else {
+                &[OP_TEMPLATE_PUBLISH]
+            };
+            let err = pool_prior::<PublishResult>(
+                "h",
+                Some("not json".to_owned()),
+                "h",
+                stored_op,
+                stored_actor,
+                stored_record,
+                stored_authority,
+                ops,
+                record,
+            )
+            .unwrap_err();
+            assert_eq!(err.kind, FailureKind::Conflict);
+            assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        }
     }
 }

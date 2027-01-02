@@ -20,7 +20,11 @@
 //!
 //! No SQL shape is invented here; the application service composes
 //! these facts in the retained dispatch order.
-use crate::application::calendar::CalendarActor;
+use crate::application::calendar::{
+    CalendarActor, CalendarNode, CalendarStoreError, CalendarWritePort,
+    CalendarWritePortFuture, EligiblePerson, HistoryInsert, PreparationTaskRow,
+    StoredReceipt,
+};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use sha2::{Digest, Sha256};
@@ -117,22 +121,20 @@ pub(crate) async fn announcement_status(
     Ok(())
 }
 
-/// Retained `write57` history row. The retained writer mints a random
-/// UUID; the native id is instead derived from the command key so a
-/// retried transaction attempt cannot mint a second row for one
-/// command (the table key is TEXT and unique per company/source/
-/// record/version, and the receipt replay returns before this write).
 pub(crate) async fn history_insert(
     connection: &mut PgConnection,
-    key: &str,
-    company_id: &str,
-    source: &str,
-    record_id: &str,
-    action: &str,
-    actor_id: &str,
-    version: i64,
-    now: i64,
+    insert: HistoryInsert<'_>,
 ) -> Result<(), WriteError> {
+    let HistoryInsert {
+        key,
+        company_id,
+        source,
+        record_id,
+        action,
+        actor_id,
+        version,
+        now,
+    } = insert;
     let digest =
         Sha256::digest(format!("{key}|calendar.{action}|{record_id}|{version}").as_bytes());
     let id = format!(
@@ -160,9 +162,15 @@ pub(crate) async fn history_insert(
 // Command receipt ledger (owner_write `wp_cal_command_receipt` verbatim).
 // ---------------------------------------------------------------------------
 
-pub(crate) struct StoredReceipt {
-    pub request_hash: String,
-    pub result_json: String,
+fn receipt_company(authority_json: Option<&str>) -> Option<String> {
+    authority_json
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .and_then(|value| {
+            value
+                .get("companyId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
 }
 
 /// The retained replay read: one receipt row by command key.
@@ -170,18 +178,29 @@ pub(crate) async fn replay_receipt(
     connection: &mut PgConnection,
     key: &str,
 ) -> Result<Option<StoredReceipt>, WriteError> {
-    let row =
-        sqlx::query("SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1")
+    let row = sqlx::query(
+        "SELECT request_hash,result_json,authority_json FROM command_receipts WHERE command_id=$1 FOR SHARE",
+    )
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let request_hash: String = row.try_get(0)?;
+    let authority_json: Option<String> = row.try_get(2)?;
+    let company = receipt_company(authority_json.as_deref());
+    if crate::adapters::command_ledger::legacy_receipt(&request_hash, company.as_deref()) {
+        sqlx::query("DELETE FROM command_receipts WHERE command_id=$1")
             .bind(key)
-            .fetch_optional(&mut *connection)
+            .execute(&mut *connection)
             .await?;
-    row.map(|row| {
-        Ok(StoredReceipt {
-            request_hash: row.try_get(0)?,
-            result_json: row.try_get(1)?,
-        })
-    })
-    .transpose()
+        return Ok(None);
+    }
+    Ok(Some(StoredReceipt {
+        request_hash,
+        result_json: row.try_get(1)?,
+    }))
 }
 
 /// The `WP_RD_CALENDAR_COMMAND_RECEIPT` probe the manual boundary uses
@@ -323,16 +342,6 @@ const ROSTER_ASSIGNMENT_AUTHORITY_SQL: &str = "SELECT id FROM assignments WHERE 
 const ACTOR_SCOPE_SQL: &str = "SELECT 1 FROM (SELECT $1::text company_id,$2::text branch_id,$3::text department_id) workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=$4 AND g.user_id=$5 AND g.role=$6 AND g.company_id=workforce_actor_scope.company_id AND ($7::integer IS NULL OR g.version=$8) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND ($9::integer IS NULL OR role.published_revision=$10))) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=$11 AND company_id=$12 AND user_id=$13) AND ($14::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=$15 AND user_id=$16),0)=$17) AND ($18::bigint IS NULL OR $19::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 const ACTOR_SCOPE_CONTEXT_SQL: &str = "SELECT 1 FROM (SELECT $1::text company_id,$2::text branch_id,$3::text department_id) workforce_actor_scope WHERE EXISTS(SELECT 1 FROM assignments g WHERE g.id=$4 AND g.user_id=$5 AND g.role=$6 AND g.company_id=workforce_actor_scope.company_id AND ($7::integer IS NULL OR g.version=$8) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND ($9::integer IS NULL OR role.published_revision=$10))) AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=$11 AND company_id=$12 AND user_id=$13) AND ($14::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=$15 AND user_id=$16),0)=$17) AND ($18::bigint IS NULL OR $19::bigint>floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND EXISTS(SELECT 1 FROM active_work_contexts c WHERE c.session_id=$20 AND c.company_id=$21 AND c.user_id=$22 AND c.assignment_id=$23 AND c.revision=$24 AND c.assignment_version=$25 AND c.expires_at>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)";
 
-/// One organization node row for the retained calendar access scope.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CalendarNode {
-    pub id: String,
-    pub parent_id: Option<String>,
-    pub name: String,
-    pub kind: String,
-    pub branch_id: Option<String>,
-}
-
 /// The retained `calendarManualSourceReadLocks` set, in retained order:
 /// Company purchase fence, the manual-source share locks, the queued
 /// command authority locks, then the scheduled-feature locks (the
@@ -346,6 +355,7 @@ pub(crate) async fn lock_calendar_manual_sources(
     connection: &mut PgConnection,
     company: &CompanyId,
 ) -> Result<(), WriteError> {
+    erpx_commercial_server::public::purchases::lock_purchase_read_sources(connection).await?;
     erpx_commercial_server::public::purchase_command_boundary::lock_company_purchase_read_sources(
         connection, company,
     )
@@ -1428,16 +1438,6 @@ const CONFLICT_PARTICIPANT_SQL: &str = "SELECT 1 FROM calendar_appointments a JO
 const CONFLICT_ATTENDEE_SQL: &str = "SELECT 1 FROM calendar_appointments a JOIN calendar_attendees p ON p.appointment_id=a.id WHERE a.company_id=$1 AND a.status='scheduled' AND a.id!=$2 AND a.starts_at<$3 AND a.ends_at>$4 AND p.response!='declined' AND p.user_id IN (SELECT jsonb_array_elements_text($5::jsonb)) LIMIT 1";
 const ABSENCE_WITNESS_SQL: &str = "SELECT 1 FROM leave_requests l LEFT JOIN employees e ON e.id=l.employee_id AND e.company_id=l.company_id WHERE l.company_id=$1 AND l.state='approved' AND coalesce(l.person_id,e.person_id) IN (SELECT jsonb_array_elements_text($2::jsonb)) AND EXISTS(SELECT 1 FROM ( SELECT s.leave_date::date absence_date FROM leave_day_segments s WHERE s.request_id=l.id AND s.company_id=l.company_id UNION ALL SELECT generate_series(l.start_date::date,coalesce(l.end_date::date,l.start_date::date+l.days::int-1),interval '1 day')::date WHERE NOT EXISTS(SELECT 1 FROM leave_day_segments s WHERE s.request_id=l.id) ) absence WHERE absence_date<=(to_timestamp(($3::bigint-1)/1000.0) AT TIME ZONE $4)::date AND absence_date>=(to_timestamp($5::bigint/1000.0) AT TIME ZONE $6)::date) LIMIT 1";
 
-/// One eligible-person row (`eligiblePerson`): the active engagement
-/// and account for a person id in the actor's Company.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EligiblePerson {
-    pub person_id: String,
-    pub user_id: String,
-    pub branch_id: Option<String>,
-    pub department_id: Option<String>,
-}
-
 pub(crate) async fn eligible_persons(
     connection: &mut PgConnection,
     company_id: &str,
@@ -1607,22 +1607,6 @@ const SAME_PERSON_SQL: &str = "SELECT 1 WHERE iam_same_person($1,$2,$3)";
 const PREP_TASK_RESCHEDULE_SQL: &str = "UPDATE people_preparation_tasks SET due_date=$1,assignee_id=$2,responsibility=$3,version=version+1,updated_at=$4 WHERE id=$5 AND company_id=$6";
 const PREP_TASK_COMPLETE_SQL: &str = "UPDATE people_preparation_tasks SET status=$1,completion_reason=$2,document_references=$3::jsonb,completed_by=$4,completed_at=$5,version=version+1,updated_at=$6 WHERE id=$7 AND company_id=$8";
 
-/// One preparation-task row (`people_payroll_rd_calendar_task_row`):
-/// the `taskCommand` guards and branches consume only these members.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PreparationTaskRow {
-    pub id: String,
-    pub kind: String,
-    pub status: String,
-    pub version: i64,
-    pub privileged: bool,
-    pub assignee_id: Option<String>,
-    pub clearance_type: Option<String>,
-    pub title: String,
-    pub branch_id: Option<String>,
-    pub department_id: Option<String>,
-}
-
 pub(crate) async fn task_row(
     connection: &mut PgConnection,
     id: &str,
@@ -1768,6 +1752,536 @@ pub(crate) async fn prep_task_complete(
         .execute(&mut *connection)
         .await?;
     Ok(())
+}
+
+fn store_err(error: WriteError) -> CalendarStoreError {
+    match error {
+        PgTransactionError::Business(business) => CalendarStoreError::Business(business),
+        PgTransactionError::Persistence(_) => CalendarStoreError::Unavailable,
+    }
+}
+
+pub(crate) struct CalendarWritePg;
+
+impl CalendarWritePort for CalendarWritePg {
+    fn absence_witness<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        person_ids: &'a [String],
+        ends_at: i64,
+        timezone: &'a str,
+        starts_at: i64,
+    ) -> CalendarWritePortFuture<'a, bool> {
+        Box::pin(async move { absence_witness(connection, company_id, person_ids, ends_at, timezone, starts_at).await.map_err(store_err) })
+    }
+
+    fn active_recipient_ids<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_ids: &'a [String],
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, Vec<String>> {
+        Box::pin(async move { active_recipient_ids(connection, company_id, user_ids, now).await.map_err(store_err) })
+    }
+
+    fn actor_staff_persons<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, Vec<String>> {
+        Box::pin(async move { actor_staff_persons(connection, company_id, user_id, now).await.map_err(store_err) })
+    }
+
+    fn announcement_dates<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        start_date: &'a str,
+        end_date: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { announcement_dates(connection, start_date, end_date, now, id, company_id).await.map_err(store_err) })
+    }
+
+    fn announcement_status<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        status: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { announcement_status(connection, status, now, id, company_id).await.map_err(store_err) })
+    }
+
+    fn announcement_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        title: &'a str,
+        content: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
+        status: &'a str,
+        version: i64,
+        created_by: &'a str,
+        created_at: i64,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { announcement_upsert(connection, id, company_id, branch_id, department_id, title, content, start_date, end_date, status, version, created_by, created_at, now).await.map_err(store_err) })
+    }
+
+    fn appointment_clone<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        new_id: &'a str,
+        starts_at: i64,
+        ends_at: i64,
+        timezone: &'a str,
+        now: i64,
+        all_day: bool,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+        source_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { appointment_clone(connection, new_id, starts_at, ends_at, timezone, now, all_day, start_date, end_date, source_id, company_id).await.map_err(store_err) })
+    }
+
+    fn appointment_status_write<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        status: &'a str,
+        now: i64,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { appointment_status_write(connection, status, now, appointment_id, company_id).await.map_err(store_err) })
+    }
+
+    fn appointment_update<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        starts_at: i64,
+        ends_at: i64,
+        timezone: &'a str,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+        now: i64,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { appointment_update(connection, starts_at, ends_at, timezone, start_date, end_date, now, appointment_id, company_id).await.map_err(store_err) })
+    }
+
+    fn appointment_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        organizer_person_id: Option<&'a str>,
+        title: &'a str,
+        description: &'a str,
+        starts_at: i64,
+        ends_at: i64,
+        timezone: &'a str,
+        location: &'a str,
+        meeting_url: &'a str,
+        private: bool,
+        guests_json: &'a str,
+        version: i64,
+        created_by: &'a str,
+        created_at: i64,
+        now: i64,
+        all_day: bool,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { appointment_upsert(connection, id, company_id, branch_id, department_id, organizer_person_id, title, description, starts_at, ends_at, timezone, location, meeting_url, private, guests_json, version, created_by, created_at, now, all_day, start_date, end_date).await.map_err(store_err) })
+    }
+
+    fn appointment_version_bump<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        now: i64,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { appointment_version_bump(connection, now, appointment_id, company_id).await.map_err(store_err) })
+    }
+
+    fn attendee_clone<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        new_id: &'a str,
+        source_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { attendee_clone(connection, new_id, source_id, company_id).await.map_err(store_err) })
+    }
+
+    fn attendee_conflict<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        exclude_id: &'a str,
+        ends_at: i64,
+        starts_at: i64,
+        user_ids: &'a [String],
+    ) -> CalendarWritePortFuture<'a, bool> {
+        Box::pin(async move { attendee_conflict(connection, company_id, exclude_id, ends_at, starts_at, user_ids).await.map_err(store_err) })
+    }
+
+    fn attendee_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { attendee_delete(connection, appointment_id, company_id).await.map_err(store_err) })
+    }
+
+    fn attendee_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+        person_id: Option<&'a str>,
+        attendance: &'a str,
+        response: &'a str,
+        reminder_minutes: Option<i64>,
+        response_at: Option<i64>,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { attendee_insert(connection, company_id, appointment_id, user_id, person_id, attendance, response, reminder_minutes, response_at).await.map_err(store_err) })
+    }
+
+    fn attendee_reminder_update<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        minutes: Option<i64>,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<String>> {
+        Box::pin(async move { attendee_reminder_update(connection, minutes, company_id, appointment_id, user_id).await.map_err(store_err) })
+    }
+
+    fn attendee_response_update<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        response: &'a str,
+        now: i64,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { attendee_response_update(connection, response, now, company_id, appointment_id, user_id).await.map_err(store_err) })
+    }
+
+    fn command_authority_exists<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, bool> {
+        Box::pin(async move { command_authority_exists(connection, company_id, user_id, now).await.map_err(store_err) })
+    }
+
+    fn eligible_persons<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        now: i64,
+        person_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Vec<EligiblePerson>> {
+        Box::pin(async move { eligible_persons(connection, company_id, now, person_id).await.map_err(store_err) })
+    }
+
+    fn history_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        insert: HistoryInsert<'a>,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { history_insert(connection, insert).await.map_err(store_err) })
+    }
+
+    fn occurrence_exception_cancel<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        occurrence_key: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { occurrence_exception_cancel(connection, company_id, appointment_id, occurrence_key).await.map_err(store_err) })
+    }
+
+    fn occurrence_exception_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        occurrence_key: &'a str,
+        start_local: &'a str,
+        end_local: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { occurrence_exception_upsert(connection, company_id, appointment_id, occurrence_key, start_local, end_local).await.map_err(store_err) })
+    }
+
+    fn occurrence_response_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        occurrence_key: &'a str,
+        user_id: &'a str,
+        response: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { occurrence_response_upsert(connection, company_id, appointment_id, occurrence_key, user_id, response, now).await.map_err(store_err) })
+    }
+
+    fn participant_clone<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        new_id: &'a str,
+        source_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { participant_clone(connection, new_id, source_id, company_id).await.map_err(store_err) })
+    }
+
+    fn participant_conflict<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        exclude_id: &'a str,
+        ends_at: i64,
+        starts_at: i64,
+        person_ids: &'a [String],
+    ) -> CalendarWritePortFuture<'a, bool> {
+        Box::pin(async move { participant_conflict(connection, company_id, exclude_id, ends_at, starts_at, person_ids).await.map_err(store_err) })
+    }
+
+    fn participant_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { participant_delete(connection, appointment_id, company_id).await.map_err(store_err) })
+    }
+
+    fn participant_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        person_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { participant_insert(connection, company_id, appointment_id, person_id).await.map_err(store_err) })
+    }
+
+    fn person_id_by_user<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<String>> {
+        Box::pin(async move { person_id_by_user(connection, company_id, user_id).await.map_err(store_err) })
+    }
+
+    fn prep_task_complete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        status: &'a str,
+        reason: &'a str,
+        references_json: &'a str,
+        completed_by: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { prep_task_complete(connection, status, reason, references_json, completed_by, now, id, company_id).await.map_err(store_err) })
+    }
+
+    fn prep_task_reschedule<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        due_date: Option<&'a str>,
+        assignee_id: Option<&'a str>,
+        responsibility: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { prep_task_reschedule(connection, due_date, assignee_id, responsibility, now, id, company_id).await.map_err(store_err) })
+    }
+
+    fn publish_calendar_notice<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        event_key: &'a str,
+        source_id: &'a str,
+        source_version: i64,
+        actor_user_id: &'a str,
+        preview: &'a str,
+        recipient_ids: &'a [String],
+        source_type: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { publish_calendar_notice(connection, company_id, event_key, source_id, source_version, actor_user_id, preview, recipient_ids, source_type, now).await.map_err(store_err) })
+    }
+
+    fn reminder_delivery_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { reminder_delivery_delete(connection, company_id, appointment_id, user_id).await.map_err(store_err) })
+    }
+
+    fn replay_receipt<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        key: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<StoredReceipt>> {
+        Box::pin(async move { replay_receipt(connection, key).await.map_err(store_err) })
+    }
+
+    fn role_allows<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        role: Option<&'a str>,
+        company_id: &'a str,
+        permission: &'a str,
+    ) -> CalendarWritePortFuture<'a, bool> {
+        Box::pin(async move { role_allows(connection, role, company_id, permission).await.map_err(store_err) })
+    }
+
+    fn same_person<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        assignee_id: Option<&'a str>,
+        user_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, bool> {
+        Box::pin(async move { same_person(connection, assignee_id, user_id, company_id).await.map_err(store_err) })
+    }
+
+    fn series_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { series_delete(connection, appointment_id, company_id).await.map_err(store_err) })
+    }
+
+    fn series_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+        frequency: &'a str,
+        interval_count: i64,
+        weekdays: &'a str,
+        end_kind: &'a str,
+        occurrence_count: Option<i64>,
+        until_date: Option<&'a str>,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { series_insert(connection, appointment_id, company_id, frequency, interval_count, weekdays, end_kind, occurrence_count, until_date).await.map_err(store_err) })
+    }
+
+    fn series_until<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        until_date: &'a str,
+        appointment_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { series_until(connection, until_date, appointment_id).await.map_err(store_err) })
+    }
+
+    fn series_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+        frequency: &'a str,
+        interval_count: i64,
+        weekdays: &'a str,
+        end_kind: &'a str,
+        occurrence_count: Option<i64>,
+        until_date: Option<&'a str>,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { series_upsert(connection, appointment_id, company_id, frequency, interval_count, weekdays, end_kind, occurrence_count, until_date).await.map_err(store_err) })
+    }
+
+    fn task_assignee<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<(Option<String>, String)>> {
+        Box::pin(async move { task_assignee(connection, id, company_id).await.map_err(store_err) })
+    }
+
+    fn task_row<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<PreparationTaskRow>> {
+        Box::pin(async move { task_row(connection, id, company_id).await.map_err(store_err) })
+    }
+
+    fn unlinked_user_person<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<String>> {
+        Box::pin(async move { unlinked_user_person(connection, company_id, user_id).await.map_err(store_err) })
+    }
+
+    fn write_command_receipt<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        key: &'a str,
+        operation: &'a str,
+        actor_id: &'a str,
+        assignment_id: &'a str,
+        request_hash: &'a str,
+        record_id: &'a str,
+        result_json: &'a str,
+        authority_json: &'a str,
+        version: i64,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()> {
+        Box::pin(async move { write_command_receipt(connection, key, operation, actor_id, assignment_id, request_hash, record_id, result_json, authority_json, version, now).await.map_err(store_err) })
+    }
+
+    fn organization_nodes<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Vec<CalendarNode>> {
+        Box::pin(async move { organization_nodes(connection, company_id).await.map_err(store_err) })
+    }
 }
 
 #[cfg(test)]
@@ -2102,5 +2616,27 @@ mod tests {
         );
         assert!(TASK_ROW_SQL.starts_with("SELECT t.*,coalesce(e.branch_id,p.branch_id) branch_id"));
         assert!(TASK_ROW_SQL.ends_with("WHERE t.id=$1 AND t.company_id=$2"));
+    }
+
+    #[test]
+    fn calendar_receipt_replay_keeps_bound_rows_and_evicts_legacy_rows() {
+        let valid_hash = "a".repeat(64);
+        let authority = r#"{"role":"manager","assignmentId":"assign-1","companyId":"acme"}"#;
+        assert_eq!(receipt_company(Some(authority)).as_deref(), Some("acme"));
+        assert!(!crate::adapters::command_ledger::legacy_receipt(
+            &valid_hash,
+            receipt_company(Some(authority)).as_deref()
+        ));
+        for legacy_authority in [None, Some("{}"), Some(r#"{"companyId":7}"#), Some("not-json")] {
+            assert_eq!(receipt_company(legacy_authority), None);
+            assert!(crate::adapters::command_ledger::legacy_receipt(
+                &valid_hash,
+                receipt_company(legacy_authority).as_deref()
+            ));
+        }
+        assert!(crate::adapters::command_ledger::legacy_receipt(
+            "calendar-key-1",
+            receipt_company(Some(authority)).as_deref()
+        ));
     }
 }

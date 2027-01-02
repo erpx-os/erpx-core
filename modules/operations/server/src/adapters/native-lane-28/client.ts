@@ -97,6 +97,7 @@ function configuration(): Settings {
     return unavailable('OPERATIONS_LANE28_CONFIGURATION_INVALID');
   const holdings: Holding[] = [];
   const seen = new Set<string>();
+  const companies = new Set<string>();
   for (const item of value.holdings) {
     if (
       !record(item) ||
@@ -122,9 +123,13 @@ function configuration(): Settings {
       origin.password
     )
       return unavailable('OPERATIONS_LANE28_CONFIGURATION_INVALID');
-    const key = `${item.holdingId}\u0000${item.holdingSlug}`;
+    const key = `${item.holdingId}\u0000${item.holdingSlug}\u0000${item.companyId ?? ''}`;
     if (seen.has(key)) return unavailable('OPERATIONS_LANE28_CONFIGURATION_INVALID');
     seen.add(key);
+    if (item.companyId !== undefined) {
+      if (companies.has(item.companyId)) return unavailable('OPERATIONS_LANE28_CONFIGURATION_INVALID');
+      companies.add(item.companyId);
+    }
     holdings.push({
       origin: origin.origin,
       host: item.host,
@@ -140,10 +145,15 @@ function configuration(): Settings {
  *  identity is the only fallback. No first-holding default exists. */
 function selectHolding(config: Settings, actor?: Lane28WorkContext, companyId?: string): Holding {
   if (actor) {
-    const target = config.holdings.find(
+    const candidates = config.holdings.filter(
       (holding) => holding.holdingId === actor.holdingId && holding.holdingSlug === actor.holdingSlug,
     );
-    if (!target) return reject(409, 'WORK_CONTEXT_CHANGED', 'Choose a current Operations Holding.');
+    if (!candidates.length) return reject(409, 'WORK_CONTEXT_CHANGED', 'Choose a current Operations Holding.');
+    const wanted = companyId ?? actor.companyId;
+    const target =
+      (wanted ? candidates.find((holding) => holding.companyId === wanted) : undefined) ??
+      candidates.find((holding) => holding.companyId === undefined) ??
+      candidates[0]!;
     if (actor.companyId && target.companyId && actor.companyId !== target.companyId)
       return reject(409, 'WORK_CONTEXT_CHANGED', 'The Operations company context changed.');
     if (companyId && target.companyId && companyId !== target.companyId)

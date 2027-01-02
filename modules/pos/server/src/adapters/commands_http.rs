@@ -95,7 +95,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len()) && port.bytes().all(|byte| byte.is_ascii_digit())
+                (1..=5).contains(&port.chars().count()) && port.bytes().all(|byte| byte.is_ascii_digit())
             })
     })
 }
@@ -106,7 +106,7 @@ impl PosCommandHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -263,7 +263,7 @@ impl PosCommandHttpState {
                 | PosOperation::CustomerCreate
         );
         if id.is_empty()
-            || id.len() > 200
+            || id.chars().count() > 200
             || (generated && !crate::domain::commands::valid_uuid(id))
         {
             return Err(BusinessError::new(

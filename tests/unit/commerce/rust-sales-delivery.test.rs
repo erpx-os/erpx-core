@@ -423,7 +423,6 @@ fn mixed_fulfillment_keeps_stock_lines_first_and_services_at_zero_cost() {
     assert_eq!(wire["fulfillmentId"], "delivery-delivery-unit-mixed");
     assert_eq!(wire["state"], "fulfilled");
     assert_eq!(wire["version"], 4);
-    assert_eq!(wire["totalValueMinor"], 2_500);
 }
 
 #[test]

@@ -15,6 +15,14 @@ use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 const BODY_LIMIT: usize = 0;
+const SELECTORS: [HeaderName; 6] = [
+    HeaderName::from_static("x-erpx-context-company"),
+    HeaderName::from_static("x-erpx-context-revision"),
+    HeaderName::from_static("x-erpx-context-assignment"),
+    HeaderName::from_static("x-erpx-context-assignment-version"),
+    HeaderName::from_static("x-erpx-workspace-branch"),
+    HeaderName::from_static("x-erpx-workspace-department"),
+];
 
 pub type ApprovalOversightHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -115,7 +123,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -158,10 +166,14 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let found = state
         .targets
         .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .ok_or_else(missing)?;
+    for name in SELECTORS {
+        unique_header(headers, name)?;
+    }
+    Ok(found)
 }
 fn ensure_origin(
     target: &ApprovalOversightHttpTarget,
@@ -368,6 +380,16 @@ mod tests {
         }
         builder.body(Body::from(body.to_owned())).unwrap()
     }
+    fn request_with(uri: &str, headers: &[(&str, &str)]) -> Request {
+        let mut builder = Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header("host", "acme.example.test");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::from("")).unwrap()
+    }
     async fn body_text(response: Response) -> (StatusCode, String) {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
@@ -498,6 +520,78 @@ mod tests {
             (StatusCode::UNPROCESSABLE_ENTITY, INVALID_BODY.to_owned())
         );
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn oversight_duplicate_selector_headers_rejected_before_backend() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fail = Arc::new(Mutex::new(None));
+        let shared = state(seen.clone(), fail);
+        for headers in [
+            [
+                ("x-erpx-context-company", "company-1"),
+                ("x-erpx-context-company", "company-2"),
+            ],
+            [
+                ("x-erpx-context-revision", "1"),
+                ("x-erpx-context-revision", "2"),
+            ],
+            [
+                ("x-erpx-workspace-branch", "main"),
+                ("x-erpx-workspace-branch", "other"),
+            ],
+            [
+                ("x-erpx-workspace-department", "eng"),
+                ("x-erpx-workspace-department", "ops"),
+            ],
+        ] {
+            let response = read_queue(
+                State(shared.clone()),
+                Path("acme".into()),
+                request_with("/api/v1/holdings/acme/workflow/approvals", &headers),
+            )
+            .await;
+            assert_eq!(
+                body_text(response).await,
+                (StatusCode::UNPROCESSABLE_ENTITY, INVALID_BODY.to_owned())
+            );
+        }
+        let response = read_evidence(
+            State(shared.clone()),
+            Path(("acme".into(), "expense".into(), "expense-1".into())),
+            request_with(
+                "/api/v1/holdings/acme/workflow/approvals/expense/expense-1/evidence",
+                &[
+                    ("x-erpx-context-company", "company-1"),
+                    ("x-erpx-context-company", "company-2"),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::UNPROCESSABLE_ENTITY, INVALID_BODY.to_owned())
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        let response = read_queue(
+            State(shared),
+            Path("acme".into()),
+            request_with(
+                "/api/v1/holdings/acme/workflow/approvals",
+                &[
+                    ("x-erpx-context-company", "company-1"),
+                    ("x-erpx-context-assignment", "assignment-1"),
+                    ("x-erpx-context-revision", "3"),
+                    ("x-erpx-context-assignment-version", "2"),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(
+            body_text(response).await,
+            (StatusCode::OK, QUEUE_BODY.to_owned())
+        );
+        assert_eq!(*seen.lock().unwrap(), vec!["queue".to_owned()]);
     }
 
     #[tokio::test]

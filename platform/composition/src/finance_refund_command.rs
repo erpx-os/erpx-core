@@ -28,19 +28,21 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::finance_refund_command::{
     RefundAttachmentPort, RefundBankImportPort, RefundCommandActor, RefundCommandFacts,
-    RefundCommandPorts, approve_refund_obligation, confirm_refund_instruction,
-    export_refund_instructions, import_refund_bank_evidence, lock_finance_refund_command_sources,
-    prepare_refund_instruction, record_refund_exception,
+    RefundCommandPorts, RefundConfirm, RefundEvidence, approve_refund_obligation,
+    confirm_refund_instruction, export_refund_instructions, import_refund_bank_evidence,
+    lock_finance_refund_command_sources, prepare_refund_instruction, record_refund_exception,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -95,7 +97,7 @@ impl HoldingWorkSourcePreparation for RefundCommandSources {
 /// lead probe decides whether byte parity is required before
 /// pinning). Linked person user ids come from the command IAM
 /// metadata where the owner actor carries them.
-fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
+pub(crate) fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
     let selection = current.selection();
     let workspace = selection.workspace();
     let assignment = selection.assignment();
@@ -118,7 +120,7 @@ fn refund_actor(current: &AuthorizedWorkContext) -> RefundCommandActor {
     }
 }
 
-fn holding_scope(current: &AuthorizedWorkContext) -> bool {
+pub(crate) fn holding_scope(current: &AuthorizedWorkContext) -> bool {
     let workspace = current.selection().workspace();
     workspace.branch_id.is_none()
         && workspace.department_id.is_none()
@@ -128,28 +130,32 @@ fn holding_scope(current: &AuthorizedWorkContext) -> bool {
         )
 }
 
-async fn inspect_allowed(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    company: &CompanyId,
-    catalogue: &CommercialCatalogue,
+struct Inspect<'a> {
+    holding: &'a HoldingId,
+    company: &'a CompanyId,
+    catalogue: &'a CommercialCatalogue,
     mode: PackageEnforcementMode,
-    capability: &str,
+    capability: &'a str,
     purpose: CapabilityPurpose,
     now: TimestampMillis,
+}
+
+async fn inspect_allowed(
+    c: &mut PgConnection,
+    a: Inspect<'_>,
 ) -> Result<(bool, Option<PurchaseWitness>), Error> {
-    if mode == PackageEnforcementMode::Disabled {
+    if a.mode == PackageEnforcementMode::Disabled {
         return Ok((false, None));
     }
     let inspection =
-        PgCompanyPurchaseReader::new(holding.clone(), company.clone(), &mut *c, catalogue)
+        PgCompanyPurchaseReader::new(a.holding.clone(), a.company.clone(), &mut *c, a.catalogue)
             .inspect(
                 &PurchaseRequest {
-                    capabilities: vec![capability.to_owned()],
-                    purpose,
-                    mode,
+                    capabilities: vec![a.capability.to_owned()],
+                    purpose: a.purpose,
+                    mode: a.mode,
                 },
-                now,
+                a.now,
             )
             .await?;
     let witness = inspection.require_allowed()?.clone();
@@ -169,19 +175,6 @@ async fn revalidate_allowed(
         .revalidate(witness, now)
         .await?
         .require_allowed()?;
-    Ok(())
-}
-
-async fn revalidate_witnesses(
-    c: &mut PgConnection,
-    holding: &HoldingId,
-    witnesses: &[(CompanyId, PurchaseWitness)],
-    catalogue: &CommercialCatalogue,
-    now: TimestampMillis,
-) -> Result<(), Error> {
-    for (company, witness) in witnesses {
-        revalidate_allowed(c, holding, company, catalogue, witness, now).await?;
-    }
     Ok(())
 }
 
@@ -209,7 +202,7 @@ impl FinanceRefundCommandBackend {
     fn session(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, Option<String>, Option<String>, CompanyId), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation, CompanyId), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -218,10 +211,10 @@ impl FinanceRefundCommandBackend {
         let company = unique_request_header(headers, "x-erpx-context-company")?
             .filter(|value| !value.is_empty() && value.len() <= 200)
             .ok_or_else(scope)?;
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
         Ok((
             inbound.into_proof(),
-            branch,
-            department,
+            captured,
             CompanyId::new(company)?,
         ))
     }
@@ -235,11 +228,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundApproveRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundApproveResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -252,18 +242,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.approve").into(),
@@ -286,22 +269,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.approve")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -313,7 +298,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = approve_refund_obligation(
@@ -361,11 +346,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundPrepareRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundPrepareResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -378,18 +360,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -412,22 +387,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -439,7 +416,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = prepare_refund_instruction(
@@ -487,11 +464,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundExportRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundExportResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -503,18 +477,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -536,22 +503,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -563,7 +532,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = export_refund_instructions(
@@ -610,11 +579,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundBankEvidenceRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, serde_json::Value>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -629,18 +595,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -665,17 +624,19 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) =
@@ -684,18 +645,20 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 } else {
                                     inspect_allowed(
                                         c,
-                                        &holding,
-                                        &company,
-                                        &catalogue,
-                                        PackageEnforcementMode::Enforced,
-                                        "finance.banking",
-                                        CapabilityPurpose::SettleExisting,
-                                        clock.now(),
+                                        Inspect {
+                                            holding: &holding,
+                                            company: &company,
+                                            catalogue: &catalogue,
+                                            mode: PackageEnforcementMode::Enforced,
+                                            capability: "finance.banking",
+                                            purpose: CapabilityPurpose::SettleExisting,
+                                            now: clock.now(),
+                                        },
                                     )
                                     .await?
                                 };
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -707,7 +670,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let ports = RefundCommandPorts {
@@ -719,10 +682,12 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 &actor,
                                 &facts,
                                 &ports,
-                                &command_key,
-                                &instruction_id,
-                                &input,
-                                clock.now().get(),
+                                RefundEvidence {
+                                    command: &command_key,
+                                    instruction_id: &instruction_id,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -760,11 +725,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundConfirmRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundConfirmResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -779,18 +741,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -815,17 +770,19 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.pay")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) =
@@ -834,18 +791,20 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 } else {
                                     inspect_allowed(
                                         c,
-                                        &holding,
-                                        &company,
-                                        &catalogue,
-                                        PackageEnforcementMode::Enforced,
-                                        "finance.banking",
-                                        CapabilityPurpose::SettleExisting,
-                                        clock.now(),
+                                        Inspect {
+                                            holding: &holding,
+                                            company: &company,
+                                            catalogue: &catalogue,
+                                            mode: PackageEnforcementMode::Enforced,
+                                            capability: "finance.banking",
+                                            purpose: CapabilityPurpose::SettleExisting,
+                                            now: clock.now(),
+                                        },
                                     )
                                     .await?
                                 };
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -857,7 +816,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let ports = RefundCommandPorts {
@@ -869,10 +828,12 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 &actor,
                                 &facts,
                                 &ports,
-                                &command_key,
-                                &instruction_id,
-                                &input,
-                                clock.now().get(),
+                                RefundConfirm {
+                                    command: &command_key,
+                                    instruction_id: &instruction_id,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             if let Some(witness) = &witness {
@@ -910,11 +871,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundExceptionRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundExceptionResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -927,18 +885,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.read").into(),
@@ -961,22 +912,24 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                             {
                                 return Err(scope().into());
                             }
-                            require_selected_actor_current(c, &current, clock.now().get()).await?;
+                            require_selected_actor_current(c, current, clock.now().get()).await?;
                             current.require_permission("finance.read")?;
                             let (purchased, witness) = inspect_allowed(
                                 c,
-                                &holding,
-                                &company,
-                                &catalogue,
-                                mode,
-                                "finance.banking",
-                                CapabilityPurpose::SettleExisting,
-                                clock.now(),
+                                Inspect {
+                                    holding: &holding,
+                                    company: &company,
+                                    catalogue: &catalogue,
+                                    mode,
+                                    capability: "finance.banking",
+                                    purpose: CapabilityPurpose::SettleExisting,
+                                    now: clock.now(),
+                                },
                             )
                             .await?;
                             let (strict_purchased, strict_witness) = (purchased, None);
                             lock_finance_refund_command_sources(c).await?;
-                            let actor = refund_actor(&current);
+                            let actor = refund_actor(current);
                             let facts = RefundCommandFacts {
                                 has_read_permission: current.has_permission("finance.read"),
                                 has_pay_permission: current.has_permission("finance.pay"),
@@ -988,7 +941,7 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                                 // this unit; the owner consumes this only on the marked
                                 // confirm / bank-evidence paths.
                                 authority_current: true,
-                                holding_scoped: holding_scope(&current),
+                                holding_scoped: holding_scope(current),
                                 enforcement_disabled: mode == PackageEnforcementMode::Disabled,
                             };
                             let result = record_refund_exception(
@@ -1030,5 +983,66 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                 .await
                 .map_err(business_refund)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    #[test]
+    fn mutation_resolves_complete_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve()
+            .unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.company_id.as_str(), "co-a");
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_without_selection_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_with_partial_selection_stamps_fails_closed() {
+        let partial = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = CapturedHoldingMutation::capture(&partial, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }

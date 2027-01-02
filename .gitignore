@@ -16,6 +16,13 @@ node_modules/
 /playwright-report/
 /test-results/
 
+# build and tool artifacts
+**/target/
+/false/
+.playwright-mcp/
+.ruff_cache/
+dump.rdb
+
 # next.js
 .next/
 # Isolated Next development/verification output directories
@@ -58,6 +65,11 @@ next-env.d.ts
 .sqlx/
 /target/
 .cargo/
+# Detached fixture crates build into their own target/ (root pattern above is anchored)
+fixtures/external-product/target/
+**/target/debug/
+**/target/release/
+**/target/doc/
 
 # local skill mirror — canonical is .agents/skills/ (see AGENTS.md, docs/TOC.md)
 .claude/skills/

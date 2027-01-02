@@ -2,19 +2,32 @@
 //! effects, or clear assertions. The command must retain raw errors through
 //! its replay/Finance/conflict handling, including deferred commit failures
 //! (removalTaskId: retire.procurement.rfq-writers).
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_identity_access_server::public::rfq_request_membership::require_rfq_request_actor_unit;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_platform_shared_server::public::BusinessError;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_procurement_server::public::rfq_target_source::CurrentRfqTarget;
-use erpx_procurement_server::public::rfq_transition::{
-    RfqTransitionAction, rfq_version_assertion_predicate,
-};
+#[cfg(any(test, feature = "private-field-api"))]
+use erpx_procurement_server::public::rfq_transition::RfqTransitionAction;
+#[cfg(any(test, feature = "private-field-api"))]
+use erpx_procurement_server::public::rfq_transition::rfq_version_assertion_predicate;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_procurement_server::public::rfq_transition_normalization::NormalizedRfqTransition;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_records_server::public::rfq_request_source::rfq_request_approval_assertion_predicate;
+#[cfg(any(test, feature = "private-field-api"))]
 use erpx_workflow_server::public::rfq_command_receipt::rfq_assertion_statement;
-use sqlx::{AssertSqlSafe, PgConnection};
+#[cfg(any(test, feature = "private-field-api"))]
+use sqlx::AssertSqlSafe;
+#[cfg(any(test, feature = "private-field-api"))]
+use sqlx::PgConnection;
 
+#[cfg(any(test, feature = "private-field-api"))]
 pub(crate) struct RfqAssertionInput<'a> {
     pub key: &'a str,
     pub id: &'a str,
@@ -26,12 +39,14 @@ pub(crate) struct RfqAssertionInput<'a> {
     /// None for cancel or an unlinked RFQ, as selected by the caller.
     pub request: Option<RfqRequestAssertion<'a>>,
 }
+#[cfg(any(test, feature = "private-field-api"))]
 pub(crate) struct RfqRequestAssertion<'a> {
     pub id: &'a str,
     pub evidence_version: Option<i64>,
     pub items_json: Option<&'a str>,
 }
 
+#[cfg(any(test, feature = "private-field-api"))]
 pub(crate) async fn stage_rfq_assertions(
     c: &mut PgConnection,
     input: &RfqAssertionInput<'_>,
@@ -64,6 +79,7 @@ pub(crate) async fn stage_rfq_assertions(
     Ok(())
 }
 
+#[cfg(any(test, feature = "private-field-api"))]
 #[derive(Debug)]
 pub(crate) enum RfqAssertionWitnessError {
     Source(PgTransactionError<BusinessError>),
@@ -76,6 +92,7 @@ pub(crate) enum RfqAssertionWitnessError {
 /// the linked Records source is still current, and cannot authorize a writer.
 /// Receipt/replay, current Identity, approval, policy and error handling remain
 /// required before an effect stage can consume an eventual command proof.
+#[cfg(any(test, feature = "private-field-api"))]
 pub(crate) struct RfqAssertionWitness<'a> {
     actor: &'a AuthorizedWorkContext,
     target: &'a CurrentRfqTarget,
@@ -83,6 +100,7 @@ pub(crate) struct RfqAssertionWitness<'a> {
     key: String,
     request_step: bool,
 }
+#[cfg(any(test, feature = "private-field-api"))]
 impl RfqAssertionWitness<'_> {
     pub(crate) async fn require_for(
         &self,
@@ -124,6 +142,7 @@ impl RfqAssertionWitness<'_> {
     }
 }
 
+#[cfg(any(test, feature = "private-field-api"))]
 pub(crate) async fn prepare_rfq_assertion_witness<'a>(
     c: &mut PgConnection,
     actor: &'a AuthorizedWorkContext,

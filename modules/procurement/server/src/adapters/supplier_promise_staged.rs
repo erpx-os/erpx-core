@@ -3,7 +3,7 @@
 //! is unmounted and has extra lock behavior.
 use crate::adapters::supplier_promise_command::PgSupplierPromiseCommand;
 use crate::application::supplier_promise_command::{
-    SupplierPromiseCommandRepository, SupplierPromiseCommitPlan,
+    SupplierPromiseCommandRepository, SupplierPromiseCommitPlan, SupplierPromiseInsertReceipt,
 };
 use crate::domain::supplier_promise_command::{
     OPERATION, PreparedSupplierPromise, RecordSupplierPromiseCommand,
@@ -90,7 +90,7 @@ fn same(
 }
 pub enum SupplierPromiseStart {
     Replay(SupplierPromiseRecordReceipt),
-    Fresh(PreparedSupplierPromiseStage),
+    Fresh(Box<PreparedSupplierPromiseStage>),
 }
 pub struct PreparedSupplierPromiseStage {
     unit: Unit,
@@ -108,7 +108,7 @@ pub struct InsertedSupplierPromiseStage {
 /// and PostgreSQL compatibility still require integration proof.
 pub enum SupplierPromiseBegin {
     Replay(SupplierPromiseRecordReceipt),
-    Fresh(PendingSupplierPromiseStage),
+    Fresh(Box<PendingSupplierPromiseStage>),
 }
 pub struct PendingSupplierPromiseStage {
     unit: Unit,
@@ -327,9 +327,9 @@ pub async fn prepare_supplier_promise_stage(
 ) -> Result<SupplierPromiseStart, Error> {
     match begin_supplier_promise_stage(c, current, order, input, key, now).await? {
         SupplierPromiseBegin::Replay(value) => Ok(SupplierPromiseStart::Replay(value)),
-        SupplierPromiseBegin::Fresh(pending) => Ok(SupplierPromiseStart::Fresh(
-            pending.prepare(c, current, now).await?,
-        )),
+        SupplierPromiseBegin::Fresh(pending) => Ok(SupplierPromiseStart::Fresh(Box::new(
+            (*pending).prepare(c, current, now).await?,
+        ))),
     }
 }
 impl PreparedSupplierPromiseStage {
@@ -435,16 +435,16 @@ impl InsertedSupplierPromiseStage {
             .ok_or_else(invalid_receipt)?;
         validate_readback(&read, &p.prepared, &p.plan.promise_id, &p.actor, p.plan.now)?;
         if !r
-            .insert_receipt(
-                p.plan.key.as_str(),
-                OPERATION,
-                &p.actor,
-                &p.fingerprint,
-                &p.plan.order_id,
-                &result,
-                &authority,
-                p.plan.now,
-            )
+            .insert_receipt(&SupplierPromiseInsertReceipt {
+                key: p.plan.key.as_str(),
+                operation: OPERATION,
+                actor: &p.actor,
+                request_fingerprint: &p.fingerprint,
+                record_id: &p.plan.order_id,
+                result_json: &result,
+                authority_json: &authority,
+                now: p.plan.now,
+            })
             .await?
         {
             return Err(idempotency_conflict().into());

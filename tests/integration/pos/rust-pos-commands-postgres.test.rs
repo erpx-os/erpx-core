@@ -2,7 +2,8 @@
 //! PostgreSQL. Cross-owner Finance/Inventory/PMS effects are recording ports;
 //! these tests prove POS-owned persistence, CAS, idempotency and readback.
 use erpx_pos_server::public::commands::{
-    PgPosCommandRepository, PosActor, PosBankTransaction, PosCatalogProduct, PosCatalogSnapshot,
+    FinanceAccount, FinanceChart, FinanceFacts, FinanceParty, FinanceWrite, PgPosCommandRepository,
+    PosActor, PosBankTransaction, PosCatalogProduct, PosCatalogSnapshot,
     PosCommand, PosConsumptionPart, PosFinancePort, PosFuture, PosHospitalityPort, PosInventoryPort,
     PosInvoiceAllocationRequest, PosInvoiceRequest, PosJournalRequest, PosOperation,
     PosOrganizationPort, PosRefundPaymentRequest, PosReceiptRequest, PosResult, PosReturnPart,
@@ -237,7 +238,8 @@ async fn run_with_all(
             let stock = stock.clone();
             let mut inventory = inventory.clone();
             Box::pin(async move {
-                let mut repository = PgPosCommandRepository::new(connection);
+                let mut repository =
+                    PgPosCommandRepository::new(connection).with_legacy_finance();
                 execute_pos_command(
                     &actor,
                     &command,
@@ -256,6 +258,132 @@ async fn run_with_all(
         .await
 }
 
+async fn run_split(
+    pool: &DatabasePool,
+    actor: PosActor,
+    command: PosCommand,
+    chart_currency: &str,
+) -> (Result<PosResult, PgTransactionError<BusinessError>>, Vec<FinanceWrite>) {
+    let writes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = writes.clone();
+    let chart_currency = chart_currency.to_owned();
+    let result = PgUnitOfWork::new(pool.clone())
+        .run::<PosResult, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let command = command.clone();
+            let chart_currency = chart_currency.clone();
+            let captured = captured.clone();
+            Box::pin(async move {
+                captured.lock().unwrap().clear();
+                let mut repository = PgPosCommandRepository::new(connection)
+                    .with_finance_facts(split_facts(&chart_currency));
+                let executed = execute_pos_command(
+                    &actor,
+                    &command,
+                    &mut repository,
+                    None,
+                    None,
+                    &mut Finance,
+                    &mut Inventory,
+                    &mut Hospitality,
+                    &mut Organization,
+                    NOW,
+                )
+                .await;
+                captured
+                    .lock()
+                    .unwrap()
+                    .extend(repository.take_finance_writes());
+                executed
+            })
+        })
+        .await;
+    (result, std::mem::take(&mut *writes.lock().unwrap()))
+}
+
+fn split_account(id: &str, category: &str, control_kind: &str) -> FinanceAccount {
+    FinanceAccount {
+        id: id.to_owned(),
+        chart_id: "split-chart".to_owned(),
+        company_id: "company".to_owned(),
+        code: format!("SP-{id}"),
+        category: category.to_owned(),
+        currency: Some("THB".to_owned()),
+        control_kind: control_kind.to_owned(),
+        status: "active".to_owned(),
+    }
+}
+
+fn split_facts(chart_currency: &str) -> FinanceFacts {
+    FinanceFacts {
+        charts: vec![FinanceChart {
+            id: "split-chart".to_owned(),
+            company_id: "company".to_owned(),
+            base_currency: chart_currency.to_owned(),
+            status: "active".to_owned(),
+        }],
+        accounts: vec![
+            split_account("split-cash", "asset", "none"),
+            split_account("split-receivable", "asset", "receivable"),
+            split_account("split-revenue", "revenue", "none"),
+            split_account("split-output-tax", "liability", "none"),
+            split_account("split-inventory", "asset", "none"),
+            split_account("split-cogs", "expense", "none"),
+            split_account("split-payable", "liability", "payable"),
+            split_account("split-clearing", "asset", "none"),
+            split_account("split-input-tax", "asset", "none"),
+            split_account("split-bank", "asset", "bank"),
+        ],
+        parties: vec![FinanceParty {
+            company_id: "company".to_owned(),
+            kind: "customer".to_owned(),
+            status: "active".to_owned(),
+            name: "Existing Person".to_owned(),
+            phone: Some("+66 81-234-5678".to_owned()),
+            notification_email: Some("existing@example.com".to_owned()),
+        }],
+    }
+}
+
+fn split_bootstrap_actor() -> PosActor {
+    let mut actor = actor("manager");
+    actor.branch_id = None;
+    actor.permissions = vec![
+        "pos.accounting.prepare".into(),
+        "pos.configure".into(),
+        "finance.write".into(),
+    ];
+    actor
+}
+
+async fn split_bootstrap_fixture(pool: &DatabasePool, valid: bool) {
+    setup(pool).await;
+    sqlx::raw_sql("DELETE FROM pos_shifts; DELETE FROM pos_registers; DELETE FROM pos_settings;")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    let currency = if valid { "THB" } else { "USD" };
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('split-chart','company','Split Chart','{currency}','owner',0,0);\
+         INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,is_control,control_kind,status,created_at,updated_at) VALUES\
+         ('split-cash','split-chart','company','SP-CASH','Cash','asset','{currency}',0,'none','active',0,0),\
+         ('split-receivable','split-chart','company','SP-RECEIVABLE','Receivable','asset','{currency}',0,'receivable','active',0,0),\
+         ('split-revenue','split-chart','company','SP-REVENUE','Revenue','revenue','{currency}',0,'none','active',0,0),\
+         ('split-output-tax','split-chart','company','SP-OUTPUT-TAX','Output tax','liability','{currency}',0,'none','active',0,0),\
+         ('split-inventory','split-chart','company','SP-INVENTORY','Inventory','asset','{currency}',0,'none','active',0,0),\
+         ('split-cogs','split-chart','company','SP-COGS','Cogs','expense','{currency}',0,'none','active',0,0),\
+         ('split-payable','split-chart','company','SP-PAYABLE','Payable','liability','{currency}',0,'payable','active',0,0),\
+         ('split-clearing','split-chart','company','SP-CLEARING','Clearing','asset','{currency}',0,'none','active',0,0),\
+         ('split-input-tax','split-chart','company','SP-INPUT-TAX','Input tax','asset','{currency}',0,'none','active',0,0),\
+         ('split-bank-db','split-chart','company','SP-BANK','Bank','asset','{currency}',1,'bank','active',0,0);\
+         INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES\
+         ('company','split-chart','THB','split-receivable','split-payable','split-revenue','split-inventory','split-clearing','split-cogs','split-input-tax','split-output-tax','split-cash');"
+    )))
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
 fn with_database<F, Fut>(test: F)
 where
     F: FnOnce(DatabasePool) -> Fut,
@@ -266,7 +394,7 @@ where
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -917,7 +1045,8 @@ fn non_serializable_transaction_fails_closed() {
                 .execute(&mut *connection)
                 .await
                 .unwrap();
-            let mut repository = PgPosCommandRepository::new(&mut connection);
+            let mut repository =
+                PgPosCommandRepository::new(&mut connection).with_legacy_finance();
             let error = execute_pos_command(
                 &actor("cashier"),
                 &command(
@@ -1845,7 +1974,8 @@ fn native_menu_clock_uses_company_iana_timezone_across_both_los_angeles_dst_boun
                 move |connection| {
                     Box::pin(async move {
                         let company = CompanyId::new("company").unwrap();
-                        let mut repository = PgPosCommandRepository::new(connection);
+                        let mut repository =
+                            PgPosCommandRepository::new(connection).with_legacy_finance();
                         let mut times = Vec::new();
                         for stamp in [
                             1_805_018_340_000,
@@ -1880,6 +2010,7 @@ fn native_menu_clock_uses_company_iana_timezone_across_both_los_angeles_dst_boun
                 Box::pin(async move {
                     let company = CompanyId::new("company").unwrap();
                     PgPosCommandRepository::new(connection)
+                        .with_legacy_finance()
                         .business_local_time(&company, NOW)
                         .await?;
                     Ok(())
@@ -1889,4 +2020,372 @@ fn native_menu_clock_uses_company_iana_timezone_across_both_los_angeles_dst_boun
             .unwrap_err();
         assert_eq!(business(error).code, "POS_TIMEZONE_INVALID");
     });
+}
+
+#[test]
+fn split_finance_bootstrap_and_customer_create_use_facts_without_foreign_sql() {
+    with_database(|pool| Box::pin(async move {
+        split_bootstrap_fixture(&pool, false).await;
+        let (result, writes) = run_split(
+            &pool,
+            split_bootstrap_actor(),
+            command(
+                PosOperation::SettingsBootstrap,
+                "split-bootstrap-1",
+                serde_json::json!({}),
+            ),
+            "THB",
+        )
+        .await;
+        let result = result.unwrap();
+        assert_eq!(result.id, "company");
+        assert_eq!(writes.len(), 10);
+        let mut codes = Vec::new();
+        for write in &writes {
+            match write {
+                FinanceWrite::BootstrapAccount {
+                    chart_id,
+                    company,
+                    code,
+                    ..
+                } => {
+                    assert_eq!(chart_id, "split-chart");
+                    assert_eq!(company.as_str(), "company");
+                    codes.push(code.clone());
+                }
+                FinanceWrite::Customer { .. } => {
+                    panic!("bootstrap must queue only account writes")
+                }
+            }
+        }
+        assert!(codes.contains(&"POS-EDC-CLEARING".to_owned()));
+        assert!(codes.contains(&"POS-CASH-VARIANCE".to_owned()));
+        assert!(!codes.iter().any(|code| code.starts_with("POS-BANK")));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_accounts")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            10
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_parties")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pos_registers")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        let accounts_raw: String = sqlx::query_scalar(
+            "SELECT accounts_json FROM pos_settings WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let accounts: serde_json::Value = serde_json::from_str(&accounts_raw).unwrap();
+        assert_eq!(accounts["bank"], "split-bank");
+        assert_eq!(accounts["chartId"], "split-chart");
+        assert_eq!(accounts["cash"], "split-cash");
+
+        let (created, writes) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::CustomerCreate,
+                "split-customer-1",
+                serde_json::json!({"name":"New Person","phone":"0899999999","email":"new@example.com"}),
+            ),
+            "THB",
+        )
+        .await;
+        let created = created.unwrap();
+        assert_eq!(writes.len(), 1);
+        match &writes[0] {
+            FinanceWrite::Customer {
+                customer_id,
+                company,
+                code,
+                name,
+                currency,
+                phone,
+                email,
+                ..
+            } => {
+                assert_eq!(customer_id, &created.id);
+                assert_eq!(company.as_str(), "company");
+                assert!(code.starts_with("POS-"));
+                assert_eq!(name, "New Person");
+                assert_eq!(currency, "THB");
+                assert_eq!(phone.as_deref(), Some("0899999999"));
+                assert_eq!(email.as_deref(), Some("new@example.com"));
+            }
+            FinanceWrite::BootstrapAccount { .. } => {
+                panic!("customer create must queue only a customer write")
+            }
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_parties")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+
+        let (duplicate, writes) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::CustomerCreate,
+                "split-customer-2",
+                serde_json::json!({"name":"Someone Else","phone":"66812345678","email":"other@example.com"}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(
+            business(duplicate.unwrap_err()).code,
+            "POS_CUSTOMER_DUPLICATE"
+        );
+        assert!(writes.is_empty());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_parties")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+    }));
+}
+
+#[test]
+fn split_finance_bootstrap_failure_never_falls_back_to_foreign_sql() {
+    with_database(|pool| Box::pin(async move {
+        split_bootstrap_fixture(&pool, true).await;
+        let (result, writes) = run_split(
+            &pool,
+            split_bootstrap_actor(),
+            command(
+                PosOperation::SettingsBootstrap,
+                "split-bootstrap-fail-1",
+                serde_json::json!({}),
+            ),
+            "USD",
+        )
+        .await;
+        assert_eq!(
+            business(result.unwrap_err()).code,
+            "POS_CURRENCY_MISMATCH"
+        );
+        assert!(writes.is_empty());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_accounts")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            10
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pos_settings")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pos_registers")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            0
+        );
+
+        let legacy = run(
+            &pool,
+            split_bootstrap_actor(),
+            command(
+                PosOperation::SettingsBootstrap,
+                "legacy-bootstrap-after-1",
+                serde_json::json!({}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(legacy.id, "company");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pos_settings")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM finance_accounts")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+            20
+        );
+    }));
+}
+
+fn accounting_approve_actor(user: &str) -> PosActor {
+    let mut approver = split_bootstrap_actor();
+    approver.user_id = UserId::new(user).unwrap();
+    approver.permissions = vec!["pos.accounting.approve".into()];
+    approver
+}
+
+#[test]
+fn fresh_company_bootstrap_then_accounting_approve_then_shift_open() {
+    with_database(|pool| Box::pin(async move {
+        split_bootstrap_fixture(&pool, false).await;
+        let (before, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-before-1",
+                serde_json::json!({"registerId":"register","openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(business(before.unwrap_err()).code, "POS_SETUP_REQUIRED");
+        let (bootstrapped, writes) = run_split(
+            &pool,
+            split_bootstrap_actor(),
+            command(
+                PosOperation::SettingsBootstrap,
+                "fresh-bootstrap-1",
+                serde_json::json!({}),
+            ),
+            "THB",
+        )
+        .await;
+        let bootstrapped = bootstrapped.unwrap();
+        assert_eq!(bootstrapped.id, "company");
+        assert_eq!(writes.len(), 10);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pos_registers WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+        let register_id: String =
+            sqlx::query_scalar("SELECT id FROM pos_registers WHERE company_id='company'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        let prepared: (Option<String>, Option<String>, i64) = sqlx::query_as(
+            "SELECT accounting_prepared_by,accounting_approved_by,version FROM pos_settings WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(prepared.0.as_deref(), Some("manager"));
+        assert_eq!(prepared.1, None);
+        let (blocked, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-blocked-1",
+                serde_json::json!({"registerId":register_id.clone(),"openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(
+            business(blocked.unwrap_err()).code,
+            "POS_ACCOUNTING_REVIEW_REQUIRED"
+        );
+        let (self_approved, _) = run_split(
+            &pool,
+            accounting_approve_actor("manager"),
+            command(
+                PosOperation::AccountingApprove,
+                "fresh-approve-self-1",
+                serde_json::json!({"expectedVersion":prepared.2}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(
+            business(self_approved.unwrap_err()).code,
+            "POS_INDEPENDENT_REVIEW"
+        );
+        let (approved, _) = run_split(
+            &pool,
+            accounting_approve_actor("reviewer"),
+            command(
+                PosOperation::AccountingApprove,
+                "fresh-approve-1",
+                serde_json::json!({"expectedVersion":prepared.2}),
+            ),
+            "THB",
+        )
+        .await;
+        let approved = approved.unwrap();
+        assert_eq!(approved.version, Some(prepared.2 + 1));
+        assert_eq!(approved.to_wire()["state"], "approved");
+        let (opened, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-open-1",
+                serde_json::json!({"registerId":register_id.clone(),"openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        let opened = opened.unwrap();
+        let shift: (String, String, i64, i64, String) = sqlx::query_as(
+            "SELECT state,business_date,version,opening_minor,opened_by FROM pos_shifts WHERE id=$1",
+        )
+        .bind(&opened.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            shift,
+            (
+                "open".into(),
+                "2027-01-15".into(),
+                1,
+                100000,
+                "cashier".into()
+            )
+        );
+        let (repeat, _) = run_split(
+            &pool,
+            actor("cashier"),
+            command(
+                PosOperation::ShiftOpen,
+                "fresh-shift-repeat-1",
+                serde_json::json!({"registerId":register_id,"openingMinor":100000}),
+            ),
+            "THB",
+        )
+        .await;
+        assert_eq!(business(repeat.unwrap_err()).code, "POS_REGISTER_OPEN");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pos_shifts WHERE company_id='company'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+    }));
 }

@@ -40,23 +40,109 @@ fn write_error(error: sqlx::Error) -> Error {
     }
 }
 
+pub trait PmsImportFinanceOpeningPort: Send {
+    fn ensure_opening_party<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PartyWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), Error>;
+    fn create_opening_payment<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PaymentWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), Error>;
+}
+
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2 AND authority_json::jsonb->>'companyId'=$3";
+const PARTY_SQL: &str = "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES($1,$2,'customer',$3,$4,'THB','active',$5,$6) ON CONFLICT(id) DO NOTHING";
+const PAYMENT_SQL: &str = "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES($1,$2,$3,'receipt',$4,$5,'THB',$6,0,'settled',$7,$8,$9,$10,$11)";
+
+pub struct PgFinancePmsOpeningPort;
+
+impl PmsImportFinanceOpeningPort for PgFinancePmsOpeningPort {
+    fn ensure_opening_party<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PartyWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), Error> {
+        Box::pin(async move {
+            sqlx::query(PARTY_SQL)
+                .bind(command.party_id)
+                .bind(command.company_id)
+                .bind(command.code)
+                .bind(command.name)
+                .bind(command.now)
+                .bind(command.now2)
+                .execute(&mut *connection)
+                .await
+                .map_err(write_error)?;
+            Ok(())
+        })
+    }
+
+    fn create_opening_payment<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        command: &'a PaymentWrite<'a>,
+    ) -> PmsImportCommandFuture<'a, (), Error> {
+        Box::pin(async move {
+            sqlx::query(PAYMENT_SQL)
+                .bind(command.payment_id)
+                .bind(command.company_id)
+                .bind(command.party_id)
+                .bind(command.payment_number)
+                .bind(command.cutover_date)
+                .bind(command.total)
+                .bind(command.journal_id)
+                .bind(command.created_by)
+                .bind(command.approved_by)
+                .bind(command.now)
+                .bind(command.now2)
+                .execute(&mut *connection)
+                .await
+                .map_err(write_error)?;
+            Ok(())
+        })
+    }
+}
+
 pub struct PgPmsImportCommand<'c> {
     connection: &'c mut PgConnection,
     company: CompanyId,
     user_id: String,
     assignment_id: String,
     authority_json: String,
+    finance: Option<Box<dyn PmsImportFinanceOpeningPort>>,
 }
 
 impl<'c> PgPmsImportCommand<'c> {
-    pub fn new(connection: &'c mut PgConnection, actor: &PmsImportActor) -> Self {
+    fn base(connection: &'c mut PgConnection, actor: &PmsImportActor) -> Self {
         Self {
             connection,
             company: CompanyId::new(&actor.company_id).expect("validated company"),
             user_id: actor.user_id.clone(),
             assignment_id: actor.assignment_id.clone(),
             authority_json: actor.authority_json.clone(),
+            finance: None,
         }
+    }
+
+    pub fn new(connection: &'c mut PgConnection, actor: &PmsImportActor) -> Self {
+        Self::new_legacy_migration(connection, actor)
+    }
+
+    pub fn new_legacy_migration(connection: &'c mut PgConnection, actor: &PmsImportActor) -> Self {
+        Self::base(connection, actor)
+    }
+
+    pub fn new_with_finance_opening_port<P: PmsImportFinanceOpeningPort + 'static>(
+        connection: &'c mut PgConnection,
+        actor: &PmsImportActor,
+        port: P,
+    ) -> Self {
+        let mut command = Self::base(connection, actor);
+        command.finance = Some(Box::new(port));
+        command
     }
 
     async fn read_ready(&mut self) -> Result<(), Error> {
@@ -183,11 +269,11 @@ impl PmsImportCommandRepository for PgPmsImportCommand<'_> {
     ) -> PmsImportCommandFuture<'a, Option<StoredImportReceipt>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            let row = sqlx::query(
-                "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1",
-            )
-            .bind(key)
-            .fetch_optional(&mut *self.connection)
+            let row = sqlx::query(RECEIPT_SQL)
+                .bind(key)
+                .bind(&self.user_id)
+                .bind(self.company.as_str())
+                .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else {
                 return Ok(None);
@@ -569,24 +655,14 @@ impl PmsImportCommandRepository for PgPmsImportCommand<'_> {
     ) -> PmsImportCommandFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            // The existing `finance_pms_party` plan text (collaboration
-            // native finance statement), executed on this unit with the
-            // same bind order the TS finance facts used.
-            sqlx::query(
-                "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,\
-                 created_at,updated_at) VALUES($1,$2,'customer',$3,$4,'THB','active',$5,$6) \
-                 ON CONFLICT(id) DO NOTHING",
-            )
-            .bind(command.party_id)
-            .bind(command.company_id)
-            .bind(command.code)
-            .bind(command.name)
-            .bind(command.now)
-            .bind(command.now2)
-            .execute(&mut *self.connection)
-            .await
-            .map_err(write_error)?;
-            Ok(())
+            let PgPmsImportCommand {
+                connection, finance, ..
+            } = &mut *self;
+            if let Some(port) = finance.as_mut() {
+                return port.ensure_opening_party(&mut **connection, command).await;
+            }
+            let mut port = PgFinancePmsOpeningPort;
+            port.ensure_opening_party(&mut **connection, command).await
         })
     }
 
@@ -596,30 +672,67 @@ impl PmsImportCommandRepository for PgPmsImportCommand<'_> {
     ) -> PmsImportCommandFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;
-            // The existing `finance_pms_payment` plan text (collaboration
-            // native finance statement), executed on this unit with the
-            // same bind order the TS finance facts used.
-            sqlx::query(
-                "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,\
-                 payment_date,currency,amount_minor,outstanding_minor,status,journal_id,\
-                 created_by,approved_by,created_at,updated_at) \
-                 VALUES($1,$2,$3,'receipt',$4,$5,'THB',$6,0,'settled',$7,$8,$9,$10,$11)",
-            )
-            .bind(command.payment_id)
-            .bind(command.company_id)
-            .bind(command.party_id)
-            .bind(command.payment_number)
-            .bind(command.cutover_date)
-            .bind(command.total)
-            .bind(command.journal_id)
-            .bind(command.created_by)
-            .bind(command.approved_by)
-            .bind(command.now)
-            .bind(command.now2)
-            .execute(&mut *self.connection)
-            .await
-            .map_err(write_error)?;
-            Ok(())
+            let PgPmsImportCommand {
+                connection, finance, ..
+            } = &mut *self;
+            if let Some(port) = finance.as_mut() {
+                return port.create_opening_payment(&mut **connection, command).await;
+            }
+            let mut port = PgFinancePmsOpeningPort;
+            port.create_opening_payment(&mut **connection, command).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ordinals(sql: &str) -> Vec<usize> {
+        let mut values = Vec::new();
+        let mut chars = sql.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '$' {
+                let digits: String = chars.by_ref().take_while(|ch| ch.is_ascii_digit()).collect();
+                if let Ok(value) = digits.parse() {
+                    values.push(value);
+                }
+            }
+        }
+        values
+    }
+
+    #[test]
+    fn opening_sql_matches_finance_statements() {
+        assert_eq!(
+            PARTY_SQL,
+            "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,created_at,updated_at) VALUES($1,$2,'customer',$3,$4,'THB','active',$5,$6) ON CONFLICT(id) DO NOTHING"
+        );
+        assert_eq!(
+            PAYMENT_SQL,
+            "INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,status,journal_id,created_by,approved_by,created_at,updated_at) VALUES($1,$2,$3,'receipt',$4,$5,'THB',$6,0,'settled',$7,$8,$9,$10,$11)"
+        );
+    }
+
+    #[test]
+    fn receipt_sql_binds_actor_and_tenant() {
+        assert_eq!(
+            RECEIPT_SQL,
+            "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 AND actor_id=$2 AND authority_json::jsonb->>'companyId'=$3"
+        );
+        assert_eq!(ordinals(RECEIPT_SQL), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn opening_sql_placeholders_are_sequential() {
+        assert_eq!(ordinals(PARTY_SQL), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(ordinals(PAYMENT_SQL), (1..=11).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn finance_opening_port_implements_trait() {
+        fn assert_port<P: PmsImportFinanceOpeningPort>(_: &P) {}
+        assert_port(&PgFinancePmsOpeningPort);
+        let _: Box<dyn PmsImportFinanceOpeningPort> = Box::new(PgFinancePmsOpeningPort);
     }
 }

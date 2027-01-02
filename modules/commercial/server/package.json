@@ -31,6 +31,8 @@
     "./public/usage-contract": "./src/public/usage-contract.ts",
     "./public/purchase-boundary-client": "./src/public/purchase-boundary-client.ts",
     "./public/capability-decision": "./src/public/capability-decision.ts",
+    "./public/development-package-enforcement": "./src/public/development-package-enforcement.ts",
+    "./public/native-owner-read": "./src/public/native-owner-read.ts",
     "./public/provider-page-context": "./src/public/provider-page-context.ts",
     "./public/product-registry": "./src/public/product-registry.ts",
     "./public/packages": "./src/public/packages.ts",

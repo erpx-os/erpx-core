@@ -4,9 +4,14 @@
 //! Host/Company headers, bounded identities, no-store responses and explicit
 //! error mapping. No SQL is planned or executed on the TypeScript side.
 
-use super::application::{CommerceEntrypointRead, CommerceInvoiceRead, read_facts, read_invoice};
-use super::domain::{validate, validate_invoice, valid_id};
-use super::postgres::{PgCommerceEntrypointRead, PgCommerceInvoiceRead};
+use super::application::{
+    BillingTestRead, CommerceEntrypointRead, CommerceInvoiceRead, read_billing, read_facts,
+    read_invoice,
+};
+use super::domain::{validate, validate_billing, validate_invoice, valid_id};
+use super::postgres::{
+    PgCommerceBillingTestRead, PgCommerceEntrypointRead, PgCommerceInvoiceRead,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, post,
@@ -28,10 +33,12 @@ pub struct LaneTarget {
 
 pub type LaneReader = Arc<dyn CommerceEntrypointRead>;
 pub type InvoiceReader = Arc<dyn CommerceInvoiceRead>;
+pub type BillingReader = Arc<dyn BillingTestRead>;
 
 struct LaneState {
     targets: BTreeMap<(String, String), LaneReader>,
     invoice: BTreeMap<(String, String), InvoiceReader>,
+    billing: BTreeMap<(String, String), BillingReader>,
 }
 
 fn missing() -> BusinessError {
@@ -54,7 +61,7 @@ fn configuration_invalid() -> BusinessError {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -125,6 +132,14 @@ fn state_with_both(
     targets: Vec<(LaneTarget, LaneReader)>,
     invoice: Vec<(LaneTarget, InvoiceReader)>,
 ) -> Result<Arc<LaneState>, BusinessError> {
+    state_with_all(targets, invoice, Vec::new())
+}
+
+fn state_with_all(
+    targets: Vec<(LaneTarget, LaneReader)>,
+    invoice: Vec<(LaneTarget, InvoiceReader)>,
+    billing: Vec<(LaneTarget, BillingReader)>,
+) -> Result<Arc<LaneState>, BusinessError> {
     let mut configured = BTreeMap::new();
     insert_readers(targets, &mut configured)?;
     if configured.is_empty() {
@@ -132,9 +147,12 @@ fn state_with_both(
     }
     let mut invoice_configured = BTreeMap::new();
     insert_readers(invoice, &mut invoice_configured)?;
+    let mut billing_configured = BTreeMap::new();
+    insert_readers(billing, &mut billing_configured)?;
     Ok(Arc::new(LaneState {
         targets: configured,
         invoice: invoice_configured,
+        billing: billing_configured,
     }))
 }
 
@@ -158,6 +176,10 @@ fn mount(lane: Arc<LaneState>) -> Router {
             "/api/v1/holdings/{holding_slug}/commerce/invoice-read",
             post(read_invoice_request),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/billing-test-read",
+            post(read_billing_request),
+        )
         .with_state(lane)
 }
 
@@ -172,23 +194,24 @@ pub fn router(pool: DatabasePool, targets: Vec<LaneTarget>) -> Result<Router, Bu
 pub fn router_for_holdings(
     targets: Vec<(LaneTarget, DatabasePool)>,
 ) -> Result<Router, BusinessError> {
-    let (entrypoint, invoice): (Vec<_>, Vec<_>) = targets
-        .into_iter()
-        .map(|(target, pool)| {
-            let entrypoint_pool = pool.clone();
-            (
-                (
-                    target.clone(),
-                    Arc::new(PgCommerceEntrypointRead::new(entrypoint_pool)) as LaneReader,
-                ),
-                (
-                    target,
-                    Arc::new(PgCommerceInvoiceRead::new(pool)) as InvoiceReader,
-                ),
-            )
-        })
-        .unzip();
-    Ok(mount(state_with_both(entrypoint, invoice)?))
+    let mut entrypoint = Vec::new();
+    let mut invoice = Vec::new();
+    let mut billing = Vec::new();
+    for (target, pool) in targets {
+        entrypoint.push((
+            target.clone(),
+            Arc::new(PgCommerceEntrypointRead::new(pool.clone())) as LaneReader,
+        ));
+        invoice.push((
+            target.clone(),
+            Arc::new(PgCommerceInvoiceRead::new(pool.clone())) as InvoiceReader,
+        ));
+        billing.push((
+            target,
+            Arc::new(PgCommerceBillingTestRead::new(pool)) as BillingReader,
+        ));
+    }
+    Ok(mount(state_with_all(entrypoint, invoice, billing)?))
 }
 
 /// Injectable variant used by the owner's own tests.
@@ -238,6 +261,20 @@ async fn process_invoice(
     Ok(facts.into_value())
 }
 
+async fn process_billing(
+    headers: &HeaderMap,
+    slug: &str,
+    body: &[u8],
+    lane: &LaneState,
+) -> Result<Value, BusinessError> {
+    let (key, company) = context(headers, slug)?;
+    let reader = lane.billing.get(&key).ok_or_else(missing)?;
+    let value: Value = serde_json::from_slice(body).map_err(|_| super::domain::billing_invalid())?;
+    let (query, company) = validate_billing(&value, &company)?;
+    let facts = read_billing(reader.as_ref(), &company, &query).await?;
+    Ok(facts.into_value())
+}
+
 async fn read(
     State(lane): State<Arc<LaneState>>,
     Path(slug): Path<String>,
@@ -276,12 +313,34 @@ async fn read_invoice_request(
     }
 }
 
+async fn read_billing_request(
+    State(lane): State<Arc<LaneState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        let headers = request.headers().clone();
+        let bytes = to_bytes(request.into_body(), 64 * 1024)
+            .await
+            .map_err(|_| super::domain::billing_invalid())?;
+        process_billing(&headers, &slug, &bytes, &lane).await
+    }
+    .await;
+    match result {
+        Ok(body) => bounded(body),
+        Err(error) => error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::application::{EntrypointReadFuture, InvoiceReadFuture};
+    use super::super::application::{
+        BillingReadFuture, BillingTestRead, EntrypointReadFuture, InvoiceReadFuture,
+    };
     use super::super::domain::{
-        CommandTarget, EntrypointFacts, EntrypointKind, InvoiceFacts, InvoiceReadKind, SalesLine,
+        BillingEntry, BillingFacts, BillingTestReadKind, BillingTotals, CommandTarget,
+        EntrypointFacts, EntrypointKind, InvoiceFacts, InvoiceReadKind, SalesLine,
     };
     use std::{collections::BTreeMap, sync::Mutex};
 
@@ -642,6 +701,197 @@ mod tests {
             .unwrap_err()
             .kind,
             FailureKind::InvalidInput
+        );
+    }
+
+    #[derive(Clone)]
+    struct BillingProbe {
+        seen: Arc<Mutex<Vec<(String, BillingTestReadKind, String)>>>,
+        entry: Option<BillingEntry>,
+        totals: BillingTotals,
+    }
+
+    impl BillingTestRead for BillingProbe {
+        fn read<'a>(
+            &'a self,
+            company: &'a str,
+            kind: BillingTestReadKind,
+            id: &'a str,
+        ) -> BillingReadFuture<'a, BillingFacts> {
+            let seen = self.seen.clone();
+            let entry = self.entry.clone();
+            let totals = self.totals.clone();
+            let company = company.to_owned();
+            let id = id.to_owned();
+            Box::pin(async move {
+                seen.lock().expect("lock").push((company, kind, id));
+                Ok(match kind {
+                    BillingTestReadKind::EntryBySourceKey => BillingFacts::Entry(entry),
+                    BillingTestReadKind::EntryTotalsByStripe => BillingFacts::Totals(totals),
+                })
+            })
+        }
+    }
+
+    fn billing_probe(entry: Option<BillingEntry>) -> Arc<BillingProbe> {
+        Arc::new(BillingProbe {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            entry,
+            totals: BillingTotals {
+                issued: 500,
+                received: 400,
+                reversed: 100,
+                credited: 50,
+            },
+        })
+    }
+
+    #[tokio::test]
+    async fn billing_entry_and_totals_envelopes_are_disjoint() {
+        let reader = billing_probe(Some(BillingEntry {
+            entry_kind: "issued".to_owned(),
+            amount_satang: 500,
+        }));
+        let seen = reader.seen.clone();
+        let lane = state_with_all(
+            vec![(target()[0].clone(), probe() as LaneReader)],
+            Vec::new(),
+            vec![(target()[0].clone(), reader as BillingReader)],
+        )
+        .expect("state");
+        let entry = process_billing(
+            &headers("acme.example.test", "erpx_billing_sandbox"),
+            "acme",
+            br#"{"kind":"entryBySourceKey","id":"inv:issued"}"#,
+            &lane,
+        )
+        .await
+        .expect("entry");
+        assert_eq!(
+            entry,
+            serde_json::json!({"entry":{"entry_kind":"issued","amount_satang":500}})
+        );
+        assert!(entry.get("totals").is_none());
+        let totals = process_billing(
+            &headers("acme.example.test", "erpx_billing_sandbox"),
+            "acme",
+            br#"{"kind":"entryTotalsByStripe","id":"in_1"}"#,
+            &lane,
+        )
+        .await
+        .expect("totals");
+        assert_eq!(
+            totals,
+            serde_json::json!({"totals":{"issued":500,"received":400,"reversed":100,"credited":50}})
+        );
+        assert!(totals.get("entry").is_none());
+        assert_eq!(
+            *seen.lock().expect("seen"),
+            vec![
+                (
+                    "erpx_billing_sandbox".to_owned(),
+                    BillingTestReadKind::EntryBySourceKey,
+                    "inv:issued".to_owned(),
+                ),
+                (
+                    "erpx_billing_sandbox".to_owned(),
+                    BillingTestReadKind::EntryTotalsByStripe,
+                    "in_1".to_owned(),
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn billing_readers_are_isolated_per_holding_and_fail_closed() {
+        let acme = billing_probe(None);
+        let northstar = billing_probe(Some(BillingEntry {
+            entry_kind: "receipt".to_owned(),
+            amount_satang: 700,
+        }));
+        let acme_seen = acme.seen.clone();
+        let northstar_seen = northstar.seen.clone();
+        let lane = state_with_all(
+            vec![(target()[0].clone(), probe() as LaneReader)],
+            Vec::new(),
+            vec![
+                (target()[0].clone(), acme as BillingReader),
+                (
+                    LaneTarget {
+                        host: "northstar.example.test".to_owned(),
+                        holding_slug: "northstar".to_owned(),
+                    },
+                    northstar as BillingReader,
+                ),
+            ],
+        )
+        .expect("state");
+        let body = br#"{"kind":"entryBySourceKey","id":"k-1"}"#;
+        assert_eq!(
+            process_billing(&headers("acme.example.test", "erpx_billing_sandbox"), "acme", body, &lane)
+                .await
+                .expect("acme"),
+            serde_json::json!({"entry":null})
+        );
+        assert_eq!(
+            process_billing(&headers("northstar.example.test", "erpx_billing_sandbox"), "northstar", body, &lane)
+                .await
+                .expect("northstar"),
+            serde_json::json!({"entry":{"entry_kind":"receipt","amount_satang":700}})
+        );
+        assert_eq!(
+            *acme_seen.lock().expect("acme seen"),
+            vec![(
+                "erpx_billing_sandbox".to_owned(),
+                BillingTestReadKind::EntryBySourceKey,
+                "k-1".to_owned(),
+            )]
+        );
+        assert_eq!(
+            *northstar_seen.lock().expect("northstar seen"),
+            vec![(
+                "erpx_billing_sandbox".to_owned(),
+                BillingTestReadKind::EntryBySourceKey,
+                "k-1".to_owned(),
+            )]
+        );
+        assert_eq!(
+            process_billing(&headers("acme.example.test", "erpx_billing_sandbox"), "northstar", body, &lane)
+                .await
+                .unwrap_err()
+                .kind,
+            FailureKind::NotFound
+        );
+        assert_eq!(
+            process_billing(
+                &headers("attacker.example.test", "erpx_billing_sandbox"),
+                "acme",
+                body,
+                &lane,
+            )
+            .await
+            .unwrap_err()
+            .kind,
+            FailureKind::NotFound
+        );
+        assert_eq!(
+            process_billing(&headers("acme.example.test", "bad company"), "acme", body, &lane)
+                .await
+                .unwrap_err()
+                .kind,
+            FailureKind::InvalidInput
+        );
+        let legacy = state_with_both(
+            vec![(target()[0].clone(), probe() as LaneReader)],
+            Vec::new(),
+        )
+        .expect("legacy state");
+        assert_eq!(
+            process_billing(&headers("acme.example.test", "erpx_billing_sandbox"), "acme", body, &legacy)
+                .await
+                .unwrap_err()
+                .kind,
+            FailureKind::NotFound
         );
     }
 }

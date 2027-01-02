@@ -1,0 +1,22 @@
+pub mod adapters_canonical_purchase_write;
+pub mod adapters_portal_purchase;
+pub mod adapters_postgres_purchase_after;
+pub mod adapters_postgres_purchases;
+pub mod adapters_purchase_command_boundary;
+pub mod adapters_purchase_pre_command;
+pub mod adapters_purchase_shadow_read;
+pub mod adapters_purchased_capability_sql;
+pub mod application_purchases;
+pub mod domain_purchase_wire_revision;
+pub mod public_canonical_purchase_write;
+pub mod public_portal_purchase;
+pub mod public_purchase_after;
+pub mod public_purchase_command_boundary;
+pub mod public_purchase_pre_command;
+pub mod public_purchase_shadow_read;
+pub mod public_purchases;
+
+pub use adapters_canonical_purchase_write as canonical_purchase_write;
+pub use adapters_postgres_purchases as postgres_purchases;
+pub use adapters_purchased_capability_sql as purchased_capability_sql;
+pub use adapters_purchase_command_boundary as purchase_command_boundary;

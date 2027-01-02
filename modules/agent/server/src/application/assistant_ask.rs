@@ -404,7 +404,7 @@ pub async fn ask_assistant<P: AssistantAskPorts>(
         return Err(error);
     }
     let fresh = source_references(&derive_sources(ports, &paths).await.unwrap_or(Value::Null));
-    if fresh.to_string() != sources_json {
+    if fresh.to_string().as_str() != sources_json.as_str() {
         let error = conflict(
             "AI_SOURCE_CHANGED",
             "The source changed while AI was working. Review and ask again.",

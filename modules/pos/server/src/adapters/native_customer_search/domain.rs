@@ -65,7 +65,7 @@ pub fn forbidden(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn bounded(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ID_LEN
+    !value.is_empty() && value.chars().count() <= MAX_ID_LEN
 }
 
 fn safe_id(value: &str) -> bool {
@@ -89,7 +89,7 @@ pub fn validate(query: &CustomerSearchQuery) -> Result<(), BusinessError> {
 pub fn valid_row(row: &CustomerRow) -> bool {
     bounded(&row.id)
         && !row.name.is_empty()
-        && row.name.len() <= 200
+        && row.name.chars().count() <= 200
         && row.version >= 1
 }
 

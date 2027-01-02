@@ -36,6 +36,11 @@ const SCOPED_SELECT: &str = "SELECT id,company_id,branch_id,department_id,kind,c
 /// (`commerceOwnerRequestSourceReadLocks` and the Records/legal
 /// employee-request lock pair).
 pub async fn lock_employee_request_sources(connection: &mut PgConnection) -> Result<(), Error> {
+    if !connection.is_in_transaction() {
+        return Err(
+            PersistenceError::new("RECORDS_REQUEST_SOURCE_TRANSACTION_REQUIRED").into(),
+        );
+    }
     sqlx::query(
         "LOCK TABLE employee_requests, employee_request_events IN SHARE ROW EXCLUSIVE MODE",
     )

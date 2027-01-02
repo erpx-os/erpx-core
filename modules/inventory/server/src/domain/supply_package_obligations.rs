@@ -27,7 +27,7 @@ pub fn require_supply_inventory_scope(
     module: &str,
     now: i64,
 ) -> Result<(), BusinessError> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(invalid(
             "SUPPLY_INVENTORY_PACKAGE_OBLIGATION_SCOPE_REQUIRED",
             "Use the selected Company scope.",

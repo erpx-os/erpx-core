@@ -7,7 +7,7 @@ const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const norm = (value: string) => value.replace(/\s+/g, '');
 
 const KIND = 'quality_rd_alert_hold_id';
-const SQL = 'SELECT hold_id FROM inventory_quality_alerts WHERE id=?';
+const SQL = 'SELECT a.hold_id FROM inventory_quality_alerts a JOIN inventory_quality_holds h ON h.id=a.hold_id WHERE a.id=? AND h.company_id=?';
 
 const plans = read('modules/quality/server/src/adapters/native_quality_read_sql.rs');
 const http = read('modules/quality/server/src/adapters/quality_http.rs');
@@ -17,14 +17,14 @@ const client = read('modules/quality/server/src/adapters/native-quality-read.ts'
 
 /** The alert-to-hold lookup remains on the committed owner read path. */
 describe('quality read-tail r28 native alert-to-hold point read', () => {
-  it('registers one closed kind with byte-exact unscoped SQL and one bind', () => {
+  it('registers one closed kind with byte-exact scoped SQL and two binds', () => {
     expect(plans).toContain(`"${KIND}"`);
     expect(plans).toContain(`"${SQL}"`);
-    expect(plans).toContain('bind_count: 1,');
-    expect(SQL.match(/\?/g)).toHaveLength(1);
+    expect(plans).toContain('bind_count: 2,');
+    expect(SQL.match(/\?/g)).toHaveLength(2);
     expect(SQL).toMatch(/^SELECT /);
     expect(SQL).not.toMatch(/FOR UPDATE|LOCK |;|INSERT |UPDATE |DELETE /);
-    expect(SQL).not.toContain('company_id');
+    expect(SQL).toContain('company_id');
     expect(SQL).not.toContain('branch_id');
   });
 
@@ -32,7 +32,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
     expect(http).toContain('"/api/v1/holdings/{holding_slug}/quality/read-plan"');
     expect(http).toContain('post(read_plan)');
     expect(http).toContain('async fn read_plan(');
-    expect(http).toContain('native_quality_read_sql::plan_statement(kind)');
+    expect(http).toContain('native_quality_read_sql::read_plan_statement(&kind)');
     expect(http).toContain('values.len() != plan.bind_count');
   });
 
@@ -70,7 +70,7 @@ describe('quality read-tail r28 native alert-to-hold point read', () => {
     expect(total).toBe(0);
   });
 
-  it('keeps the unscoped kind out of every TypeScript producer', () => {
+  it('keeps the scoped kind out of every TypeScript producer', () => {
     const src = resolve(root, 'modules/quality/server/src');
     const producers: string[] = [];
     const walk = (dir: string) => {

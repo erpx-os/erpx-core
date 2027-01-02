@@ -103,7 +103,9 @@ async fn capture(
     if ids.len() > 10000
         || ids
             .iter()
-            .try_fold(branch.len(), |n, id| n.checked_add(id.len()))
+            .try_fold(branch.chars().count(), |n, id| {
+                n.checked_add(id.chars().count())
+            })
             .is_none_or(|n| n > 2097152)
     {
         return Err(limited());

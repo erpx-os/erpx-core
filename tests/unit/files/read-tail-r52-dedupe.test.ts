@@ -109,7 +109,7 @@ describe('Files read-tail r52 audit-head fold', () => {
     // The witness tail retired into the native denied-audits kind with the
     // same [companyId, userId, linkId] binds; the historical record keeps
     // the head, tail and binds byte-exact.
-    expect(denied).toContain("nativeFilesReadAll<{id:string;reason:string|null;witness:string}>('RD_FILES_PORTAL_DENIED_READ_AUDITS',[actor.companyId,actor.userId,linkId],database,actor.companyId)");
+    expect(denied).toContain("nativeFilesReadAll<{id:string;reason:string|null;witness:string}>('RD_FILES_PORTAL_DENIED_READ_AUDITS',[actor.companyId,actor.userId,linkId],database,actor.companyId,actor)");
     expect(count(denied, '.bind(actor.companyId,actor.userId,linkId)')).toBe(0);
 
     const preview = src('domain/files_wave1b.rs');

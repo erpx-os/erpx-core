@@ -181,6 +181,10 @@ const plan = {
     { id: "hotel-guest-account-balance", label: "Open guest account balances", formula: "Sum posted receivable-account debit less credit journal lines linked to non-closed PMS guest accounts in the selected currency; only posted journals count, so pending and reversed journals are excluded. This is a current balance and the date filter does not apply. The source has no authoritative guest account-opened timestamp, so age bands are unavailable.", unit: "money", dateBasis: "Current posted PMS receivable balance", grain: "One aggregate per property or branch and selected currency", dimensions: ["branch", "property", "currency"], permission: "pms.read + pms.reports", scope: ["company", "branch"], implementedMetric: "hotel-guest-account-balance" },
     { id: "hotel-night-audit-blockers", label: "Night audit blockers", formula: "Count blocked PMS Night Audit jobs for the selected property business-date interval. The blocker type is the stored system error code; pre-start readiness checks remain in the PMS Daily Controls view because they are not persisted as records.", unit: "count", dateBasis: "PMS property business date; current job state", grain: "One per blocked Night Audit job", dimensions: ["month", "property", "blocker type"], permission: "pms.read + pms.reports", scope: ["company", "branch"], implementedMetric: "hotel-night-audit-blockers" },
   ] },
+  catalogue: { accessBoundary: "Modules, sections and permissions available in this workspace", metrics: [
+    { id: "catalogue-modules", label: "Catalogue modules", formula: "Count modules available in this workspace that are visible to the current reader's effective assignments.", unit: "count", dateBasis: "Current module registry and reader assignments", grain: "One per visible module", dimensions: ["group"], permission: "catalogue.read", scope: ["company"] },
+    { id: "catalogue-permissions", label: "Catalogue permissions", formula: "Count permissions granted to the current reader's roles in this workspace.", unit: "count", dateBasis: "Current role assignments", grain: "One per granted permission", dimensions: ["module"], permission: "catalogue.read", scope: ["company"] },
+  ] },
 } satisfies Record<string, ModulePlan>;
 
 export type ExecutiveCoverageMetric = MetricPlan & {
@@ -213,7 +217,7 @@ export type ExecutiveModuleCoverage = {
 
 const registeredMetricIds = new Set<string>(metricIds);
 // Manage ERPX is the Platform operations shell. Its Executive data plane is already
-// represented by the dedicated platform_administration module in this 32-domain plan.
+// represented by the dedicated platform_administration module in this 33-domain plan.
 const coveredModuleRegistry = moduleRegistry.filter(({ id }) => id !== "manage_erpx");
 const registryModuleIds = new Set(coveredModuleRegistry.map(({ id }) => id));
 if (Object.keys(plan).length !== registryModuleIds.size || [...registryModuleIds].some((id) => !(id in plan))) {

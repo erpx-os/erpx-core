@@ -11,8 +11,8 @@
 //!     429/503 mappings in `portal_signup_http::outcome_response`)
 //!   - `accept` -> `PortalEnrollmentHttpBackend::Accept`
 //!     (`{"data":{...,"portalUrl"}}`, portalUrl synthesized below)
-//! No new SQL, ports, pools, or env vars. Reserve/release HTTP routes are
-//! untouched and never gateway-pinned (REPORT G6).
+//!     No new SQL, ports, pools, or env vars. Reserve/release HTTP routes are
+//!     untouched and never gateway-pinned (REPORT G6).
 //!
 //! Required sibling edits (visibility only, zero logic change; all six are
 //! currently private at basis and the probe pins that):
@@ -22,8 +22,8 @@
 //!   - adapters/portal_signup_http.rs: `fn outcome_response`,
 //!     `fn failure_response`, `fn bounded_name`, `fn bounded_password`
 //!     -> `pub(crate) fn ...`
-//! Already `pub(crate)` and reused as-is: `bounded`, `bounded_token`,
-//! `malformed`, `missing` (portal_enrollment_http).
+//!     Already `pub(crate)` and reused as-is: `bounded`, `bounded_token`,
+//!     `malformed`, `missing` (portal_enrollment_http).
 //!
 //! Wiring (executor, see REPORT.md):
 //!   - adapters/mod.rs: add `pub mod portal_enroll_http;`
@@ -108,7 +108,7 @@ fn valid_portal_origin(origin: &str) -> bool {
         return false;
     };
     !rest.is_empty()
-        && rest.len() <= 253
+        && rest.chars().count() <= 253
         && !rest.contains('/')
         && !rest.contains('@')
         && !rest
@@ -165,7 +165,7 @@ pub fn portal_enroll_router(
     enrollment_backend: Arc<dyn PortalEnrollmentHttpBackend>,
     portal_origin: Option<String>,
 ) -> Result<Router, BusinessError> {
-    if host.is_empty() || host.len() > 253 {
+    if host.is_empty() || host.chars().count() > 253 {
         return Err(configuration_invalid());
     }
     if portal_origin

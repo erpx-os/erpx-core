@@ -6,7 +6,8 @@
 //! lane-40 exact content row, and the Files owner's approved-creative
 //! projection. Cross-owner tables are read, never written.
 use super::application::{load, Unit, UnitFuture};
-use super::domain::{self, ContentRow, MediaRow};
+use super::domain::{self, presentation_value, provider_value, ContentRow, MediaRow, ProviderRow};
+use crate::adapters::native_public_submission::domain::refs;
 use crate::adapters::native_public_form::domain::FormRow;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -27,6 +28,8 @@ pub const CONTENT_SQL: &str = "SELECT id::text AS id,version::bigint AS version,
 /// the publication row only when the bound link/set/attachment chain and the
 /// exact marketing-asset target are approved.
 pub const MEDIA_SQL: &str = "SELECT p.id::text AS id,p.alt_text::text AS alt_text,p.revision::bigint AS revision,p.derivative_media_type::text AS derivative_media_type FROM attachment_publications p WHERE p.id=$1 AND EXISTS(SELECT 1 FROM attachment_publications p JOIN attachment_links l ON l.id=p.source_link_id AND l.state='bound' JOIN attachment_sets s ON s.id=l.set_id AND s.company_id=p.company_id AND s.state='bound' JOIN attachments a ON a.id=l.attachment_id AND a.company_id=p.company_id AND a.source_state='available' WHERE p.id=$2 AND p.company_id=$3 AND p.state='approved' AND p.target_type='marketing_asset' AND p.target_id=$4 AND s.target_type=p.target_type AND s.target_id=p.target_id AND s.purpose_key='creative')";
+
+pub const PROVIDER_SQL: &str = "SELECT id::text AS id,name::text AS name,version::bigint AS version,configuration_json::text AS configuration_json FROM marketing_assets WHERE id=$2 AND company_id=$1 AND version=$3 AND kind='provider' AND status='active'";
 
 pub struct PgUnit<'c> {
     connection: &'c mut PgConnection,
@@ -131,6 +134,56 @@ pub async fn load_on_connection(connection: &mut PgConnection, form_id: &str) ->
     load(&mut PgUnit::new(connection), form_id).await
 }
 
+pub async fn provider_on_connection(
+    connection: &mut PgConnection,
+    company_id: &str,
+    asset_id: &str,
+    version: i64,
+) -> Result<Value, E> {
+    let row = sqlx::query(PROVIDER_SQL)
+        .bind(company_id)
+        .bind(asset_id)
+        .bind(version)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| domain::unavailable())?;
+    let provider = row
+        .map(|row| {
+            Ok::<_, E>(ProviderRow {
+                id: text(&row, "id")?,
+                name: text(&row, "name")?,
+                version: integer(&row, "version")?,
+                configuration_json: text(&row, "configuration_json")?,
+            })
+        })
+        .transpose()?;
+    provider_value(provider.as_ref())
+}
+
+pub async fn readiness_on_connection(
+    connection: &mut PgConnection,
+    company_id: &str,
+    configuration_json: &str,
+) -> Result<Value, E> {
+    let parsed = refs(configuration_json)?;
+    let mut unit = PgUnit::new(connection);
+    let content = match &parsed.content {
+        Some((asset_id, version)) => unit.content(company_id, asset_id, *version).await?,
+        None => None,
+    };
+    let media = match &parsed.media {
+        Some(publication_id) => {
+            let (asset_id, _) = parsed
+                .content
+                .as_ref()
+                .ok_or_else(domain::unavailable)?;
+            unit.media(company_id, publication_id, asset_id).await?
+        }
+        None => None,
+    };
+    presentation_value(&parsed, content.as_ref(), media.as_ref())
+}
+
 /// Pool-backed owner backend for the HTTP router. The lead must compose
 /// the purchase/module witness around `load_on_connection` before mounting
 /// this in production traffic; this backend alone performs no admission.
@@ -180,7 +233,12 @@ mod tests {
         assert!(MEDIA_SQL.contains("p.state='approved'"));
         assert!(MEDIA_SQL.contains("p.target_type='marketing_asset'"));
         assert!(MEDIA_SQL.contains("s.purpose_key='creative'"));
-        for sql in [FORM_SQL, CONTENT_SQL, MEDIA_SQL] {
+        assert!(PROVIDER_SQL.contains("company_id=$1 AND version=$3"));
+        assert!(PROVIDER_SQL.contains("kind='provider' AND status='active'"));
+        assert_eq!(PROVIDER_SQL.matches("$1").count(), 1);
+        assert_eq!(PROVIDER_SQL.matches("$2").count(), 1);
+        assert_eq!(PROVIDER_SQL.matches("$3").count(), 1);
+        for sql in [FORM_SQL, CONTENT_SQL, MEDIA_SQL, PROVIDER_SQL] {
             for banned in ["INSERT", "UPDATE ", "DELETE", "RETURNING", "FOR UPDATE"] {
                 assert!(
                     !sql.contains(banned),

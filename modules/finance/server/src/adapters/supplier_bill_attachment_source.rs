@@ -68,7 +68,7 @@ pub async fn read_finance_attachment_source_image(
                            ON l.invoice_id=i.id AND l.company_id=i.company_id),
             'payments', (SELECT jsonb_agg(jsonb_build_object('allocation',to_jsonb(a),'payment',to_jsonb(p))
                                          ORDER BY a.payment_id,a.invoice_id)
-                         FROM invoices i JOIN finance_allocations a ON a.invoice_id=i.id
+                         FROM invoices i JOIN finance_allocations a ON a.invoice_id=i.id AND a.company_id=i.company_id
                          LEFT JOIN finance_payments p ON p.id=a.payment_id AND p.company_id=i.company_id),
             'refunds', (SELECT jsonb_agg(jsonb_build_object(
                             'refund',to_jsonb(r),
@@ -105,7 +105,7 @@ pub async fn read_finance_attachment_source_image(
             'lines', (SELECT jsonb_agg(jsonb_build_object('line',to_jsonb(l),'account',to_jsonb(a))
                                       ORDER BY l.id)
                       FROM journals j JOIN finance_journal_lines l ON l.journal_id=j.id
-                      LEFT JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id),
+                      LEFT JOIN finance_accounts a ON a.id=l.account_id AND a.company_id=j.company_id AND a.chart_id=j.chart_id),
             'books', (SELECT jsonb_agg(jsonb_build_object('posting',to_jsonb(p),'rule',to_jsonb(r))
                                       ORDER BY p.primary_journal_id,p.rule_id)
                       FROM roots j JOIN finance_book_postings p

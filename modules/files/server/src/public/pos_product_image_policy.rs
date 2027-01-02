@@ -12,8 +12,12 @@
 //! permission-negative branch condition does not hold, so
 //! composition falls through to the generic product branch exactly
 //! as in TypeScript.
+use crate::application::pos_product_image_policy::{PosProductImageFactsReadPort, PosProductImageFactsReadFuture};
+use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use erpx_platform_shared_server::public::{BusinessError};
+use sqlx::PgConnection;
 pub use crate::application::pos_product_image_policy::{
-    PosProductImageFactsPort, PosProductImageQuery, authorize_pos_product_image_attachment_target,
+    PosProductImageQuery, authorize_pos_product_image_attachment_target,
     pos_product_image_query,
 };
 pub use crate::domain::pos_product_image_policy::Operation as PosProductImageOperation;
@@ -22,3 +26,40 @@ pub use crate::domain::pos_product_image_policy::{
     pos_product_image_applies, pos_product_image_commerce_permission,
     pos_product_image_required_permission, pos_product_image_scope, target_kind,
 };
+
+pub trait PosProductImageFactsPort: Sync {
+    fn read_pos_product<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a PosProductImageQuery,
+    ) -> PgWorkFuture<'a, Option<PosProductImageFacts>, BusinessError>;
+    fn bind_pos_product_image_facts<'c>(
+        &'c self,
+        c: &'c mut PgConnection,
+    ) -> BoundPosProductImageFacts<'c, Self>
+    where
+        Self: Sized,
+    {
+        BoundPosProductImageFacts { port: self, c }
+    }
+
+}
+
+pub struct BoundPosProductImageFacts<'c, T: PosProductImageFactsPort> {
+    port: &'c T,
+    c: &'c mut PgConnection,
+}
+
+impl<T: PosProductImageFactsPort> PosProductImageFactsReadPort<PgTransactionError<BusinessError>> for BoundPosProductImageFacts<'_, T> {
+    fn read_pos_product<'a>(
+        &'a mut self,
+        query: &'a PosProductImageQuery,
+    ) -> PosProductImageFactsReadFuture<'a, Option<PosProductImageFacts>, PgTransactionError<BusinessError>> {
+        Box::pin(async move {
+            let port = self.port;
+            let connection = &mut *self.c;
+            port.read_pos_product(connection, query)
+                .await
+        })
+    }
+}

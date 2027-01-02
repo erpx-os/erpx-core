@@ -122,7 +122,7 @@ fn target<'a>(
 pub(crate) fn bounded_token(value: Option<&Value>) -> Result<String, BusinessError> {
     let token = value
         .and_then(Value::as_str)
-        .filter(|token| !token.is_empty() && token.len() <= TOKEN_LIMIT)
+        .filter(|token| !token.is_empty() && token.chars().count() <= TOKEN_LIMIT)
         .ok_or_else(malformed)?;
     Ok(token.to_owned())
 }
@@ -145,7 +145,7 @@ pub(crate) fn session_cookie(headers: &HeaderMap) -> Result<String, BusinessErro
         .filter_map(|part| part.trim().split_once('='))
         .find(|(name, _)| *name == "erpx-account.session_token" || *name == "__Host-erpx-product")
         .map(|(_, value)| value.trim().to_owned())
-        .filter(|value| !value.is_empty() && value.len() <= 512)
+        .filter(|value| !value.is_empty() && value.chars().count() <= 512)
         .ok_or_else(|| {
             BusinessError::new(
                 FailureKind::Unauthenticated,
@@ -194,7 +194,7 @@ pub fn portal_enrollment_http_router(
 ) -> Result<Router, BusinessError> {
     let mut configured = std::collections::BTreeMap::new();
     for target in targets {
-        if target.host.is_empty() || target.host.len() > 253 {
+        if target.host.is_empty() || target.host.chars().count() > 253 {
             return Err(BusinessError::invalid(
                 "CUSTOMER_PORTAL_ENROLLMENT_CONFIGURATION_INVALID",
                 "Use one exact Account origin.",

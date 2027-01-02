@@ -11,10 +11,10 @@ use erpx_benefits_server::public::command_http::{
     BenefitsCommandHttpResponse,
 };
 use erpx_benefits_server::public::executive_evidence::{
-    BenefitEvidenceAction, BenefitEvidenceRequest, BenefitsExecutiveEvidenceAction,
-    BenefitsExecutiveEvidenceHttpBackend, BenefitsExecutiveEvidenceHttpFuture,
-    BenefitsExecutiveEvidenceHttpRequest, BenefitsExecutiveEvidenceHttpResponse,
-    read_benefit_evidence,
+    BenefitEvidenceAction, BenefitEvidenceRequest, BenefitEvidenceScope,
+    BenefitsExecutiveEvidenceAction, BenefitsExecutiveEvidenceHttpBackend,
+    BenefitsExecutiveEvidenceHttpFuture, BenefitsExecutiveEvidenceHttpRequest,
+    BenefitsExecutiveEvidenceHttpResponse, read_benefit_evidence,
 };
 use erpx_benefits_server::public::workspace::{
     BenefitsActor, BenefitsEntitlement, BenefitsEntitlementPort, BenefitsFuture,
@@ -135,11 +135,10 @@ pub(crate) async fn benefits_people(
         engagement_id: employee.engagement_id.clone(),
     });
     let mut person_ids = extra_person_ids.to_vec();
-    if let Some(worker) = &worker {
-        if !person_ids.iter().any(|id| id == &worker.person_id) {
+    if let Some(worker) = &worker
+        && !person_ids.iter().any(|id| id == &worker.person_id) {
             person_ids.push(worker.person_id.clone());
         }
-    }
     let names = if person_ids.is_empty() {
         Vec::new()
     } else {
@@ -392,7 +391,6 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
-        let personal = personal;
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -437,19 +435,20 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
                         .await?;
                         let (entitlement, witness) =
                             benefits_entitlement(connection, &holding, &company, now).await?;
-                        let mut repository = PgBenefitsWorkspaceRead::new(connection);
-                        let mut people = BenefitsPeopleSnapshot { worker, names };
-                        let mut entitlement = BenefitsEntitlementSnapshot(entitlement);
-                        let workspace = benefits_workspace(
-                            &actor,
-                            personal,
-                            &mut repository,
-                            &mut people,
-                            &mut entitlement,
-                            now,
-                        )
-                        .await?;
-                        drop(repository);
+                        let workspace = {
+                            let mut repository = PgBenefitsWorkspaceRead::new(connection);
+                            let mut people = BenefitsPeopleSnapshot { worker, names };
+                            let mut entitlement = BenefitsEntitlementSnapshot(entitlement);
+                            benefits_workspace(
+                                &actor,
+                                personal,
+                                &mut repository,
+                                &mut people,
+                                &mut entitlement,
+                                now,
+                            )
+                            .await?
+                        };
                         person.require_current(connection).await.map_err(business)?;
                         let catalogue = current_package_catalogue()?;
                         PgCompanyPurchaseReader::new(
@@ -513,19 +512,20 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
                         let (entitlement, witness) =
                             benefits_entitlement(connection, &holding, &company, now).await?;
                         let purchase = entitlement.purchase();
-                        let mut repository = PgBenefitsWorkspaceRead::new(connection);
-                        let mut people = BenefitsPeopleSnapshot { worker, names };
-                        let mut entitlement_port = BenefitsEntitlementSnapshot(entitlement);
-                        let detail = benefits_election_detail(
-                            &actor,
-                            &id,
-                            &mut repository,
-                            &mut people,
-                            &mut entitlement_port,
-                            now,
-                        )
-                        .await?;
-                        drop(repository);
+                        let detail = {
+                            let mut repository = PgBenefitsWorkspaceRead::new(connection);
+                            let mut people = BenefitsPeopleSnapshot { worker, names };
+                            let mut entitlement_port = BenefitsEntitlementSnapshot(entitlement);
+                            benefits_election_detail(
+                                &actor,
+                                &id,
+                                &mut repository,
+                                &mut people,
+                                &mut entitlement_port,
+                                now,
+                            )
+                            .await?
+                        };
                         person.require_current(connection).await.map_err(business)?;
                         let catalogue = current_package_catalogue()?;
                         PgCompanyPurchaseReader::new(
@@ -634,10 +634,12 @@ impl<C: Clock + Send + Sync + 'static> BenefitsService<C> {
                         let result = read_benefit_evidence(
                             connection,
                             &actor,
-                            current.selection().assignment().id.as_str(),
-                            person_id.as_deref(),
-                            reviewer,
-                            entitlement.history_allowed,
+                            BenefitEvidenceScope {
+                                assignment_id: current.selection().assignment().id.as_str(),
+                                person_id: person_id.as_deref(),
+                                reviewer,
+                                history_allowed: entitlement.history_allowed,
+                            },
                             owner_action,
                             request,
                         )
@@ -1008,5 +1010,250 @@ impl<C: Clock + Send + Sync + 'static> BenefitsExecutiveEvidenceHttpBackend for 
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_identity_access_server::public::account_holding_bindings::{
+        ConfiguredAccountHolding, ConfiguredHoldingRegistry,
+    };
+    use erpx_identity_access_server::public::HoldingOrigin;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, DatabasePool, PersistenceError, PoolLimits, connect_pool_lazy,
+    };
+
+    struct FixedClock(TimestampMillis);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            self.0
+        }
+    }
+
+    struct NoSlugs;
+
+    impl BusinessScopeSlugs for NoSlugs {
+        fn slugs(
+            &self,
+            _headers: &HeaderMap,
+        ) -> Result<(Option<String>, Option<String>), BusinessError> {
+            Ok((None, None))
+        }
+    }
+
+    fn pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: true,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: Vec::new(),
+        }
+    }
+
+    fn service() -> BenefitsService<FixedClock> {
+        let policy = policy();
+        let registry = ConfiguredHoldingRegistry::new(
+            &policy,
+            vec![ConfiguredAccountHolding {
+                holding_id: HoldingId::new("h001").unwrap(),
+                slug: "acme".into(),
+                write_binding: "HOLDING_H001_DB".into(),
+                read_binding: "HOLDING_H001_READ_DB".into(),
+                files_binding: "HOLDING_H001_FILES".into(),
+            }],
+        )
+        .unwrap();
+        let now = TimestampMillis::new(1_800_000_000_000);
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                pool(),
+                pool(),
+                HoldingId::new("h001").unwrap(),
+                policy,
+                Arc::new(FixedClock(now)),
+                Arc::new(registry),
+            )
+            .unwrap(),
+        );
+        BenefitsService::new(
+            authorizer,
+            BenefitsConfiguration::new(
+                HoldingId::new("h001").unwrap(),
+                CompanyId::new("company-1").unwrap(),
+            ),
+            Arc::new(FixedClock(now)),
+        )
+    }
+
+    #[test]
+    fn scope_error_requires_authorized_company_workspace() {
+        let error = scope();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "BENEFITS_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn not_found_error_stays_not_found() {
+        let error = not_found();
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn unavailable_error_stays_benefits_unavailable() {
+        let error = unavailable();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "BENEFITS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn business_error_passes_through_unchanged() {
+        let error = business(PgTransactionError::Business(scope()));
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "BENEFITS_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn persistence_error_becomes_unavailable() {
+        let error = business(PgTransactionError::Persistence(PersistenceError::new(
+            "BENEFITS_TEST_PERSISTENCE",
+        )));
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "BENEFITS_UNAVAILABLE");
+    }
+
+    #[test]
+    fn executed_read_access_requires_records_read() {
+        use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
+        let access = BenefitsService::<FixedClock>::access();
+        assert!(matches!(
+            &access.permission,
+            WorkPermissionRequirement::Exact(permission) if permission == "records.read"
+        ));
+        assert_eq!(access.module.as_deref(), Some("benefits"));
+        assert_eq!(access.destination, "benefits");
+        assert!(access.api);
+    }
+
+    #[test]
+    fn configuration_keeps_company_scope() {
+        let configuration = BenefitsConfiguration::new(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("company-1").unwrap(),
+        );
+        assert_eq!(configuration.company().as_str(), "company-1");
+    }
+
+    #[tokio::test]
+    async fn input_rejects_foreign_company_from_executed_read() {
+        let service = service();
+        let filter = service.input(|| {
+            Ok(HoldingWorkspaceRequest {
+                company_id: CompanyId::new("company-2").unwrap(),
+                branch_slug: None,
+                department_slug: None,
+                expected: None,
+                mutation: false,
+            })
+        });
+        let error = filter().unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "BENEFITS_SCOPE_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn input_forces_executed_read_to_non_mutation() {
+        let service = service();
+        let filter = service.input(|| {
+            Ok(HoldingWorkspaceRequest {
+                company_id: CompanyId::new("company-1").unwrap(),
+                branch_slug: None,
+                department_slug: None,
+                expected: None,
+                mutation: true,
+            })
+        });
+        let request = filter().unwrap();
+        assert!(!request.mutation);
+        assert_eq!(request.company_id.as_str(), "company-1");
+    }
+
+    #[tokio::test]
+    async fn backend_context_unknown_host_stays_not_found() {
+        let backend = BenefitsBackend::new(
+            Arc::new(policy()),
+            Arc::new(NoSlugs),
+            Arc::new(service()),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("host"),
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        let error = match backend.context(&headers) {
+            Ok(_) => panic!("unknown host must stay not found"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, FailureKind::NotFound);
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn people_snapshot_serves_worker_and_filtered_names() {
+        let company = CompanyId::new("company-1").unwrap();
+        let mut people = BenefitsPeopleSnapshot {
+            worker: Some(BenefitsWorker {
+                person_id: "person-1".into(),
+                engagement_id: "engagement-1".into(),
+            }),
+            names: vec![
+                ("person-1".into(), "One".into()),
+                ("person-2".into(), "Two".into()),
+            ],
+        };
+        let worker = people.worker(&company, "user-1").await.unwrap().unwrap();
+        assert_eq!(worker.person_id, "person-1");
+        assert_eq!(worker.engagement_id, "engagement-1");
+        let names = people
+            .employee_names(&company, &["person-2".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(names, vec![("person-2".to_owned(), "Two".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn entitlement_snapshot_passes_through_package_facts() {
+        let company = CompanyId::new("company-1").unwrap();
+        let mut entitlement = BenefitsEntitlementSnapshot(BenefitsEntitlement {
+            enforced: true,
+            history_allowed: true,
+            new_work: false,
+            settle_existing: true,
+            revision: "revision-1".into(),
+        });
+        let read = entitlement.entitlement(company.as_str()).await.unwrap();
+        assert!(read.enforced);
+        assert!(read.history_allowed);
+        assert!(!read.new_work);
+        assert!(read.settle_existing);
+        assert_eq!(read.revision, "revision-1");
     }
 }

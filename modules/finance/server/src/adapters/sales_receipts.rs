@@ -202,7 +202,7 @@ SELECT CASE WHEN $5::boolean THEN to_jsonb(receipt)::text END AS image, EXISTS (
       AND NOT EXISTS(SELECT 1 FROM finance_journal_lines line LEFT JOIN finance_journal_lines mirror ON mirror.journal_id=correction.id AND mirror.ordinal=line.ordinal WHERE line.journal_id=original.id AND (mirror.id IS NULL OR mirror.account_id<>line.account_id OR (mirror.debit_minor,mirror.credit_minor,mirror.base_debit_minor,mirror.base_credit_minor,mirror.dimension_json) IS DISTINCT FROM (line.credit_minor,line.debit_minor,line.base_credit_minor,line.base_debit_minor,line.dimension_json)))
       AND NOT EXISTS(SELECT 1 FROM finance_book_postings original_book LEFT JOIN finance_book_postings correction_book ON correction_book.primary_journal_id=correction.id AND correction_book.rule_id=original_book.rule_id AND correction_book.company_id=payment.company_id
       LEFT JOIN finance_journals original_secondary ON original_secondary.id=original_book.secondary_journal_id LEFT JOIN finance_journals correction_secondary ON correction_secondary.id=correction_book.secondary_journal_id
-      LEFT JOIN finance_book_rules rule ON rule.id=original_book.rule_id WHERE original_book.primary_journal_id=original.id AND (original_book.company_id<>payment.company_id OR correction_book.secondary_journal_id IS NULL OR original_secondary.company_id IS DISTINCT FROM payment.company_id OR original_secondary.chart_id IS DISTINCT FROM correction_secondary.chart_id OR original_secondary.source_type IS DISTINCT FROM 'book_projection' OR original_secondary.source_id IS DISTINCT FROM original.id OR original_secondary.status IS DISTINCT FROM 'reversed' OR original_secondary.reversed_by IS DISTINCT FROM original.reversed_by OR original_secondary.reversed_at IS DISTINCT FROM original.reversed_at OR correction_secondary.source_type IS DISTINCT FROM 'book_projection' OR correction_secondary.source_id IS DISTINCT FROM correction.id OR correction_secondary.status IS DISTINCT FROM 'posted' OR rule.status IS DISTINCT FROM 'approved' OR rule.company_id IS DISTINCT FROM payment.company_id OR rule.primary_chart_id IS DISTINCT FROM original.chart_id OR rule.secondary_chart_id IS DISTINCT FROM original_secondary.chart_id OR rule.prepared_by IS NOT DISTINCT FROM rule.reviewed_by
+      LEFT JOIN finance_book_rules rule ON rule.id=original_book.rule_id WHERE original_book.primary_journal_id=original.id AND (original_book.company_id<>payment.company_id OR correction_book.secondary_journal_id IS NULL OR original_secondary.company_id IS DISTINCT FROM payment.company_id OR original_secondary.chart_id IS DISTINCT FROM correction_secondary.chart_id OR original_secondary.source_type IS DISTINCT FROM 'book_projection' OR original_secondary.source_id IS DISTINCT FROM original.id OR original_secondary.status IS DISTINCT FROM 'reversed' OR original_secondary.reversed_by IS DISTINCT FROM original.reversed_by OR original_secondary.reversed_at IS DISTINCT FROM original.reversed_at OR correction_secondary.company_id IS DISTINCT FROM payment.company_id OR correction_secondary.source_type IS DISTINCT FROM 'book_projection' OR correction_secondary.source_id IS DISTINCT FROM correction.id OR correction_secondary.status IS DISTINCT FROM 'posted' OR rule.status IS DISTINCT FROM 'approved' OR rule.company_id IS DISTINCT FROM payment.company_id OR rule.primary_chart_id IS DISTINCT FROM original.chart_id OR rule.secondary_chart_id IS DISTINCT FROM original_secondary.chart_id OR rule.prepared_by IS NOT DISTINCT FROM rule.reviewed_by
       OR ((SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=original_secondary.id))<>((SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=correction_secondary.id))
       OR EXISTS(SELECT 1 FROM finance_journal_lines line LEFT JOIN finance_journal_lines mirror ON mirror.journal_id=correction_secondary.id AND mirror.ordinal=line.ordinal LEFT JOIN finance_book_account_mappings mapping ON mapping.rule_id=rule.id AND mapping.primary_account_id=(SELECT account_id FROM finance_journal_lines primary_line WHERE primary_line.journal_id=original.id AND primary_line.ordinal=line.ordinal)
       WHERE line.journal_id=original_secondary.id AND (mirror.id IS NULL OR mirror.account_id<>line.account_id OR mapping.secondary_account_id IS DISTINCT FROM line.account_id OR (mirror.debit_minor,mirror.credit_minor,mirror.base_debit_minor,mirror.base_credit_minor) IS DISTINCT FROM (line.credit_minor,line.debit_minor,line.base_credit_minor,line.base_debit_minor)))))
@@ -294,14 +294,15 @@ fn render_receipt(snapshot: &Value) -> Result<String, Error> {
     ))
 }
 
-const RECEIPT_SCOPE: &str = "($3::text IS NULL AND $4::text IS NULL) OR (\
-    EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=r.payment_id) \
-    AND NOT EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id \
-      WHERE a.payment_id=r.payment_id AND NOT (\
+const RECEIPT_SCOPE: &str = "NOT EXISTS(SELECT 1 FROM finance_allocations mixed WHERE mixed.payment_id=r.payment_id AND (mixed.company_id<>r.company_id OR (mixed.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices linked WHERE linked.id=mixed.invoice_id AND linked.company_id=r.company_id)))) \
+    AND (($3::text IS NULL AND $4::text IS NULL) OR (\
+    EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=r.payment_id AND a.company_id=r.company_id) \
+    AND NOT EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=r.company_id \
+      WHERE a.payment_id=r.payment_id AND a.company_id=r.company_id AND NOT (\
         EXISTS(SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
-          WHERE f.invoice_id=i.id AND o.company_id=i.company_id \
+          WHERE f.invoice_id=i.id AND o.company_id=i.company_id AND o.kind='sales' \
             AND ($3::text IS NULL OR o.branch_id=$3) \
-            AND ($4::text IS NULL OR o.department_id=$4)))))";
+            AND ($4::text IS NULL OR o.department_id=$4))))))";
 
 pub async fn read_customer_receipt(
     c: &mut PgConnection,
@@ -399,6 +400,29 @@ pub async fn export_customer_receipt(
     }))
 }
 
+fn replay_bound(
+    operation: &str,
+    actor_id: &str,
+    record_id: &str,
+    authority_json: &str,
+    actor: &SalesInvoiceCommandActor,
+    expected_operation: &str,
+    payment_id: &str,
+) -> bool {
+    if operation != expected_operation
+        || actor_id != actor.user_id
+        || record_id != payment_id
+    {
+        return false;
+    }
+    let Ok(authority) = serde_json::from_str::<Value>(authority_json) else {
+        return false;
+    };
+    let text = |key: &str| authority.get(key).and_then(Value::as_str);
+    text("companyId") == Some(actor.company_id.as_str())
+        && text("assignmentId") == Some(actor.assignment_id.as_str())
+}
+
 pub async fn issue_customer_receipt(
     c: &mut PgConnection,
     actor: &SalesInvoiceCommandActor,
@@ -408,7 +432,7 @@ pub async fn issue_customer_receipt(
 ) -> Result<SalesReceiptIssueResult, Error> {
     serializable(c).await?;
     if payment_id.is_empty()
-        || payment_id.len() > 200
+        || payment_id.chars().count() > 200
         || actor.company_id.is_empty()
         || actor.user_id.is_empty()
         || actor.assignment_id.is_empty()
@@ -422,10 +446,16 @@ pub async fn issue_customer_receipt(
         )
         .into());
     }
-    let field_owned: bool = sqlx::query_scalar("SELECT erpx_finance_field_payment_owned($1)")
-        .bind(payment_id)
-        .fetch_one(&mut *c)
-        .await?;
+    let field_owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM finance_payments p WHERE p.id=$1 AND p.company_id=$2 \
+         AND erpx_finance_field_payment_owned(p.id)) \
+         OR EXISTS(SELECT 1 FROM finance_customer_receipts r WHERE r.payment_id=$1 AND r.company_id=$2 \
+         AND erpx_finance_field_payment_owned(r.payment_id))",
+    )
+    .bind(payment_id)
+    .bind(&actor.company_id)
+    .fetch_one(&mut *c)
+    .await?;
     if field_owned {
         return Err(BusinessError::new(
             FailureKind::Unavailable,
@@ -442,14 +472,24 @@ pub async fn issue_customer_receipt(
     let request_hash = fingerprint(actor, operation, payment_id, &input_json);
     let authority = authority_json(actor);
     let existing = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
+        "SELECT operation,actor_id,record_id,authority_json,request_hash,result_json \
+         FROM command_receipts WHERE command_id=$1 FOR UPDATE",
     )
     .bind(command.as_str())
     .fetch_optional(&mut *c)
     .await?;
     if let Some(row) = existing {
         let saved: String = row.try_get("request_hash")?;
-        if saved != request_hash {
+        let bound = replay_bound(
+            &row.try_get::<String, _>("operation")?,
+            &row.try_get::<String, _>("actor_id")?,
+            &row.try_get::<String, _>("record_id")?,
+            &row.try_get::<String, _>("authority_json")?,
+            actor,
+            operation,
+            payment_id,
+        );
+        if saved != request_hash || !bound {
             return Err(BusinessError::new(
                 FailureKind::Conflict,
                 "IDEMPOTENCY_CONFLICT",
@@ -490,10 +530,11 @@ pub async fn issue_customer_receipt(
         "SELECT p.id,p.payment_number,p.payment_date,p.currency,p.amount_minor,p.version,p.journal_id,\
          party.name customer_name,party.code customer_code \
          FROM finance_payments p \
-         JOIN finance_journals j ON j.id=p.journal_id \
-         JOIN finance_parties party ON party.id=p.party_id \
+         JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
+         JOIN finance_parties party ON party.id=p.party_id AND party.company_id=p.company_id \
          WHERE p.id=$1 AND p.company_id=$2 AND p.kind='receipt' AND p.status='settled' \
            AND j.status='posted' AND NOT erpx_finance_field_payment_owned(p.id) \
+           AND NOT EXISTS(SELECT 1 FROM finance_allocations mixed WHERE mixed.payment_id=p.id AND (mixed.company_id<>p.company_id OR (mixed.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices linked WHERE linked.id=mixed.invoice_id AND linked.company_id=p.company_id)))) \
          FOR UPDATE OF p",
     )
     .bind(payment_id)
@@ -541,7 +582,7 @@ pub async fn issue_customer_receipt(
     let customer_code: String = payment.try_get("customer_code")?;
     let allocations = sqlx::query(
         "SELECT i.id invoice_id,i.invoice_number,a.amount_minor \
-         FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id \
+         FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=a.company_id \
          WHERE a.payment_id=$1 AND a.company_id=$2 ORDER BY a.created_at,a.id",
     )
     .bind(payment_id)
@@ -630,4 +671,73 @@ pub async fn issue_customer_receipt(
     )
     .await?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor() -> SalesInvoiceCommandActor {
+        SalesInvoiceCommandActor {
+            user_id: "user-1".into(),
+            assignment_id: "assign-1".into(),
+            role: "finance".into(),
+            session_id: "session-1".into(),
+            revision: 1,
+            assignment_version: 1,
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            scope_kind: "company".into(),
+            scope_node_id: "company-1".into(),
+            iam_json: "{}".into(),
+        }
+    }
+
+    fn authority(company: &str, assignment: &str) -> String {
+        json!({"companyId": company, "assignmentId": assignment}).to_string()
+    }
+
+    #[test]
+    fn replay_bound_accepts_same_tenant_actor_operation_and_record() {
+        assert!(replay_bound(
+            "finance.customer-receipt.issue",
+            "user-1",
+            "pay-1",
+            &authority("company-1", "assign-1"),
+            &actor(),
+            "finance.customer-receipt.issue",
+            "pay-1",
+        ));
+    }
+
+    #[test]
+    fn replay_bound_rejects_mismatched_binding_or_legacy_authority() {
+        let actor = actor();
+        let good = authority("company-1", "assign-1");
+        let op = "finance.customer-receipt.issue";
+        assert!(!replay_bound("finance.other", "user-1", "pay-1", &good, &actor, op, "pay-1"));
+        assert!(!replay_bound(op, "user-2", "pay-1", &good, &actor, op, "pay-1"));
+        assert!(!replay_bound(op, "user-1", "pay-2", &good, &actor, op, "pay-1"));
+        assert!(!replay_bound(
+            op,
+            "user-1",
+            "pay-1",
+            &authority("company-2", "assign-1"),
+            &actor,
+            op,
+            "pay-1"
+        ));
+        assert!(!replay_bound(
+            op,
+            "user-1",
+            "pay-1",
+            &authority("company-1", "assign-2"),
+            &actor,
+            op,
+            "pay-1"
+        ));
+        assert!(!replay_bound(op, "user-1", "pay-1", "{}", &actor, op, "pay-1"));
+        assert!(!replay_bound(op, "user-1", "pay-1", "not-json", &actor, op, "pay-1"));
+    }
 }

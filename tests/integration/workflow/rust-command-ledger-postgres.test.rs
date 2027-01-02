@@ -9,7 +9,7 @@ use erpx_platform_runtime_server::public::postgres::{
     load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, IdentifierSource, RecordId, TimestampMillis,
+    BusinessError, Clock, CompanyId, FailureKind, IdentifierSource, RecordId, TimestampMillis,
 };
 use erpx_workflow_server::public::commands::*;
 use sqlx::{Connection, PgConnection};
@@ -186,12 +186,75 @@ async fn receipt_effect_audit_and_outbox_commit_once_and_replay_requires_current
         assert!(replay.replayed);
         assert_eq!(first.result, replay.result);
         assert!(matches!(
-            execute(&pool, r#"{"amount":2}"#, false, false).await,
-            Err(Error::Business(_))
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), |c| Box::pin(async move {
+                    PgCommandLedger::new(
+                        CompanyId::new("company").unwrap(),
+                        c,
+                        &mut Authority { deny: false },
+                        &Time,
+                        &mut Ids,
+                    )
+                    .execute(&command(r#"{"amount":2}"#), &mut Unpreparable)
+                    .await
+                }))
+                .await,
+            Err(Error::Business(ref e))
+                if e.code == "IDEMPOTENCY_CONFLICT" && e.kind == FailureKind::Conflict
         ));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
+        assert!(matches!(
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), |c| Box::pin(async move {
+                    let mut foreign = actor();
+                    foreign.company_id = CompanyId::new("foreign-company").unwrap();
+                    let mut authority = ReplayAuthority {
+                        actor: foreign,
+                        guard: None,
+                    };
+                    PgCommandLedger::new(
+                        CompanyId::new("foreign-company").unwrap(),
+                        c,
+                        &mut authority,
+                        &Time,
+                        &mut Ids,
+                    )
+                    .execute(&command(r#"{"amount":1}"#), &mut Unpreparable)
+                    .await
+                }))
+                .await,
+            Err(Error::Business(ref e))
+                if e.code == "IDEMPOTENCY_CONFLICT" && e.kind == FailureKind::Conflict
+        ));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
         assert!(matches!(
             execute(&pool, r#"{"amount":1}"#, true, false).await,
-            Err(Error::Business(_))
+            Err(Error::Business(ref e)) if e.code == "TEST_CURRENT_AUTHORITY_DENIED"
+        ));
+        assert_eq!(counts(&pool).await, (1, 1, 1, 1));
+        assert!(matches!(
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), |c| Box::pin(async move {
+                    let mut foreign = actor();
+                    foreign.user_id =
+                        erpx_platform_shared_server::public::UserId::new("foreign-user").unwrap();
+                    let mut authority = ReplayAuthority {
+                        actor: foreign,
+                        guard: None,
+                    };
+                    PgCommandLedger::new(
+                        CompanyId::new("company").unwrap(),
+                        c,
+                        &mut authority,
+                        &Time,
+                        &mut Ids,
+                    )
+                    .execute(&command(r#"{"amount":1}"#), &mut Unpreparable)
+                    .await
+                }))
+                .await,
+            Err(Error::Business(ref e))
+                if e.code == "IDEMPOTENCY_CONFLICT" && e.kind == FailureKind::Conflict
         ));
         assert_eq!(counts(&pool).await, (1, 1, 1, 1));
         let payload: String = sqlx::query_scalar("SELECT payload_json FROM outbox_events")
@@ -1228,7 +1291,7 @@ if(!match)throw Error('QUALITY_SCRAP_TS_JOIN_CHANGED');process.stdout.write(matc
         sqlx::query("SAVEPOINT receipt_shadow").execute(&mut *tx).await.unwrap();sqlx::query("CREATE TEMP TABLE command_receipts(command_id text)").execute(&mut *tx).await.unwrap();assert!(source.require_current(&mut tx).await.is_err());sqlx::query("ROLLBACK TO SAVEPOINT receipt_shadow").execute(&mut *tx).await.unwrap();
         sqlx::query("SAVEPOINT receipt_bad_json").execute(&mut *tx).await.unwrap();
         let inserted=sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES('malformed','quality.hold.disposition.scrap','maker','hash','hold','{bad','{\"companyId\":\"company\"}',1)").execute(&mut *tx).await;
-        if inserted.is_ok() {let bad_count=RecordId::new("quality-scrap-malformed").unwrap();let bad=QualityScrapRequestReceiptScope {command_id:"malformed",company:&company,hold_id:&hold,count_id:&bad_count,actor:&actor};assert!(inspect_quality_scrap_request_receipt(&mut tx,bad).await.is_err());} else {assert_eq!(inserted.unwrap_err().as_database_error().and_then(|e|e.code()).as_deref(),Some("22P02"));}
+        match inserted {Ok(_)=>{let bad_count=RecordId::new("quality-scrap-malformed").unwrap();let bad=QualityScrapRequestReceiptScope {command_id:"malformed",company:&company,hold_id:&hold,count_id:&bad_count,actor:&actor};assert!(inspect_quality_scrap_request_receipt(&mut tx,bad).await.is_err());}Err(error)=>{assert_eq!(error.as_database_error().and_then(|e|e.code()).as_deref(),Some("22P02"));}}
         sqlx::query("ROLLBACK TO SAVEPOINT receipt_bad_json").execute(&mut *tx).await.unwrap();
         sqlx::query("SAVEPOINT receipt_oversized").execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES('large','quality.hold.disposition.scrap','maker','hash','hold',jsonb_build_object('countId','quality-scrap-large','blob',repeat('x',2097153))::text,'{\"companyId\":\"company\"}',1)").execute(&mut *tx).await.unwrap();
@@ -1249,4 +1312,358 @@ if(!match)throw Error('QUALITY_SCRAP_TS_JOIN_CHANGED');process.stdout.write(matc
         sqlx::query("INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,authority_json,created_at) VALUES('owned-write','quality.hold.disposition.scrap','maker','hash','hold','{}','{\"companyId\":\"company\"}',1)").execute(&mut *writer).await.unwrap();writer.rollback().await.unwrap();
         let mut saved=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *saved).await.unwrap();sqlx::query("SAVEPOINT before_receipt_lock").execute(&mut *saved).await.unwrap();lock_quality_scrap_request_receipts(&mut saved).await.unwrap();let held=inspect_quality_scrap_request_receipt(&mut saved,scope).await.unwrap().unwrap();sqlx::query("ROLLBACK TO SAVEPOINT before_receipt_lock").execute(&mut *saved).await.unwrap();assert!(held.require_current(&mut saved).await.is_err());saved.rollback().await.unwrap();
     }).await;
+}
+fn guard_proof_command(
+    key: &str,
+    step: &str,
+    binds: Vec<serde_json::Value>,
+    identifier: &str,
+) -> erpx_workflow_server::public::native_command::NativeCommand {
+    use erpx_workflow_server::public::native_command::{NativeCommand, NativeReceipt};
+    use erpx_workflow_server::public::workflow_wave3::WF_NATIVE_COMMAND_ASSERTIONS_3;
+    let mut values = vec![serde_json::json!(key), serde_json::json!(step)];
+    values.extend(binds);
+    values.push(serde_json::json!(identifier));
+    let mut command = NativeCommand {
+        kind: WF_NATIVE_COMMAND_ASSERTIONS_3.to_owned(),
+        values,
+        now: 100,
+        receipt: None,
+        statements: vec![],
+    };
+    let input = CommandJson::parse(
+        &serde_json::json!({
+            "kind": command.kind,
+            "values": command.values,
+            "statements": command.statements,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let digest = command_fingerprint(
+        &actor(),
+        "inventory.transit.guard-test",
+        "guard-test-record",
+        &input,
+    )
+    .unwrap();
+    command.receipt = Some(NativeReceipt {
+        operation: "inventory.transit.guard-test".to_owned(),
+        record_id: "guard-test-record".to_owned(),
+        request_hash: digest,
+        result: serde_json::json!({"guard": "transit-test"}),
+        authority: serde_json::json!({}),
+        version: 1,
+    });
+    command
+}
+async fn guard_proof_run(
+    pool: &DatabasePool,
+    command: erpx_workflow_server::public::native_command::NativeCommand,
+    key: &str,
+    step: &str,
+) -> Result<i64, Error> {
+    use erpx_workflow_server::public::native_command::execute_native_command;
+    let key = key.to_owned();
+    let step = step.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |c| {
+            let command = command.clone();
+            let key = key.clone();
+            let step = step.clone();
+            Box::pin(async move {
+                let proof_actor = actor();
+                execute_native_command(c, &command, &key, &proof_actor, 100).await?;
+                let ok: i64 = sqlx::query_scalar(
+                    "SELECT ok FROM command_assertions WHERE command_id=$1 AND step=$2",
+                )
+                .bind(&key)
+                .bind(&step)
+                .fetch_one(&mut *c)
+                .await?;
+                Ok(ok)
+            })
+        })
+        .await
+}
+async fn guard_proof_baselines(pool: &DatabasePool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM command_assertion_baselines")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+async fn guard_proof_seed(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES('company','company','guard-company','Guard Company',NULL,'company',NULL,'active',1);\
+INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES('guard-branch-1','branch','guard-branch','Guard Branch',NULL,'company',NULL,'active',1);\
+INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status,version) VALUES('guard-wh-src','company','guard-branch-1','GSRC','Guard Source','active',1),('guard-wh-tgt','company','guard-branch-1','GTGT','Guard Target','active',1);\
+INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) VALUES('guard-prod-1','company','G1','Guard One','each',0,0,'active',1),('guard-prod-2','company','G2','Guard Two','each',0,0,'active',1);\
+INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,submitted_at,posted_at,created_at,updated_at,delivery_mode,arrival_due_date) VALUES('guard-transfer-1','company','guard-wh-src','guard-wh-tgt','guard-branch-1','guard-branch-1',1,1,'GT-001','2025-01-05','Guard transit proof','posted',1,0,'user','user','guard-approver',100,100,100,100,'transit','2025-01-20');\
+INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,dispatched_by,dispatch_date,tracking_reference,version,created_at,updated_at) VALUES('guard-transit-1','guard-transfer-1','company','guard-wh-src','guard-wh-tgt','guard-branch-1','guard-branch-1','awaiting_dispatch','2025-01-20','THB','guard-chart-1','guard-inv-account','user','guard-approver',NULL,NULL,NULL,1,100,100);\
+INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,lot_code,serial_number,manufactured_date,expiry_date,status,created_by,created_at) VALUES('guard-lot-1','company','guard-prod-1','lot','GLOT1',NULL,NULL,NULL,'active','user',100);\
+INSERT INTO inventory_lot_balances(lot_id,warehouse_id,quantity_milli,value_minor,version) VALUES('guard-lot-1','guard-wh-src',1000,500,1);\
+INSERT INTO inventory_transfer_moves(id,transfer_id,warehouse_id,product_id,quantity_milli,value_minor,movement_date,created_at) VALUES('guard-move-1','guard-transfer-1','guard-wh-src','guard-prod-1',1000,500,'2025-01-10',100);\
+INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,movement_date,evidence,actor_id,reviewed_version,proposal_id,journal_id,created_at) VALUES('guard-event-p1','guard-transit-1',NULL,'loss_requested',0,0,'2025-01-12','guard','user',1,NULL,NULL,100),('guard-event-p2','guard-transit-1',NULL,'loss_requested',0,0,'2025-01-12','guard','user',1,NULL,NULL,100),('guard-event-r2','guard-transit-1',NULL,'loss_approved',0,0,'2025-01-12','guard','user',1,'guard-event-p2',NULL,100);\
+INSERT INTO finance_periods(id,company_id,name,start_date,end_date,state,close_version,closed_by,closed_at,created_at,close_started_by) VALUES('guard-period-1','company','Guard Jan','2025-01-01','2025-01-31','open',0,NULL,NULL,100,NULL),('guard-period-2','company','Guard Jan overlap','2025-01-15','2025-02-15','open',0,NULL,NULL,100,NULL);\
+INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('guard-chart-1','company','Guard Chart','THB','user',100,100);\
+INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,parent_id,currency,is_control,status,version,created_at,updated_at) VALUES('guard-loss-account','guard-chart-1','company','GL1','Guard Loss','expense',NULL,'THB',0,'active',1,100,100);",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn transit_guard_assertions_execute_transactionally_on_postgres() {
+    use erpx_workflow_server::public::native_command::execute_native_command;
+    fixture::with_database(3, |pool| async move {
+        setup(&pool).await;
+        guard_proof_seed(&pool).await;
+        assert_eq!(guard_proof_baselines(&pool).await, 0);
+        let cases: Vec<(
+            &str,
+            &str,
+            Vec<serde_json::Value>,
+            Vec<serde_json::Value>,
+        )> = vec![
+            (
+                "transit-version",
+                "inventory.inventory_rd_transit_version_guard",
+                vec![
+                    serde_json::json!("guard-transit-1"),
+                    serde_json::json!("company"),
+                    serde_json::json!(1),
+                    serde_json::json!("awaiting_dispatch"),
+                ],
+                vec![
+                    serde_json::json!("guard-transit-1"),
+                    serde_json::json!("company"),
+                    serde_json::json!(2),
+                    serde_json::json!("awaiting_dispatch"),
+                ],
+            ),
+            (
+                "transit-approved-source",
+                "inventory.inventory_rd_transit_approved_source_guard",
+                vec![
+                    serde_json::json!("guard-transfer-1"),
+                    serde_json::json!("company"),
+                    serde_json::json!("guard-approver"),
+                ],
+                vec![
+                    serde_json::json!("guard-transfer-1"),
+                    serde_json::json!("company"),
+                    serde_json::json!("guard-approver-2"),
+                ],
+            ),
+            (
+                "transit-movement-date",
+                "inventory.inventory_rd_transit_movement_date_guard",
+                vec![
+                    serde_json::json!("guard-wh-src"),
+                    serde_json::json!("guard-prod-2"),
+                    serde_json::json!("2025-01-09"),
+                ],
+                vec![
+                    serde_json::json!("guard-wh-src"),
+                    serde_json::json!("guard-prod-1"),
+                    serde_json::json!("2025-01-09"),
+                ],
+            ),
+            (
+                "transit-dispatch-lot",
+                "inventory.inventory_rd_transit_dispatch_lot_guard",
+                vec![
+                    serde_json::json!("guard-lot-1"),
+                    serde_json::json!("guard-wh-src"),
+                    serde_json::json!(1000),
+                ],
+                vec![
+                    serde_json::json!("guard-lot-1"),
+                    serde_json::json!("guard-wh-src"),
+                    serde_json::json!(1001),
+                ],
+            ),
+            (
+                "transit-target-lot-version",
+                "inventory.inventory_rd_transit_target_lot_version_guard",
+                vec![
+                    serde_json::json!("guard-lot-1"),
+                    serde_json::json!("guard-wh-src"),
+                    serde_json::json!(1),
+                ],
+                vec![
+                    serde_json::json!("guard-lot-1"),
+                    serde_json::json!("guard-wh-src"),
+                    serde_json::json!(2),
+                ],
+            ),
+            (
+                "transit-target-lot-absent",
+                "inventory.inventory_rd_transit_target_lot_absent_guard",
+                vec![
+                    serde_json::json!("guard-lot-1"),
+                    serde_json::json!("guard-wh-tgt"),
+                ],
+                vec![
+                    serde_json::json!("guard-lot-1"),
+                    serde_json::json!("guard-wh-src"),
+                ],
+            ),
+            (
+                "transit-pending-loss",
+                "inventory.inventory_rd_transit_pending_loss_guard",
+                vec![serde_json::json!("guard-event-p1")],
+                vec![serde_json::json!("guard-event-p2")],
+            ),
+            (
+                "transit-open-period",
+                "finance.finance_rd_guard_transit_open_period",
+                vec![
+                    serde_json::json!("company"),
+                    serde_json::json!("2025-01-10"),
+                    serde_json::json!("2025-01-10"),
+                ],
+                vec![
+                    serde_json::json!("company"),
+                    serde_json::json!("2025-01-20"),
+                    serde_json::json!("2025-01-20"),
+                ],
+            ),
+            (
+                "transit-loss-account",
+                "finance.finance_rd_guard_transit_loss_account",
+                vec![
+                    serde_json::json!("guard-loss-account"),
+                    serde_json::json!("company"),
+                    serde_json::json!("guard-chart-1"),
+                ],
+                vec![
+                    serde_json::json!("guard-loss-account"),
+                    serde_json::json!("company"),
+                    serde_json::json!("guard-chart-2"),
+                ],
+            ),
+            (
+                "transit-loss-period",
+                "finance.finance_rd_guard_transit_loss_period",
+                vec![
+                    serde_json::json!("guard-period-1"),
+                    serde_json::json!("company"),
+                    serde_json::json!("2025-01-10"),
+                    serde_json::json!("2025-01-10"),
+                ],
+                vec![
+                    serde_json::json!("guard-period-1"),
+                    serde_json::json!("company"),
+                    serde_json::json!("2025-03-01"),
+                    serde_json::json!("2025-03-01"),
+                ],
+            ),
+        ];
+        let mut committed: i64 = 0;
+        for &(step, identifier, ref true_binds, ref false_binds) in &cases {
+            let true_key = format!("workflow:transit-guard:{step}:true");
+            let ok = guard_proof_run(
+                &pool,
+                guard_proof_command(&true_key, step, true_binds.clone(), identifier),
+                &true_key,
+                step,
+            )
+            .await
+            .unwrap();
+            assert_eq!(ok, 1, "satisfying binds must commit ok=1 for {identifier}");
+            committed += 1;
+            assert_eq!(counts(&pool).await, (committed, 0, committed, committed));
+            let false_key = format!("workflow:transit-guard:{step}:false");
+            let rejected = guard_proof_run(
+                &pool,
+                guard_proof_command(&false_key, step, false_binds.clone(), identifier),
+                &false_key,
+                step,
+            )
+            .await;
+            assert!(
+                matches!(rejected, Err(Error::Persistence(ref error)) if error.sql_state() == Some("23514")),
+                "violating binds must fail the guard check for {identifier}"
+            );
+            assert_eq!(counts(&pool).await, (committed, 0, committed, committed));
+            assert_eq!(guard_proof_baselines(&pool).await, 0);
+        }
+        let outside_key = "workflow:transit-guard:transit-open-period:outside".to_owned();
+        let outside = guard_proof_run(
+            &pool,
+            guard_proof_command(
+                &outside_key,
+                "transit-open-period",
+                vec![
+                    serde_json::json!("company"),
+                    serde_json::json!("2025-03-01"),
+                    serde_json::json!("2025-03-01"),
+                ],
+                "finance.finance_rd_guard_transit_open_period",
+            ),
+            &outside_key,
+            "transit-open-period",
+        )
+        .await;
+        assert!(
+            matches!(outside, Err(Error::Persistence(ref error)) if error.sql_state() == Some("23514")),
+            "zero covering open periods must fail the exactly-one guard"
+        );
+        assert_eq!(counts(&pool).await, (committed, 0, committed, committed));
+        let foreign_key = "workflow:transit-guard:foreign-company".to_owned();
+        let foreign = guard_proof_run(
+            &pool,
+            guard_proof_command(
+                &foreign_key,
+                "transit-version",
+                vec![
+                    serde_json::json!("guard-transit-1"),
+                    serde_json::json!("foreign-company"),
+                    serde_json::json!(1),
+                    serde_json::json!("awaiting_dispatch"),
+                ],
+                "inventory.inventory_rd_transit_version_guard",
+            ),
+            &foreign_key,
+            "transit-version",
+        )
+        .await;
+        assert!(
+            matches!(foreign, Err(Error::Business(ref error)) if error.code == "WORKFLOW_NATIVE_TENANT_MISMATCH"),
+            "a company bind outside the actor company must be refused before execution"
+        );
+        assert_eq!(counts(&pool).await, (committed, 0, committed, committed));
+        let rollback_key = "workflow:transit-guard:rollback".to_owned();
+        let rollback_command = guard_proof_command(
+            &rollback_key,
+            "transit-version",
+            vec![
+                serde_json::json!("guard-transit-1"),
+                serde_json::json!("company"),
+                serde_json::json!(1),
+                serde_json::json!("awaiting_dispatch"),
+            ],
+            "inventory.inventory_rd_transit_version_guard",
+        );
+        let rolled: Result<i64, Error> = PgUnitOfWork::new(pool.clone())
+            .run(TransactionOptions::default(), move |c| {
+                let command = rollback_command.clone();
+                let key = rollback_key.clone();
+                Box::pin(async move {
+                    let proof_actor = actor();
+                    execute_native_command(c, &command, &key, &proof_actor, 100).await?;
+                    Err(BusinessError::invalid(
+                        "TEST_GUARD_ROLLBACK",
+                        "Synthetic guard rollback.",
+                    )
+                    .into())
+                })
+            })
+            .await;
+        assert!(matches!(rolled, Err(Error::Business(_))));
+        assert_eq!(counts(&pool).await, (committed, 0, committed, committed));
+        assert_eq!(guard_proof_baselines(&pool).await, 0);
+    })
+    .await;
 }

@@ -28,7 +28,7 @@ pub fn witness_image_required() -> BusinessError {
 }
 
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= MAX_ID
+    !value.is_empty() && value.chars().count() <= MAX_ID
 }
 
 /// The five authority facts the witness binds. The remaining `WorkContext`
@@ -55,7 +55,7 @@ impl PrivateFileDenialActor {
         if !valid_id(&self.company_id)
             || !valid_id(&self.user_id)
             || !valid_id(&self.assignment_id)
-            || self.role.len() > MAX_ID
+            || self.role.chars().count() > MAX_ID
             || self
                 .session_id
                 .as_deref()

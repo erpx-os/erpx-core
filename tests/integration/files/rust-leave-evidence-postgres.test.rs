@@ -244,6 +244,35 @@ async fn refuses_foreign_company_and_unknown_set() {
 }
 
 #[tokio::test]
+async fn tenant_mismatch_cannot_reuse_bound_leave_evidence_receipt() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        bind(&pool, &input(&["set-1"])).await.unwrap();
+        let mut foreign = input(&["set-1"]);
+        foreign.company_id = "foreign".into();
+        let error = bind(&pool, &foreign).await.err().unwrap();
+        assert_eq!(code(&error), "ATTACHMENT_SET_NOT_FOUND");
+        assert_eq!(set_state(&pool, "set-1").await, "bound");
+        let command: String = sqlx::query_scalar(
+            "SELECT bound_command_id FROM attachment_sets WHERE id='set-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(command, "leave-command-1");
+        let foreign_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM attachment_events \
+             WHERE action='set.bound' AND company_id='foreign'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_events, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn refuses_more_than_twenty_sets_and_empty_selection() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;

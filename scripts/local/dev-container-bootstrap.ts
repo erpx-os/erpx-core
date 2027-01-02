@@ -1,5 +1,5 @@
 /** Bootstrap only the keyed, disposable contributor container; never an operator workspace. */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
@@ -10,7 +10,13 @@ const config = `${data}/config`;
 const lease = '/run/erpx-secrets/workspace-key';
 if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || process.platform !== 'linux' || process.getuid?.() !== 0 || !existsSync('/.dockerenv') || resolve(process.cwd()) !== root || !existsSync(`${root}/.git`)) throw new Error('ISOLATED_KEYED_WORKSPACE_REQUIRED');
 for (const name of readdirSync(root)) if ((name === '.env' || name.startsWith('.env.')) && name !== '.env.example') throw new Error('WORKSPACE_ENV_FILES_FORBIDDEN');
-for (const name of Object.keys(process.env)) if ((name.startsWith('ERPX_') && name !== 'ERPX_DEV_WORKSPACE_KEY') || name === 'DATABASE_URL' || name === 'BETTER_AUTH_SECRET') throw new Error('EXTERNAL_RUNTIME_ENVIRONMENT_FORBIDDEN');
+for (const name of Object.keys(process.env)) if ((name.startsWith('ERPX_') && name !== 'ERPX_DEV_WORKSPACE_KEY' && name !== 'ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG' && name !== 'ERPX_DEV_TARGETS') || name === 'DATABASE_URL' || name === 'BETTER_AUTH_SECRET') throw new Error('EXTERNAL_RUNTIME_ENVIRONMENT_FORBIDDEN');
+let devTargets: ReturnType<typeof import('./dev-container-native').parseDevTargets> | undefined;
+if (process.env.ERPX_DEV_TARGETS !== undefined) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(process.env.ERPX_DEV_TARGETS); } catch { throw new Error('NATIVE_DEV_TARGET_INVALID'); }
+  devTargets = (await import('./dev-container-native')).parseDevTargets(parsed);
+}
 if (Bun.version !== '1.4.3' || (await Bun.$`/usr/local/bin/node --version`.text()).trim() !== 'v26.11.1') throw new Error('PINNED_TOOLCHAIN_REQUIRED');
 const hasLease = existsSync(lease);
 if (hasLease && (readFileSync(lease, 'utf8').trim() !== key || (statSync(lease).mode & 0o077) !== 0)) throw new Error('WORKSPACE_LEASE_MISMATCH');
@@ -88,27 +94,138 @@ if (existing) {
 }
 if (nativeState) nativeState = await (await import('./dev-container-native')).prepareNativeLeases(config, key, phase.sourceId, admin.href);
 const env: Record<string, string> = { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', HOME: '/root', ERPX_NODE_BIN: '/usr/local/bin/node', ERPX_BUN_BIN: '/usr/local/bin/bun', ERPX_ENVIRONMENT: 'local', ERPX_DATA_DIR: data, ERPX_DATABASE_MANIFEST: `${config}/databases.json`, ERPX_PUBLIC_ORIGIN: 'http://localhost:3100', ERPX_DEV_WORKSPACE_KEY: key };
+if (process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG !== undefined) env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG = process.env.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG;
 const authSecretPath = `${config}/bootstrap-auth-secret`;
 if (existing && !existsSync(authSecretPath)) throw new Error('EXISTING_AUTH_SECRET_REQUIRED');
 if (!existing) {
   const { provision } = await import('./provision');
-  await provision({ adminUrl: admin.href, dataDir: data, prefix: 'erpx_dev', beta: false });
+  await provision({ adminUrl: admin.href, dataDir: data, prefix: 'erpx_dev', beta: false, slots: ['h001', 'h002', 'h003'] });
   writeFileSync(authSecretPath, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
 }
 const authSecret = readFileSync(authSecretPath, 'utf8').trim();
 if (!/^[a-f0-9]{64}$/.test(authSecret) || (statSync(authSecretPath).mode & 0o077) !== 0) throw new Error('INVALID_AUTH_SECRET');
 env.BETTER_AUTH_SECRET = authSecret;
-async function run(args: string[]) {
-  const child = Bun.spawn(args, { cwd: root, env, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
+const legalTools = { pdftotext: '/usr/bin/pdftotext', pdfinfo: '/usr/bin/pdfinfo', pdftoppm: '/usr/bin/pdftoppm', tesseract: '/usr/bin/tesseract', tessdata: '/usr/share/tesseract-ocr/5/tessdata', languages: 'eng' };
+for (const tool of [legalTools.pdftotext, legalTools.pdfinfo, legalTools.pdftoppm, legalTools.tesseract, `${legalTools.tessdata}/eng.traineddata`]) if (!existsSync(tool) || !statSync(tool).isFile()) throw new Error('LEGAL_DISPATCH_TOOLS_UNAVAILABLE');
+const legalManifest = JSON.parse(readFileSync(`${config}/databases.json`, 'utf8')) as { databases: Record<string, string> };
+function legalUrl(binding: string) {
+  const raw = legalManifest.databases[binding];
+  if (!raw) throw new Error('LEGAL_DISPATCH_MANIFEST_INVALID');
+  const url = new URL(raw);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.hostname !== '127.0.0.1' || url.port !== '5432' || url.search || url.hash || !url.password) throw new Error('LEGAL_DISPATCH_MANIFEST_INVALID');
+  url.protocol = 'postgresql:';
+  return url.href;
+}
+const legalTmp = `${data}/legal-tmp`;
+mkdirSync(legalTmp, { recursive: true, mode: 0o700 });
+const legalHoldings = [['h001', 'acme', 'acme-co'], ['h002', 'northstar', 'northstar-co'], ['h003', 'erpx', 'erpx-dev']].map(([id, slug, company]) => {
+  const binding = id.toUpperCase();
+  const filesRoot = `${data}/files/${id}`;
+  mkdirSync(filesRoot, { recursive: true, mode: 0o700 });
+  return { holdingId: id, slug, host: `${id === 'h003' ? 'erpx-internal' : slug}.erpx.localhost:3443`, companyId: company, databaseUrl: legalUrl(`${binding}_DB`), filesRoot, writeBinding: `${binding}_DB`, readBinding: `${binding}_READ_DB`, filesBinding: `${binding}_FILES` };
+});
+const legalConfigPath = `${config}/legal-runtime.json`;
+writeFileSync(legalConfigPath, `${JSON.stringify({ version: 1, mode: 'runtime', environment: 'development', accountHost: 'account.erpx.localhost:3443', commercialMode: 'enforced', controlDatabaseUrl: legalUrl('CONTROL_DB'), temporaryRoot: legalTmp, documentBinary: process.execPath, pdfBinary: null, tools: legalTools, holdings: legalHoldings })}\n`, { mode: 0o600 });
+chmodSync(legalConfigPath, 0o600);
+async function dispatchReady(bin: string) {
+  try {
+    const child = Bun.spawn([bin], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+    const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    await child.exited;
+    return `${out}${err}`.includes('legal-destruction-dispatch');
+  } catch { return false; }
+}
+const dispatchBin = `${data}/bin/erpx-server`;
+if (!existsSync(dispatchBin) || !statSync(dispatchBin).isFile() || (statSync(dispatchBin).mode & 0o111) === 0 || !(await dispatchReady(dispatchBin))) {
+  mkdirSync(`${data}/bin`, { recursive: true, mode: 0o700 });
+  const build = Bun.spawn(['cargo', 'build', '--locked', '-j', '1', '-p', 'erpx-platform-composition', '--no-default-features', '--features', 'private-field-api,files-scan-worker,existing-business,legal-document-worker', '--bin', 'erpx-server'], { cwd: root, env: { PATH: '/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin', HOME: '/root', CARGO_HOME: '/usr/local/cargo', RUSTUP_HOME: '/usr/local/rustup', SCCACHE_DIR: '/sccache', RUSTC_WRAPPER: '', PKG_CONFIG_PATH: '/opt/erpx-vips/lib/pkgconfig', CARGO_PROFILE_DEV_DEBUG: '0', CARGO_INCREMENTAL: '0' }, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
+  if (await build.exited !== 0) throw new Error('LEGAL_DISPATCH_BUILD_FAILED');
+  const built = `${root}/target/debug/erpx-server`;
+  if (!existsSync(built) || !statSync(built).isFile()) throw new Error('LEGAL_DISPATCH_BUILD_FAILED');
+  copyFileSync(built, dispatchBin);
+  chmodSync(dispatchBin, 0o700);
+  if (!(await dispatchReady(dispatchBin))) throw new Error('LEGAL_DISPATCH_BINARY_INVALID');
+}
+env.ERPX_LEGAL_DESTRUCTION_RUNTIME_CONFIG = legalConfigPath;
+env.ERPX_LEGAL_DESTRUCTION_DISPATCH_BIN = dispatchBin;
+async function run(args: string[], extra?: Record<string, string>) {
+  const child = Bun.spawn(args, { cwd: root, env: extra ? { ...env, ...extra } : env, stdout: 'inherit', stderr: 'inherit', stdin: 'ignore' });
   if (await child.exited !== 0) throw new Error('BOOTSTRAP_STEP_FAILED');
 }
-if (existing && phase.phase === 'complete') await run(['bun', '--no-env-file', 'scripts/local/migrate-development.ts']);
-else {
-  await run(['bun', '--no-env-file', 'scripts/local/migrate-development.ts']);
-  for (const step of ['local', 'identity', 'commerce', 'staff']) await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', step]);
+const pdaPort = 44817;
+const pdaHosts: Record<string, string> = { h001: 'acme.erpx.localhost', h002: 'northstar.erpx.localhost', h003: 'erpx-internal.erpx.localhost' };
+const pdaSlugs: Record<string, string> = { h001: 'acme', h002: 'northstar', h003: 'erpx' };
+function pdaDatabase(binding: string, jobs: boolean) {
+  if (nativeState) {
+    const entry = nativeState.entries.find(candidate => candidate.binding === binding);
+    if (!entry) throw new Error('BOOTSTRAP_PDA_CONFIG_INVALID');
+    const url = new URL(`postgresql://erpx_test_admin@127.0.0.1:5432/${entry.newName}`); url.password = nativeState.password;
+    return { url: url.href, leaseToken: entry.token };
+  }
+  const manifest = JSON.parse(readFileSync(`${config}/${jobs ? 'databases-jobs.json' : 'databases.json'}`, 'utf8')) as { databases: Record<string, string> };
+  const url = manifest.databases[binding];
+  if (!url) throw new Error('BOOTSTRAP_PDA_CONFIG_INVALID');
+  return { url, direct: true };
 }
-await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-finance']);
-await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-pos']);
+const pdaHoldings = ['h001', 'h002', 'h003'].map(id => {
+  const binding = id.toUpperCase();
+  return { holdingId: id, slug: pdaSlugs[id]!, host: pdaHosts[id]!, writeBinding: `${binding}_DB`, readBinding: `${binding}_READ_DB`, filesBinding: `${binding}_FILES`, database: pdaDatabase(`${binding}_DB`, false), readDatabase: pdaDatabase(`${binding}_READ_DB`, false), projectionDatabase: nativeState ? undefined : pdaDatabase(`${binding}_READ_DB`, true) };
+});
+const pdaConfigPath = `${config}/bootstrap-pda.json`;
+writeFileSync(pdaConfigPath, `${JSON.stringify({ version: 1, mode: 'development', transport: 'direct-loopback', listen: `127.0.0.1:${pdaPort}`, environment: 'development', accountHost: 'account.erpx.localhost', requireEmailVerification: true, passwordWorkers: 2, maximumRequests: 16, requestTimeoutMs: 5000, control: pdaDatabase('CONTROL_DB', false), controlRead: pdaDatabase('CONTROL_READ_DB', false), holdings: pdaHoldings, financeJournalReads: [{ holdingId: 'h001', companyId: 'acme-co' }, { holdingId: 'h002', companyId: 'northstar-co' }, { holdingId: 'h003', companyId: 'erpx-co' }], operationsCompanies: [{ holdingId: 'h001', companyId: 'acme-co' }, { holdingId: 'h002', companyId: 'northstar-co' }, { holdingId: 'h003', companyId: 'erpx-co' }], accountBootstrap: true })}\n`, { mode: 0o600 });
+chmodSync(pdaConfigPath, 0o600);
+const ownerWriteConfig = (holdingId: string, slug: string) => JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, holdingSlug: slug, holdingId, origin: `https://${pdaHosts[holdingId]}`, timeoutMs: 15000 });
+async function pdaAnswers() {
+  try { await fetch(`http://127.0.0.1:${pdaPort}/api/health`, { signal: AbortSignal.timeout(1500) }); return true; } catch { return false; }
+}
+if (await pdaAnswers()) throw new Error('BOOTSTRAP_PDA_PORT_OCCUPIED');
+let pda: ReturnType<typeof Bun.spawn>;
+try { pda = Bun.spawn([dispatchBin, 'private-api', '--development-config', pdaConfigPath], { env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/root' }, stdout: 'ignore', stderr: 'inherit', stdin: 'ignore' }); }
+catch { throw new Error('BOOTSTRAP_PDA_SPAWN_FAILED'); }
+let pdaExited = false;
+void pda.exited.then(() => { pdaExited = true; });
+async function stopPda() {
+  if (!pdaExited) {
+    try { process.kill(pda.pid, 'SIGTERM'); } catch { /* already exited */ }
+    let gone = await Promise.race([pda.exited.then(() => true), Bun.sleep(10_000).then(() => false)]);
+    if (!gone) {
+      try { process.kill(pda.pid, 'SIGKILL'); } catch { /* already exited */ }
+      gone = await Promise.race([pda.exited.then(() => true), Bun.sleep(10_000).then(() => false)]);
+      if (!gone) throw new Error('BOOTSTRAP_PDA_TERMINATION_FAILED');
+    }
+  }
+  await pda.exited;
+  if (existsSync(pdaConfigPath)) unlinkSync(pdaConfigPath);
+}
+try {
+  const pdaDeadline = Date.now() + 30_000;
+  let pdaReady = false;
+  while (Date.now() < pdaDeadline) {
+    if (pdaExited) throw new Error('BOOTSTRAP_PDA_EARLY_EXIT');
+    if (await pdaAnswers()) { pdaReady = true; break; }
+    await Bun.sleep(250);
+  }
+  if (!pdaReady) throw new Error('BOOTSTRAP_PDA_READY_TIMEOUT');
+  env.ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG = ownerWriteConfig('h001', 'acme');
+  env.ERPX_NATIVE_COMMERCIAL_OWNER_READ_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, timeoutMs: 15000, holdings: pdaHoldings.map(holding => ({ origin: `https://${holding.host}`, holdingSlug: holding.slug })) });
+  env.ERPX_NATIVE_ORGANIZATION_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, timeoutMs: 15000, holdings: pdaHoldings.map(holding => ({ origin: `https://${holding.host}`, holdingSlug: holding.slug, holdingId: holding.holdingId })) });
+  async function runMigrate() {
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try { await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/migrate-development.ts']); return; }
+      catch (error) { if (attempt === 4) throw error; await Bun.sleep(5000); }
+    }
+  }
+  env.ERPX_NATIVE_COMMERCIAL_WAVE2_CONFIG = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${pdaPort}`, host: pdaHosts.h001, holdingSlug: 'acme', origin: `https://${pdaHosts.h001}`, timeoutMs: 15000 });
+  if (existing && phase.phase === 'complete') await runMigrate();
+  else {
+    await runMigrate();
+    await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'local'], { ERPX_SEED_HOLDING: 'h001', ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG: ownerWriteConfig('h001', 'acme') });
+    await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'local'], { ERPX_SEED_HOLDING: 'h002', ERPX_NATIVE_WORK_PROJECTION_OWNER_WRITE_CONFIG: ownerWriteConfig('h002', 'northstar') });
+    for (const step of ['identity', 'commerce', 'staff']) await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', step]);
+  }
+  await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-finance']);
+  await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-pos']);
+} finally { await stopPda(); }
 // await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-work-routines']);
 // await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-assets']);
 // await run(['bun', '--no-env-file', '--conditions=react-server', 'scripts/local/dev-container-seed.ts', 'contributor-assets-preventive']);
@@ -122,7 +239,7 @@ if (!nativeState) {
 }
 const native = await import('./dev-container-native');
 await native.prepareSyntheticCredentials(nativeState, phase.phase === 'seed-pending');
-await native.writeNativeConfiguration(config, nativeState);
+await native.writeNativeConfiguration(config, nativeState, devTargets);
 if (phase.phase === 'seed-pending') writePhase({ ...phase, phase: 'complete' });
 console.log('BOOTSTRAP_COMPLETE: isolated transitional development data; application and HTTPS unverified');
 } finally { rmdirSync(lock); }

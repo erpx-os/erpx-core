@@ -5,6 +5,7 @@ use crate::{
     business_http::BusinessScopeSlugs,
     finance_journal_review::{FinanceJournalConfiguration, command_actor, finance_actor},
 };
+use crate::workflow_install::MandatoryWorkflowAdmission;
 use axum::{
     Router,
     body::to_bytes,
@@ -76,6 +77,14 @@ fn denied() -> BusinessError {
 }
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+fn missing_admission() -> Error {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "DEFAULT_WORKFLOW_ABSENT",
+        "No default workflow admission is installed for this Finance journal batch post.",
+    )
+    .into()
 }
 fn business_error(error: BusinessError) -> Error {
     PgTransactionError::Business(error)
@@ -270,7 +279,7 @@ impl PgFinanceJournalReviewPolicy for BatchPolicy<'_> {
         _: &JournalReviewCommand,
         now: i64,
     ) -> Result<CommandActor, PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        Ok(self.actor(actor, now)?)
+        self.actor(actor, now)
     }
     async fn reviewer(
         &mut self,
@@ -317,19 +326,19 @@ impl PgFinanceJournalReviewPolicy for BatchPolicy<'_> {
         &mut self,
         c: &mut PgConnection,
     ) -> Result<(), PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        self.flow.as_ref().ok_or_else(|| denied())?.witness.apply_before(c).await
+        self.flow.as_ref().ok_or_else(denied)?.witness.apply_before(c).await
     }
     async fn apply_post_flow_after(
         &mut self,
         c: &mut PgConnection,
     ) -> Result<(), PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        self.flow.as_ref().ok_or_else(|| denied())?.witness.apply_after(c).await
+        self.flow.as_ref().ok_or_else(denied)?.witness.apply_after(c).await
     }
     async fn retain_post_flow(
         &mut self,
         c: &mut PgConnection,
     ) -> Result<(), PgTransactionError<erpx_platform_shared_server::public::BusinessError>> {
-        self.flow.as_ref().ok_or_else(|| denied())?.retain(c).await
+        self.flow.as_ref().ok_or_else(denied)?.retain(c).await
     }
     async fn require_source_access(
         &mut self,
@@ -347,7 +356,7 @@ impl PgFinanceJournalReviewPolicy for BatchPolicy<'_> {
                 inspect_journal_review_source(c, &finance_actor(self.current), command).await?,
             );
         }
-        let source = self.sources.get(key).ok_or_else(|| denied())?;
+        let source = self.sources.get(key).ok_or_else(denied)?;
         if source.journal_id() != source.root_journal_id()
             || !matches!(
                 source.root_kind(),
@@ -404,6 +413,7 @@ pub struct FinanceJournalBatchService<C> {
     catalogue: Arc<CommercialCatalogue>,
     company: CompanyId,
     clock: Arc<C>,
+    admission: Option<MandatoryWorkflowAdmission>,
 }
 impl<C: Clock + Send + Sync + 'static> FinanceJournalBatchService<C> {
     pub fn new(
@@ -419,7 +429,15 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalBatchService<C> {
             catalogue,
             company,
             clock,
+            admission: None,
         }
+    }
+    pub(crate) fn company_id(&self) -> &CompanyId {
+        &self.company
+    }
+    pub fn with_admission(mut self, admission: Option<MandatoryWorkflowAdmission>) -> Self {
+        self.admission = admission;
+        self
     }
     pub async fn batch_transport<Input, Prepare>(
         &self,
@@ -449,6 +467,8 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalBatchService<C> {
         let catalogue = self.catalogue.clone();
         let company = self.company.clone();
         let clock = self.clock.clone();
+        let admission = self.admission.clone();
+        let admission_company = self.company.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -467,39 +487,85 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalBatchService<C> {
                     let company = company.clone();
                     let clock = clock.clone();
                     let prepare = prepare.clone();
+                    let admission = admission.clone();
+                    let admission_company = admission_company.clone();
                     Box::pin(async move {
-                        let normalized = prepare().map_err(business_error)?;
-                        let command = normalized.command().clone();
-                        let actor = finance_actor(current);
-                        let policy = Mutex::new(BatchPolicy {
-                            current,
-                            configuration: &configuration,
-                            catalogue: &catalogue,
-                            sources: BTreeMap::new(),
-                            purchase: None,
-                            flow: None,
-                        });
-                        let mut ids = BatchIds;
-                        let mut ports = PgJournalBatch::new(
-                            current.holding_id().clone(),
-                            company,
-                            c,
-                            &policy,
-                            clock.as_ref(),
-                            &mut ids,
-                            &normalized,
-                        )
-                        .map_err(finance_error)?;
-                        let result: JournalBatchResult =
-                            post_journal_batch(&mut ports, &actor, &command)
-                                .await
-                                .map_err(finance_error)?;
-                        CommandJson::from_serializable(&result).map_err(business_error)
+                        match admission {
+                            Some(admission) => admission
+                                .run_authorized(
+                                    c,
+                                    &admission_company,
+                                    move |connection, _selection| {
+                                        let configuration = configuration.clone();
+                                        let catalogue = catalogue.clone();
+                                        let clock = clock.clone();
+                                        let prepare = prepare.clone();
+                                        Box::pin(async move {
+                                            batch_journal_body(
+                                                connection,
+                                                current,
+                                                &configuration,
+                                                &catalogue,
+                                                company,
+                                                &clock,
+                                                &prepare,
+                                            )
+                                            .await
+                                        })
+                                    },
+                                )
+                                .await,
+                            None => Err(missing_admission()),
+                        }
                     })
                 },
             )
             .await
     }
+}
+
+async fn batch_journal_body<C, Prepare>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    configuration: &FinanceJournalConfiguration,
+    catalogue: &CommercialCatalogue,
+    company: CompanyId,
+    clock: &Arc<C>,
+    prepare: &Prepare,
+) -> Result<CommandJson, Error>
+where
+    C: Clock + Send + Sync + 'static,
+    Prepare: Fn() -> Result<NormalizedJournalBatchCommand, BusinessError>
+        + Clone
+        + Send
+        + Sync,
+{
+    let normalized = prepare().map_err(business_error)?;
+    let command = normalized.command().clone();
+    let actor = finance_actor(current);
+    let policy = Mutex::new(BatchPolicy {
+        current,
+        configuration,
+        catalogue,
+        sources: BTreeMap::new(),
+        purchase: None,
+        flow: None,
+    });
+    let mut ids = BatchIds;
+    let mut ports = PgJournalBatch::new(
+        current.holding_id().clone(),
+        company,
+        connection,
+        &policy,
+        clock.as_ref(),
+        &mut ids,
+        &normalized,
+    )
+    .map_err(finance_error)?;
+    let result: JournalBatchResult = post_journal_batch(&mut ports, &actor, &command)
+        .await
+        .map_err(finance_error)?;
+    CommandJson::from_serializable(&result).map_err(business_error)
 }
 
 /// Explicitly configured, distinct registered-Holding batch target.
@@ -511,7 +577,7 @@ pub struct FinanceJournalBatchTarget<C> {
 struct BatchState<C> {
     policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String), FinanceJournalBatchTarget<C>>,
+    targets: BTreeMap<(String, String, String), FinanceJournalBatchTarget<C>>,
 }
 
 /// One POST route. Configuration is validated against the actual audience and
@@ -529,9 +595,10 @@ pub fn finance_journal_batch_router<C: Clock + Send + Sync + 'static>(
             .audience(&target.host)
             .and_then(|a| registry.expected_for_audience(&a).ok())
             .is_some_and(|h| h.slug == target.holding_slug);
+        let company = target.service.company_id().as_str().to_owned();
         if !valid
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert((target.host.clone(), target.holding_slug.clone(), company), target)
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -561,10 +628,12 @@ async fn batch_post<C: Clock + Send + Sync + 'static>(
         let host = unique_request_header(request.headers(), "host")?
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let target = crate::http_scope::selected_company_target(
+            &state.targets,
+            &host,
+            &slug,
+            request.headers(),
+        )?;
         let inbound = parse_inbound_account_request(&state.policy, request.headers())?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());
@@ -659,4 +728,21 @@ async fn batch_post<C: Clock + Send + Sync + 'static>(
             .insert(name, axum::http::HeaderValue::from_static(value));
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_batch_admission_fails_closed() {
+        match missing_admission() {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+                assert!(matches!(error.kind, FailureKind::Unavailable));
+            }
+            PgTransactionError::Persistence(_) => {
+                panic!("absent admission must deny as a business error")
+            }
+        }
+    }
 }

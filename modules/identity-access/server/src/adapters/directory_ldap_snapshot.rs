@@ -84,7 +84,7 @@ fn retain(
         budget.text(&a.atype)?;
         for v in &a.vals {
             budget.edge()?;
-            if v.len() > 16_384 {
+            if String::from_utf8_lossy(v).chars().count() > 16_384 {
                 return Err(incomplete());
             }
             if let Ok(text) = std::str::from_utf8(v) {

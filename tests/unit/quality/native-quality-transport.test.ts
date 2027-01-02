@@ -435,10 +435,10 @@ describe('Quality workspace/detail work-context cutover',()=>{
     expect(adapter).not.toContain('nativeStatement(');
     expect(barrel).toContain('nativeQualityWork');
     expect(barrel).toContain('nativeQualityHoldDetail');
-    expect(page).toContain('native.workspace(await headers(), holdingSlug)');
-    expect(page).toContain('native.detailCore(await headers(), holdingSlug, id)');
-    expect(page).toContain('native.alertQueue(await headers(), holdingSlug)');
-    expect(page).toContain('native.cancellationHistory(await headers(), holdingSlug, id, cursor)');
+    expect(page).toContain('native.workspace((await currentSession()).requestHeaders, holdingSlug)');
+    expect(page).toContain('native.detailCore((await currentSession()).requestHeaders, holdingSlug, id)');
+    expect(page).toContain('native.alertQueue((await currentSession()).requestHeaders, holdingSlug)');
+    expect(page).toContain('native.cancellationHistory((await currentSession()).requestHeaders, holdingSlug, id, cursor)');
     expect(workspaceScreen).toContain('nativeQualityWorkspace(actor.holdingSlug)');
     expect(detailScreen).toContain('nativeQualityDetailCore(holdingSlug, id)');
   });

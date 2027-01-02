@@ -136,9 +136,10 @@ struct ConsumeResponse {
     data: ConsumeResult,
 }
 
-fn configure(
-    entries: impl IntoIterator<Item = (HireConsumeTarget, Arc<HirePorts>)>,
-) -> Result<BTreeMap<(String, String), (HireConsumeTarget, Arc<HirePorts>)>, BusinessError> {
+type HireEntry = (HireConsumeTarget, Arc<HirePorts>);
+type HireTargets = BTreeMap<(String, String), (HireConsumeTarget, Arc<HirePorts>)>;
+
+fn configure(entries: impl IntoIterator<Item = HireEntry>) -> Result<HireTargets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -161,7 +162,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(configured: BTreeMap<(String, String), (HireConsumeTarget, Arc<HirePorts>)>) -> Router {
+fn finish(configured: HireTargets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/hire-handoffs",
@@ -276,6 +277,7 @@ mod tests {
     use super::super::application::{HireConsumeReads, HireConsumeUnit, HireFuture};
     use super::super::domain::{
         ConsumePlan, ConsumeResult, HireActor, HireInput, PayGroupRow, PersonRow, SourceRow,
+        today_of,
     };
     use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
@@ -371,7 +373,7 @@ mod tests {
             job_title: "Engineer".into(),
             candidate_version: 3,
             candidate_status: "active".into(),
-            retention_until: "2026-12-31".into(),
+            retention_until: today_of(now_ms() + 315_360_000_000).into(),
             legal_name: "Ada".into(),
             email: "ada@example.com".into(),
             phone: None,

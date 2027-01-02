@@ -13,6 +13,25 @@ pub enum PermissionNamespace {
     Customer,
     Platform,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionEdition {
+    Community,
+    Enterprise,
+}
+impl Default for PermissionEdition {
+    fn default() -> Self {
+        Self::Community
+    }
+}
+impl PermissionEdition {
+    pub fn is_community(&self) -> bool {
+        *self == Self::Community
+    }
+    pub fn admits(self, deployment: Self) -> bool {
+        deployment == Self::Enterprise || self == Self::Community
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PermissionMetadata {
@@ -28,6 +47,8 @@ pub struct PermissionMetadata {
     pub permitted_scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub identity_based: bool,
+    #[serde(default, skip_serializing_if = "PermissionEdition::is_community")]
+    pub edition: PermissionEdition,
 }
 #[derive(Clone, Debug)]
 pub struct PermissionCatalog {
@@ -39,7 +60,7 @@ impl PermissionCatalog {
         if definitions.is_empty()
             || definitions.iter().any(|d| {
                 d.id.is_empty()
-                    || d.id.len() > 200
+                    || d.id.chars().count() > 200
                     || !ids.insert(&d.id)
                     || !matches!(d.risk.as_str(), "normal" | "privileged")
                     || d.permitted_scopes.as_ref().is_some_and(|scopes| {
@@ -90,8 +111,25 @@ impl PermissionCatalog {
         identity_present: bool,
         permissions: &BTreeSet<String>,
     ) -> bool {
+        self.allows_current_permissions_in_edition(
+            id,
+            workspace_kind,
+            identity_present,
+            permissions,
+            PermissionEdition::Community,
+        )
+    }
+    pub fn allows_current_permissions_in_edition(
+        &self,
+        id: &str,
+        workspace_kind: &str,
+        identity_present: bool,
+        permissions: &BTreeSet<String>,
+        deployment: PermissionEdition,
+    ) -> bool {
         self.definition(id).is_some_and(|p| {
             p.availability == PermissionAvailability::Live
+                && p.edition.admits(deployment)
                 && p.permitted_scopes
                     .as_ref()
                     .is_none_or(|scopes| scopes.iter().any(|scope| scope == workspace_kind))
@@ -119,6 +157,7 @@ mod tests {
             namespace,
             permitted_scopes: None,
             identity_based: false,
+            edition: PermissionEdition::Community,
         }
     }
 
@@ -174,5 +213,62 @@ mod tests {
             &["a"],
         )]);
         assert_eq!(no_empty.permission_for_roles(&[]), "unavailable");
+    }
+
+    #[test]
+    fn enterprise_permission_denied_in_community_and_admitted_in_enterprise() {
+        let mut enterprise = meta("enterprise.read", PermissionNamespace::Customer, &["a"]);
+        enterprise.edition = PermissionEdition::Enterprise;
+        let catalog = make_catalog(vec![
+            meta("community.read", PermissionNamespace::Customer, &["a"]),
+            enterprise,
+        ]);
+        let granted = std::collections::BTreeSet::from([
+            "community.read".to_owned(),
+            "enterprise.read".to_owned(),
+        ]);
+        assert!(catalog.allows_current_permissions(
+            "community.read",
+            "holding",
+            true,
+            &granted
+        ));
+        assert!(!catalog.allows_current_permissions(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted
+        ));
+        assert!(catalog.allows_current_permissions_in_edition(
+            "enterprise.read",
+            "holding",
+            true,
+            &granted,
+            PermissionEdition::Enterprise,
+        ));
+        assert!(catalog.allows_current_permissions_in_edition(
+            "community.read",
+            "holding",
+            true,
+            &granted,
+            PermissionEdition::Enterprise,
+        ));
+    }
+
+    #[test]
+    fn missing_edition_deserializes_as_community() {
+        let definition: PermissionMetadata = serde_json::from_str(
+            r#"{"id":"legacy.read","label":"Legacy","module":"test","roles":["a"],"conditions":[],"risk":"normal","availability":"live","namespace":"customer"}"#,
+        )
+        .unwrap();
+        assert_eq!(definition.edition, PermissionEdition::Community);
+        assert!(!serde_json::to_string(&definition)
+            .unwrap()
+            .contains("edition"));
+        let enterprise: PermissionMetadata = serde_json::from_str(
+            r#"{"id":"ent.read","label":"Enterprise","module":"test","roles":["a"],"conditions":[],"risk":"normal","availability":"live","namespace":"customer","edition":"enterprise"}"#,
+        )
+        .unwrap();
+        assert_eq!(enterprise.edition, PermissionEdition::Enterprise);
     }
 }

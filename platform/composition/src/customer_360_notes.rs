@@ -7,7 +7,6 @@
 use crate::business_http::BusinessScopeSlugs;
 use erpx_customer_360_server::public::customer_notes::{
     ChangeCustomerNoteInput, CreateCustomerNoteInput, CustomerNoteCommandResult,
-    CustomerNoteHistoryRow, CustomerNoteOrder, CustomerNoteRow, CustomerNoteSource,
     CustomerNotesReadActor, CustomerNotesView, customer_unavailable, note_changed,
     note_owner_required, note_unavailable, read_customer_notes,
 };
@@ -22,12 +21,12 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId, IdentifierSource, RecordId,
+    BusinessError, Clock, CompanyId, FailureKind, IdentifierSource, RecordId,
 };
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandEventScope, CommandField, CommandJson, CommandOutcome,
@@ -412,6 +411,15 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for NotesEffects<'_, C> {
                 let Some(row) = row else {
                     return Err(note_unavailable().into());
                 };
+                let note_order: Option<String> = row.try_get("order_id")?;
+                let order_branch: Option<String> = row.try_get("branch_id")?;
+                let order_department: Option<String> = row.try_get("department_id")?;
+                if note_order.is_some()
+                    && ((branch.is_some() && branch != order_branch.as_deref())
+                        || (department.is_some() && department != order_department.as_deref()))
+                {
+                    return Err(note_unavailable().into());
+                }
                 if row.try_get::<i64, _>("version")? != *expected_version
                     || row.try_get::<String, _>("status")? != "active"
                 {
@@ -712,7 +720,7 @@ impl<C: Clock + Send + Sync + 'static> CustomerNotesService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
-                    let clock = clock.clone();
+                    let _clock = clock.clone();
                     let customer_id = customer_id.clone();
                     let order_id = order_id.clone();
                     Box::pin(async move {
@@ -752,8 +760,9 @@ impl<C: Clock + Send + Sync + 'static> CustomerNotesService<C> {
                         )
                         .await?;
                         for note in &mut view.notes {
-                            note.can_change =
-                                actor.can_create && same_or_manager(current, &note.created_by);
+                            note.can_change = note.status == "active"
+                                && actor.can_create
+                                && same_or_manager(current, &note.created_by);
                         }
                         Ok(view)
                     })

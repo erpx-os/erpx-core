@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
-vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com'})}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({currentSession:async()=>({requestHeaders:new Headers({host:'acme.example.com'})})}));
 const orderFacts = vi.hoisted(() => vi.fn());
 const saveStub = vi.hoisted(() => vi.fn());
 const transitionStub = vi.hoisted(() => vi.fn());

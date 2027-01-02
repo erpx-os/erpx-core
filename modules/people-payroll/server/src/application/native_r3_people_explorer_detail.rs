@@ -38,6 +38,18 @@ pub struct PeopleExplorerSearch {
     pub changes: Vec<(String, String)>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PeopleExplorerDetailRequest<'a> {
+    pub actor: &'a PeopleExplorerActor,
+    pub binding_id: &'a str,
+    pub holding_slug: &'a str,
+    pub kind: PeopleExplorerKind,
+    pub id: &'a str,
+    pub tab: &'a str,
+    pub archived: bool,
+    pub changes: &'a [(String, String)],
+}
+
 /// Retained `PeopleExplorerPorts`, one method per TS port.
 pub trait PeopleExplorerPorts: Send + Sync {
     /// Retained `holdingDirectorySelection`: Holding scope + assignment
@@ -255,15 +267,18 @@ fn branding_props(
 /// and the payroll read to `[]`, exactly as the TS `Promise.all` arms did.
 pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
     ports: &P,
-    actor: &PeopleExplorerActor,
-    binding_id: &str,
-    holding_slug: &str,
-    kind: PeopleExplorerKind,
-    id: &str,
-    tab_raw: &str,
-    archived: bool,
-    changes: &[(String, String)],
+    request: PeopleExplorerDetailRequest<'_>,
 ) -> Result<Value, BusinessError> {
+    let PeopleExplorerDetailRequest {
+        actor,
+        binding_id,
+        holding_slug,
+        kind,
+        id,
+        tab: tab_raw,
+        archived,
+        changes,
+    } = request;
     let can_manage = actor.can_manage();
     let facts = ports
         .selection(
@@ -288,7 +303,7 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
         department: (kind == PeopleExplorerKind::Department).then(|| id.to_owned()),
         team: (kind == PeopleExplorerKind::Team).then(|| id.to_owned()),
         tab: tab.to_ascii_lowercase(),
-        changes: if on(&tab, "changes") || on(&tab, "settings") {
+        changes: if on(tab, "changes") || on(tab, "settings") {
             changes.to_vec()
         } else {
             Vec::new()
@@ -298,7 +313,7 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
     let restricted_detail = selected_person && local && (can_manage || can_read_pay);
     let organization = if local
         && (can_manage
-            || (can_read_pay && kind == PeopleExplorerKind::Position && on(&tab, "compensation")))
+            || (can_read_pay && kind == PeopleExplorerKind::Position && on(tab, "compensation")))
     {
         ports.organization(actor, &search).await?
     } else {
@@ -320,31 +335,31 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
     } else {
         Value::Null
     };
-    let editor_nodes = if restricted_detail && can_manage && on(&tab, "profile") {
+    let editor_nodes = if restricted_detail && can_manage && on(tab, "profile") {
         ports.directory_options(actor).await?
     } else {
         json!([])
     };
-    let staff_options = if restricted_detail && can_manage && on(&tab, "profile") {
+    let staff_options = if restricted_detail && can_manage && on(tab, "profile") {
         ports.staff(actor).await?
     } else {
         Value::Null
     };
-    let groups = if restricted_detail && on(&tab, "compensation") {
+    let groups = if restricted_detail && on(tab, "compensation") {
         ports.payroll(actor).await.unwrap_or_else(|_| json!([]))
     } else {
         json!([])
     };
     let lifecycle = if can_manage
         && local
-        && ((restricted_detail && (on(&tab, "employment") || on(&tab, "history")))
-            || on(&tab, "settings"))
+        && ((restricted_detail && (on(tab, "employment") || on(tab, "history")))
+            || on(tab, "settings"))
     {
         ports.lifecycle(actor).await?
     } else {
         Value::Null
     };
-    let branding = if can_manage && local && on(&tab, "settings") {
+    let branding = if can_manage && local && on(tab, "settings") {
         let branch = ports.branding(actor).await?;
         let access = ports.administration(actor).await?;
         Some((branch, access))
@@ -357,7 +372,7 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
     } else {
         Value::Null
     };
-    let history = if !private_person.is_null() && on(&tab, "history") {
+    let history = if !private_person.is_null() && on(tab, "history") {
         let engagement = private_person
             .get("person")
             .and_then(|person| person.get("engagement_id"))
@@ -372,7 +387,7 @@ pub async fn people_explorer_detail<P: PeopleExplorerPorts + ?Sized>(
         }
         _ => Value::Null,
     };
-    if !private_person.is_null() && !on(&tab, "compensation") {
+    if !private_person.is_null() && !on(tab, "compensation") {
         strip_pay_fields(&mut private_person);
     }
     let mut out = Map::new();
@@ -549,14 +564,16 @@ mod tests {
         let who = actor(&["people.manage"]);
         let detail = people_explorer_detail(
             &fake,
-            &who,
-            "h-1",
-            "acme",
-            PeopleExplorerKind::Person,
-            "e-1",
-            "profile",
-            false,
-            &[],
+            PeopleExplorerDetailRequest {
+                actor: &who,
+                binding_id: "h-1",
+                holding_slug: "acme",
+                kind: PeopleExplorerKind::Person,
+                id: "e-1",
+                tab: "profile",
+                archived: false,
+                changes: &[],
+            },
         )
         .await
         .unwrap();
@@ -583,14 +600,16 @@ mod tests {
         let who = actor(&["people.compensation.read"]);
         let detail = people_explorer_detail(
             &fake,
-            &who,
-            "h-1",
-            "acme",
-            PeopleExplorerKind::Person,
-            "e-1",
-            "Compensation",
-            true,
-            &[],
+            PeopleExplorerDetailRequest {
+                actor: &who,
+                binding_id: "h-1",
+                holding_slug: "acme",
+                kind: PeopleExplorerKind::Person,
+                id: "e-1",
+                tab: "Compensation",
+                archived: true,
+                changes: &[],
+            },
         )
         .await
         .unwrap();
@@ -625,14 +644,16 @@ mod tests {
         let changes = vec![("changeId".to_owned(), "change-1".to_owned())];
         let detail = people_explorer_detail(
             &fake,
-            &who,
-            "h-1",
-            "acme",
-            PeopleExplorerKind::Company,
-            "c-1",
-            "settings",
-            false,
-            &changes,
+            PeopleExplorerDetailRequest {
+                actor: &who,
+                binding_id: "h-1",
+                holding_slug: "acme",
+                kind: PeopleExplorerKind::Company,
+                id: "c-1",
+                tab: "settings",
+                archived: false,
+                changes: &changes,
+            },
         )
         .await
         .unwrap();
@@ -655,14 +676,16 @@ mod tests {
         let missing = Fake::default();
         let error = people_explorer_detail(
             &missing,
-            &who,
-            "h-1",
-            "acme",
-            PeopleExplorerKind::Person,
-            "e-9",
-            "profile",
-            false,
-            &[],
+            PeopleExplorerDetailRequest {
+                actor: &who,
+                binding_id: "h-1",
+                holding_slug: "acme",
+                kind: PeopleExplorerKind::Person,
+                id: "e-9",
+                tab: "profile",
+                archived: false,
+                changes: &[],
+            },
         )
         .await
         .unwrap_err();
@@ -677,14 +700,16 @@ mod tests {
         let pay_only = actor(&["people.compensation.read"]);
         let error = people_explorer_detail(
             &fake,
-            &pay_only,
-            "h-1",
-            "acme",
-            PeopleExplorerKind::Person,
-            "e-1",
-            "history",
-            false,
-            &[],
+            PeopleExplorerDetailRequest {
+                actor: &pay_only,
+                binding_id: "h-1",
+                holding_slug: "acme",
+                kind: PeopleExplorerKind::Person,
+                id: "e-1",
+                tab: "history",
+                archived: false,
+                changes: &[],
+            },
         )
         .await
         .unwrap_err();
@@ -692,14 +717,16 @@ mod tests {
 
         let detail = people_explorer_detail(
             &fake,
-            &pay_only,
-            "h-1",
-            "acme",
-            PeopleExplorerKind::Person,
-            "e-1",
-            "compensation",
-            false,
-            &[],
+            PeopleExplorerDetailRequest {
+                actor: &pay_only,
+                binding_id: "h-1",
+                holding_slug: "acme",
+                kind: PeopleExplorerKind::Person,
+                id: "e-1",
+                tab: "compensation",
+                archived: false,
+                changes: &[],
+            },
         )
         .await
         .unwrap();

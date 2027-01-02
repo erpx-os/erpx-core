@@ -13,6 +13,7 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Deserialize;
+use sqlx::Connection as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -114,7 +115,7 @@ async fn run_once(
         })
         .to_string());
     }
-    let relevant: Vec<String> = sqlx::query_scalar(
+    let relevant: Vec<String> = match sqlx::query_scalar(
         "SELECT connection_id FROM organization_gpo_rules WHERE active \
          UNION SELECT connection_id FROM position_gpo_config_ownership \
          UNION SELECT connection_id FROM organization_gpo_membership_claims \
@@ -124,7 +125,13 @@ async fn run_once(
     )
     .fetch_all(&mut *connection)
     .await
-    .map_err(|_| "POSITION_GPO_PERSISTENCE_UNAVAILABLE")?;
+    {
+        Ok(relevant) => relevant,
+        Err(_) => {
+            release(&mut connection, &[], true).await;
+            return Err("POSITION_GPO_PERSISTENCE_UNAVAILABLE");
+        }
+    };
     if relevant.is_empty() {
         release(&mut connection, &[], true).await;
         return Ok(serde_json::json!({
@@ -134,15 +141,27 @@ async fn run_once(
     }
     // Connector profiles are only required when an owner connection actually
     // has GPO work; an unconfigured profile must not fail an idle cycle.
-    let profile = profile_path()?;
+    let profile = match profile_path() {
+        Ok(profile) => profile,
+        Err(error) => {
+            release(&mut connection, &[], true).await;
+            return Err(error);
+        }
+    };
     let mut acquired: Vec<String> = Vec::new();
     for connection_id in relevant {
         let key = format!("people-directory:{connection_id}");
-        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
+        let locked: bool = match sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
             .bind(&key)
             .fetch_one(&mut *connection)
             .await
-            .map_err(|_| "POSITION_GPO_PERSISTENCE_UNAVAILABLE")?;
+        {
+            Ok(locked) => locked,
+            Err(_) => {
+                release(&mut connection, &acquired, true).await;
+                return Err("POSITION_GPO_PERSISTENCE_UNAVAILABLE");
+            }
+        };
         if !locked {
             release(&mut connection, &acquired, true).await;
             return Ok(serde_json::json!({
@@ -152,30 +171,11 @@ async fn run_once(
         }
         acquired.push(key);
     }
-    if sqlx::query("BEGIN")
-        .execute(&mut *connection)
-        .await
-        .is_err()
-    {
-        release(&mut connection, &acquired, true).await;
-        return Err("POSITION_GPO_PERSISTENCE_UNAVAILABLE");
-    }
-    let result = drain(&mut connection, &profile, now).await;
-    let applied = match result {
-        Ok(()) => {
-            sqlx::query("COMMIT")
-                .execute(&mut *connection)
-                .await
-                .map_err(|_| "POSITION_GPO_PERSISTENCE_UNAVAILABLE")?;
-            true
-        }
+    let applied = match apply(&mut connection, &profile, now).await {
+        Ok(applied) => applied,
         Err(error) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
             release(&mut connection, &acquired, true).await;
-            return Err(match error {
-                PgTransactionError::Business(error) => error.code,
-                PgTransactionError::Persistence(_) => "POSITION_GPO_PERSISTENCE_UNAVAILABLE",
-            });
+            return Err(error);
         }
     };
     release(&mut connection, &acquired, true).await;
@@ -183,6 +183,35 @@ async fn run_once(
         "holdings": [{"holdingId": holding, "applied": applied}]
     })
     .to_string())
+}
+
+async fn apply(
+    connection: &mut sqlx::PgConnection,
+    profile: &Path,
+    now: i64,
+) -> Result<bool, &'static str> {
+    let mut transaction = connection
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        .await
+        .map_err(|_| "POSITION_GPO_PERSISTENCE_UNAVAILABLE")?;
+    match drain(&mut transaction, profile, now).await {
+        Ok(()) => transaction
+            .commit()
+            .await
+            .map(|()| true)
+            .map_err(|_| "POSITION_GPO_PERSISTENCE_UNAVAILABLE"),
+        Err(error) => {
+            let _ = transaction.rollback().await;
+            Err(code(error))
+        }
+    }
+}
+
+fn code(error: PgTransactionError<BusinessError>) -> &'static str {
+    match error {
+        PgTransactionError::Business(error) => error.code,
+        PgTransactionError::Persistence(_) => "POSITION_GPO_PERSISTENCE_UNAVAILABLE",
+    }
 }
 
 async fn drain(
@@ -207,5 +236,76 @@ async fn release(connection: &mut sqlx::PgConnection, acquired: &[String], catal
             .bind(CATALOG_LOCK)
             .fetch_one(&mut *connection)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::PersistenceError;
+
+    fn manifest() -> DatabaseManifest {
+        DatabaseManifest {
+            version: 1,
+            databases: BTreeMap::from([
+                ("acme-write".to_owned(), "postgres://acme".to_owned()),
+                ("other-write".to_owned(), "postgres://other".to_owned()),
+            ]),
+            slots: vec![
+                DatabaseManifestSlot {
+                    id: "acme".to_owned(),
+                    write: "acme-write".to_owned(),
+                },
+                DatabaseManifestSlot {
+                    id: "other".to_owned(),
+                    write: "unconfigured".to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn holding_url_selects_exact_slot() {
+        let manifest = manifest();
+        assert_eq!(holding_url(&manifest, "acme"), Ok("postgres://acme"));
+    }
+
+    #[test]
+    fn holding_url_rejects_unknown_holding() {
+        let manifest = manifest();
+        assert_eq!(
+            holding_url(&manifest, "missing"),
+            Err("POSITION_GPO_HOLDING_NOT_FOUND")
+        );
+        assert_eq!(
+            holding_url(&manifest, ""),
+            Err("POSITION_GPO_HOLDING_NOT_FOUND")
+        );
+    }
+
+    #[test]
+    fn code_preserves_business_error() {
+        let error = PgTransactionError::Business(BusinessError::invalid(
+            "POSITION_GPO_CONFLICT",
+            "conflict",
+        ));
+        assert_eq!(code(error), "POSITION_GPO_CONFLICT");
+    }
+
+    #[test]
+    fn code_collapses_persistence_error() {
+        let error = PgTransactionError::Persistence(PersistenceError::new(
+            "POSITION_GPO_TRANSACTION_REQUIRED",
+        ));
+        assert_eq!(code(error), "POSITION_GPO_PERSISTENCE_UNAVAILABLE");
+    }
+
+    #[test]
+    fn holding_url_rejects_unconfigured_database() {
+        let manifest = manifest();
+        assert_eq!(
+            holding_url(&manifest, "other"),
+            Err("POSITION_GPO_DATABASE_NOT_CONFIGURED")
+        );
     }
 }

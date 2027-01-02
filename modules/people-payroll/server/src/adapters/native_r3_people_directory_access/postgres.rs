@@ -6,10 +6,8 @@
 //! renumbered to `$n`). The IAM grant/revoke transactions and the
 //! fresh-MFA Control read stay composition ports.
 
-use super::application::{DirectoryFuture, DirectoryReads, DirectoryStore};
-use super::domain::{
-    DirectoryActor, GrantInput, PersonFact, err, invalid, sha256_hex, unavailable,
-};
+use super::application::{DirectoryFuture, DirectoryReads, DirectoryStore, Invitation};
+use super::domain::{DirectoryActor, PersonFact, err, sha256_hex, unavailable};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -312,18 +310,15 @@ impl DirectoryStore for PgDirectoryAccess {
     fn store_invitation<'a>(
         &'a self,
         actor: &'a DirectoryActor,
-        person: &'a PersonFact,
-        input: &'a GrantInput,
-        invitation_id: &'a str,
-        token_hash: &'a str,
-        expiry: i64,
-        now_ms: i64,
+        invitation: &'a Invitation<'a>,
     ) -> DirectoryFuture<'a, ()> {
         let actor = actor.clone();
-        let person = person.clone();
-        let input = input.clone();
-        let invitation_id = invitation_id.to_owned();
-        let token_hash = token_hash.to_owned();
+        let person = invitation.person.clone();
+        let input = invitation.input.clone();
+        let invitation_id = invitation.invitation_id.to_owned();
+        let token_hash = invitation.token_hash.to_owned();
+        let expiry = invitation.expiry;
+        let now_ms = invitation.now_ms;
         let unit = self.unit();
         Box::pin(async move {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -465,6 +460,7 @@ impl DirectoryStore for PgDirectoryAccess {
 
 #[cfg(test)]
 mod tests {
+    use super::super::domain::invalid;
     use super::*;
 
     #[test]

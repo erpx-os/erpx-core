@@ -14,6 +14,24 @@ fn changed() -> Error {
     )
     .into()
 }
+fn bad_section() -> Error {
+    BusinessError::invalid("INVALID_SECTION", "Choose an available section.").into()
+}
+fn slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+fn stored(section: &str) -> String {
+    format!("section:{section}")
+}
+fn parsed(value: Option<&str>) -> Option<String> {
+    value
+        .and_then(|v| v.strip_prefix("section:"))
+        .map(str::to_owned)
+}
 
 /// Zod `string.max` counts Unicode scalar values (code points), not UTF-8 bytes.
 /// This bound mirrors the gateway's `workspaceKey.max(4096)` check.
@@ -101,6 +119,69 @@ impl CurrentAccountWorkspacePreferences {
             })
             .transpose()
     }
+    pub fn revision(&self) -> Result<u64, Error> {
+        match &self.image.workspace {
+            None => Ok(0),
+            Some(v) => v["updated_at"]
+                .as_i64()
+                .filter(|n| (0..=9_007_199_254_740_991).contains(n))
+                .map(|n| n as u64)
+                .ok_or_else(changed),
+        }
+    }
+    pub fn section(&self) -> Result<Option<String>, Error> {
+        let workspace = self.workspace()?;
+        Ok(parsed(
+            workspace
+                .and_then(|w| w.platform_assignment_id)
+                .as_deref(),
+        ))
+    }
+    pub async fn remember_section(
+        self,
+        c: &mut PgConnection,
+        section: Option<&str>,
+        expected: u64,
+        now: i64,
+    ) -> Result<Self, Error> {
+        self.require_current(c).await?;
+        let current = self.revision()?;
+        if current != expected {
+            return Err(changed());
+        }
+        if section.is_some_and(|s| !slug(s)) {
+            return Err(bad_section());
+        }
+        if !(0..=9_007_199_254_740_991).contains(&now) {
+            return Err(changed());
+        }
+        let next = std::cmp::max(now as u64, current + 1);
+        if next > 9_007_199_254_740_991 {
+            return Err(changed());
+        }
+        let value = section.map(stored);
+        sqlx::query("INSERT INTO account_workspace_preferences(user_id,platform_assignment_id,updated_at)VALUES($1,$2,$3)ON CONFLICT(user_id)DO UPDATE SET platform_assignment_id=excluded.platform_assignment_id,updated_at=excluded.updated_at")
+            .bind(self.user.as_str())
+            .bind(value.as_deref())
+            .bind(next as i64)
+            .execute(&mut *c)
+            .await?;
+        let path = self
+            .image
+            .workspace
+            .as_ref()
+            .and_then(|v| v["workspace_path"].as_str().map(str::to_owned));
+        let workspace = json!({"user_id":self.user.as_str(),"workspace_path":path,"platform_assignment_id":value,"updated_at":next as i64});
+        let current = Self {
+            image: Image {
+                workspace: Some(workspace),
+                company: self.image.company.clone(),
+            },
+            ..self
+        };
+        current.require_current(c).await?;
+        Ok(current)
+    }
     pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
         if unit(c).await? != self.unit || image(c, &self.user, &self.holding).await? != self.image {
             return Err(changed());
@@ -151,4 +232,26 @@ pub async fn read_account_workspace_preferences(
         holding: holding.clone(),
         image: image(c, user, holding).await?,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::{parsed, slug, stored};
+    #[test]
+    fn section_round_trips_through_the_stored_value() {
+        assert_eq!(
+            parsed(Some(stored("finance").as_str())),
+            Some("finance".to_owned())
+        );
+        assert_eq!(parsed(Some("platform-workspace-a")), None);
+        assert_eq!(parsed(None), None);
+    }
+    #[test]
+    fn section_slugs_match_the_workspace_slug_rule() {
+        assert!(slug("finance"));
+        assert!(slug("people_payroll"));
+        assert!(!slug(""));
+        assert!(!slug("Finance"));
+        assert!(!slug("pay roll"));
+        assert!(!slug(&"a".repeat(129)));
+    }
 }

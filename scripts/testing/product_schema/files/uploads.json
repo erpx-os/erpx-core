@@ -1,0 +1,122 @@
+[
+  {
+    "source": "modules/files/server/src/adapters/native_r3_uploads.rs",
+    "symbol": "TASK_STATE_SQL",
+    "table": "staff_tasks",
+    "access": "read",
+    "boundary": "external",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_APP_UNIVERSAL_RESERVATION",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_APP_UNIVERSAL_RESERVATION",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_APP_UNIVERSAL_RESERVATION",
+    "table": "attachment_events",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_PAYMENT_UPLOAD",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_PAYMENT_UPLOAD",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_PAYMENT_UPLOAD",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_JOURNAL_UPLOAD",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_JOURNAL_UPLOAD",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_JOURNAL_UPLOAD",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_WRITER_UPLOAD",
+    "table": "upload_intents",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_WRITER_UPLOAD",
+    "table": "attachment_sets",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_WRITER_UPLOAD",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  },
+  {
+    "source": "modules/files/server/src/domain/files_wave1b.rs",
+    "symbol": "SQL_RD_FILES_FIELD_WRITER_UPLOAD",
+    "table": "attachment_links",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0331_attachment_sources_links.sql"
+  },
+  {
+    "source": "modules/files/server/src/adapters/native_r3_uploads_bindings.rs",
+    "symbol": "scan_now",
+    "table": "attachments",
+    "access": "read",
+    "boundary": "files",
+    "migration": "migrations/postgres/holding-write/0001_baseline.sql"
+  }
+]

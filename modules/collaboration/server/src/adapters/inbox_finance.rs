@@ -17,9 +17,6 @@
 //!   `REFUND_NOT_FOUND`).
 //!
 //! Denials surface with the exact TypeScript codes so composition can drop
-//! those rows exactly like the retained per-row 403/404 catch. A refund
-//! carries no source override, so the composition final map applies the
-//! retained default (`{kind:"refund", id, href, label:"Refund"}`).
 //!
 //! Nothing here opens a pool, commits, or retries. It runs serializable-safe
 //! SELECTs on the caller's connection.
@@ -215,6 +212,10 @@ fn enforcement_mode() -> Result<PackageEnforcementMode, BusinessError> {
 
 /// Environment-free core of [`enforcement_mode`], kept separate so the
 /// retained table can be pinned without mutating the process environment.
+fn authority_required(_source_type: &str, _mode: PackageEnforcementMode) -> bool {
+    true
+}
+
 fn enforcement_mode_for(
     mode: &str,
     environment: Option<&str>,
@@ -247,6 +248,15 @@ fn enforcement_mode_for(
     }
 }
 
+const AUTHORITY_SQL: &str = "SELECT g.id FROM assignments g \
+     WHERE g.company_id=$1 AND g.user_id=$2 AND ($3::text IS NULL OR g.id=$3) \
+     AND g.valid_from<=$4 AND g.valid_until>$4 AND g.revoked_at IS NULL \
+     AND ($5::text IS NULL OR g.branch_id IS NULL OR g.branch_id=$5) \
+     AND iam_assignment_active(g.id,$4) \
+     AND iam_principal_active(g.user_id,g.company_id,$4) \
+     AND iam_role_allows(g.role,g.company_id,'finance.read') \
+     ORDER BY g.version DESC LIMIT 1";
+
 /// Retained `requireFinanceCurrentAuthority` database half: the reader's
 /// assignment must be current over the selected frame, with the JWT-static
 /// `finance.read` permission enforced database-current via `iam_role_allows`.
@@ -258,16 +268,7 @@ async fn current_authority(
     branch_id: Option<&str>,
     now: i64,
 ) -> Result<(), BusinessError> {
-    let authorized: Option<String> = sqlx::query_scalar(
-        "SELECT g.id FROM assignments g \
-          WHERE g.company_id=$1 AND g.user_id=$2 AND ($3::text IS NULL OR g.id=$3) \
-          AND g.valid_from<=$4 AND g.valid_until>$4 AND g.revoked_at IS NULL \
-          AND ($5::text IS NULL OR g.branch_id IS NULL OR g.branch_id=$5) \
-          AND iam_assignment_active(g.id,$4) \
-          AND iam_principal_active(g.user_id,g.company_id,$4) \
-          AND iam_role_allows(g.role,g.company_id,'finance.read') \
-          ORDER BY g.version DESC LIMIT 1",
-    )
+    let authorized: Option<String> = sqlx::query_scalar(AUTHORITY_SQL)
     .bind(company_id)
     .bind(user_id)
     .bind(assignment_id)
@@ -337,6 +338,9 @@ async fn invoice_identity(
     .transpose()
 }
 
+const JOURNAL_IDENTITY_SQL: &str =
+    "SELECT id,version FROM finance_journals WHERE id=$1 AND company_id=$2";
+
 /// Retained journal identity read: company-scoped, plus the numeric version
 /// the projection surfaces.
 async fn journal_identity(
@@ -344,7 +348,7 @@ async fn journal_identity(
     company_id: &str,
     source_id: &str,
 ) -> Result<Option<(String, i64)>, BusinessError> {
-    sqlx::query("SELECT id,version FROM finance_journals WHERE id=$1 AND company_id=$2")
+    sqlx::query(JOURNAL_IDENTITY_SQL)
         .bind(source_id)
         .bind(company_id)
         .fetch_optional(&mut *c)
@@ -415,15 +419,17 @@ impl InboxTargetPort for FinanceInboxTargets {
                     .map_err(|_| storage())?;
                     // The retained document-history gate runs authority before
                     // purchase, then the identity read proves the row.
-                    current_authority(
-                        connection,
-                        company.as_str(),
-                        user_id,
-                        self.assignment_id.as_deref(),
-                        self.branch_id.as_deref(),
-                        now,
-                    )
-                    .await?;
+                    if authority_required(source_type, mode) {
+                        current_authority(
+                            connection,
+                            company.as_str(),
+                            user_id,
+                            self.assignment_id.as_deref(),
+                            self.branch_id.as_deref(),
+                            now,
+                        )
+                        .await?;
+                    }
                     match source_type {
                         "invoice" => {
                             purchase_history(
@@ -486,7 +492,7 @@ impl InboxTargetPort for FinanceInboxTargets {
                                 now,
                             )
                             .await?;
-                            refund_identity(
+                            let id = refund_identity(
                                 connection,
                                 company.as_str(),
                                 self.branch_id.as_deref(),
@@ -495,12 +501,15 @@ impl InboxTargetPort for FinanceInboxTargets {
                             )
                             .await?
                             .ok_or_else(refund_not_found)?;
-                            // No source override: the composition final map
-                            // applies the retained refund default.
                             let href = finance_refund_href(source_id);
                             Ok(Some(InboxTarget {
-                                href: Some(href),
-                                source: None,
+                                href: Some(href.clone()),
+                                source: Some(json!({
+                                    "kind": "refund",
+                                    "id": id,
+                                    "href": href,
+                                    "label": source_record_label("refund"),
+                                })),
                             }))
                         }
                     }
@@ -517,6 +526,7 @@ impl InboxTargetPort for FinanceInboxTargets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
 
     #[test]
     fn routing_covers_only_the_finance_slice() {
@@ -771,5 +781,61 @@ mod tests {
         assert!(REFUND_IDENTITY_SQL.contains("WHERE o.id=$1 AND o.company_id=$2"));
         assert!(REFUND_IDENTITY_SQL.contains("($3::text IS NULL OR o.branch_id=$3)"));
         assert!(REFUND_IDENTITY_SQL.contains("($4::text IS NULL OR o.department_id=$4)"));
+    }
+
+    #[test]
+    fn authority_and_journal_reads_pin_revocation_and_company_scope() {
+        assert!(AUTHORITY_SQL.contains("WHERE g.company_id=$1 AND g.user_id=$2"));
+        assert!(AUTHORITY_SQL.contains("($3::text IS NULL OR g.id=$3)"));
+        assert!(AUTHORITY_SQL.contains("g.valid_from<=$4 AND g.valid_until>$4"));
+        assert!(AUTHORITY_SQL.contains("g.revoked_at IS NULL"));
+        assert!(AUTHORITY_SQL.contains("($5::text IS NULL OR g.branch_id IS NULL OR g.branch_id=$5)"));
+        assert!(AUTHORITY_SQL.contains("iam_assignment_active(g.id,$4)"));
+        assert!(AUTHORITY_SQL.contains("iam_principal_active(g.user_id,g.company_id,$4)"));
+        assert!(AUTHORITY_SQL.contains("iam_role_allows(g.role,g.company_id,'finance.read')"));
+        assert_eq!(
+            JOURNAL_IDENTITY_SQL,
+            "SELECT id,version FROM finance_journals WHERE id=$1 AND company_id=$2"
+        );
+    }
+
+    #[test]
+    fn authority_runs_in_every_mode_for_every_finance_kind() {
+        for kind in ["invoice", "journal", "refund"] {
+            for mode in [
+                PackageEnforcementMode::Disabled,
+                PackageEnforcementMode::Shadow,
+                PackageEnforcementMode::Enforced,
+            ] {
+                assert!(authority_required(kind, mode), "{kind} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn journal_proves_on_the_ordinary_path_without_an_initial_stock_gate() {
+        assert_eq!(
+            JOURNAL_IDENTITY_SQL,
+            "SELECT id,version FROM finance_journals WHERE id=$1 AND company_id=$2"
+        );
+        assert!(!JOURNAL_IDENTITY_SQL.contains("inventory_counts"));
+        assert!(!JOURNAL_IDENTITY_SQL.contains("command_receipts"));
+        assert!(!JOURNAL_IDENTITY_SQL.contains("finance_book_postings"));
+    }
+
+    #[test]
+    fn purchase_gate_permits_shadow_denial_and_protects_enforced_denial() {
+        let denied = PackageDecision {
+            allowed: false,
+            code: PackageDecisionCode::PackageRequired,
+        };
+        let granted = PackageDecision {
+            allowed: true,
+            code: PackageDecisionCode::Granted,
+        };
+        assert!(PackageEnforcementMode::Disabled.permits(denied));
+        assert!(PackageEnforcementMode::Shadow.permits(denied));
+        assert!(!PackageEnforcementMode::Enforced.permits(denied));
+        assert!(PackageEnforcementMode::Enforced.permits(granted));
     }
 }

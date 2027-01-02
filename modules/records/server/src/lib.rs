@@ -3,4 +3,5 @@
 mod adapters;
 mod application;
 mod domain;
+pub(crate) mod native_command;
 pub mod public;

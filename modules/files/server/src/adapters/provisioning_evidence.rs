@@ -20,7 +20,7 @@
 //! freeze refusals, contract validation, bundle lock, then per set
 //! (selection order) company-scoped `FOR UPDATE` row, legacy-writer
 //! guard, target/context/state/version checks, policy lookup,
-//! owner bind/version proof, draft-link + sanitization-attestation
+//! bound owner-subject proof, draft-link + sanitization-attestation
 //! checks; finally the retained steps (SR_058 link bind, SR_020 set
 //! bind, SR_021 cumulative-manifest `set.bound` event). Queued
 //! `command_assertions` guards are realized inline (precedent:
@@ -30,8 +30,8 @@
 //! per-set `bind` permission/scope proof (TS `authorizeTarget`:
 //! `iam.directory.apply` + Company scope) plus fresh MFA and the
 //! command envelope are the caller's (Identity Access executor +
-//! composition own them); this executor re-proves owner existence
-//! and version inline. No V2/compatibility read gate (native
+//! composition own them); this executor binds the owner subject
+//! from the company-scoped locked set row instead. No V2/compatibility read gate (native
 //! precedent): the native unit runs only where native files are
 //! wired. It never commits.
 use crate::adapters::attachment_features::require_attachment_uploads_not_frozen_binding;
@@ -129,15 +129,6 @@ fn missing() -> Error {
         FailureKind::NotFound,
         "ATTACHMENT_SET_NOT_FOUND",
         "Attachment set not found.",
-    )
-    .into()
-}
-
-fn owner_not_found() -> Error {
-    BusinessError::new(
-        FailureKind::NotFound,
-        "ATTACHMENT_TARGET_NOT_FOUND",
-        "The file owner was not found in this Company.",
     )
     .into()
 }
@@ -334,26 +325,67 @@ async fn fetch_links(
         .collect()
 }
 
-/// Provisioning owner version (`people_payroll_rd_attachment_provision`
-/// image: company-scoped operation row). `None` reads as absent.
-async fn owner_version(
-    c: &mut PgConnection,
-    target_id: &str,
-    company_id: &str,
-) -> Result<Option<i64>, Error> {
-    sqlx::query_scalar(
-        "SELECT version FROM people_provision_operations \
-         WHERE id=$1 AND company_id=$2",
-    )
-    .bind(target_id)
-    .bind(company_id)
-    .fetch_optional(c)
-    .await
-    .map_err(Error::from)
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BoundProvisioningSubject {
+    company_id: String,
+    target_id: String,
+    version: i64,
+}
+
+fn bound_provisioning_subject(
+    set: &SetFacts,
+    request: &ProvisioningEvidenceBindingRequest,
+    policy: &AttachmentPolicy,
+) -> Result<BoundProvisioningSubject, Error> {
+    if set.target_type != request.target_type || set.target_id != request.target_id {
+        return Err(invalid(
+            "ATTACHMENT_SET_TARGET",
+            "A file set belongs to another record.",
+        ));
+    }
+    if !context_matches(
+        &request.purpose,
+        &request.component_kind,
+        request.component_ref.as_deref(),
+        &set.purpose_key,
+        &set.component_kind,
+        set.component_ref.as_deref(),
+    ) {
+        return Err(invalid(
+            "ATTACHMENT_BINDING_CONTEXT",
+            "Choose only files prepared for this exact domain action and component.",
+        ));
+    }
+    if set.state != "draft" {
+        return Err(conflict(
+            "ATTACHMENT_SET_LOCKED",
+            "A file set was already bound or closed.",
+        ));
+    }
+    if set.expected_target_version != request.expected_version
+        || set.policy_version != policy.version
+    {
+        return Err(conflict(
+            "ATTACHMENT_SET_STALE",
+            "Create a file set for the current record version.",
+        ));
+    }
+    if request.target_type != PROVISIONING_TARGET {
+        return Err(invalid(
+            "ATTACHMENT_TARGET_UNSUPPORTED",
+            "This file target has no atomic version guard.",
+        ));
+    }
+    Ok(BoundProvisioningSubject {
+        company_id: request.company_id.clone(),
+        target_id: set.target_id.clone(),
+        version: set.expected_target_version,
+    })
 }
 
 struct PreparedSet {
     set_id: String,
+    subject: BoundProvisioningSubject,
     items: Vec<AttachmentManifestItem>,
 }
 
@@ -439,54 +471,7 @@ pub async fn prepare_attachment_binding(
         let set = fetch_set(&mut *connection, id, &request.company_id).await?;
         require_generic_target(&set.target_type)?;
         legacy_writer_guard(&mut *connection, id).await?;
-        if set.target_type != request.target_type || set.target_id != request.target_id {
-            return Err(invalid(
-                "ATTACHMENT_SET_TARGET",
-                "A file set belongs to another record.",
-            ));
-        }
-        if !context_matches(
-            &request.purpose,
-            &request.component_kind,
-            request.component_ref.as_deref(),
-            &set.purpose_key,
-            &set.component_kind,
-            set.component_ref.as_deref(),
-        ) {
-            return Err(invalid(
-                "ATTACHMENT_BINDING_CONTEXT",
-                "Choose only files prepared for this exact domain action and component.",
-            ));
-        }
-        if set.state != "draft" {
-            return Err(conflict(
-                "ATTACHMENT_SET_LOCKED",
-                "A file set was already bound or closed.",
-            ));
-        }
-        if set.expected_target_version != request.expected_version
-            || set.policy_version != policy.version
-        {
-            return Err(conflict(
-                "ATTACHMENT_SET_STALE",
-                "Create a file set for the current record version.",
-            ));
-        }
-        // Bind authorize + atomic owner version guard at their
-        // retained position. Only the provisioning owner guard is
-        // implemented here (the trait's sole target); other targets
-        // fail with the retained unsupported-guard error.
-        if request.target_type != PROVISIONING_TARGET {
-            return Err(invalid(
-                "ATTACHMENT_TARGET_UNSUPPORTED",
-                "This file target has no atomic version guard.",
-            ));
-        }
-        match owner_version(&mut *connection, &request.target_id, &request.company_id).await? {
-            None => return Err(owner_not_found()),
-            Some(version) if version != request.expected_version => return Err(changed()),
-            Some(_) => {}
-        }
+        let subject = bound_provisioning_subject(&set, request, policy)?;
         let links = fetch_links(&mut *connection, id, &request.company_id).await?;
         let items = manifest_items(&set, links)?;
         if SANITIZED_TARGETS.contains(&set.target_type.as_str()) {
@@ -512,6 +497,7 @@ pub async fn prepare_attachment_binding(
         }
         prepared_sets.push(PreparedSet {
             set_id: id.clone(),
+            subject,
             items,
         });
     }
@@ -520,6 +506,12 @@ pub async fn prepare_attachment_binding(
     // SR_021 event with the cumulative manifest snapshot).
     let mut manifest: Vec<AttachmentManifestItem> = Vec::new();
     for prepared in &prepared_sets {
+        if prepared.subject.company_id != request.company_id
+            || prepared.subject.target_id != request.target_id
+            || prepared.subject.version != request.expected_version
+        {
+            return Err(changed());
+        }
         for item in &prepared.items {
             let updated = sqlx::query(
                 "UPDATE attachment_links l SET state='bound',bound_at=$1,\
@@ -531,7 +523,7 @@ pub async fn prepare_attachment_binding(
             .bind(&request.binding_type)
             .bind(&request.binding_id)
             .bind(&item.link_id)
-            .bind(&request.company_id)
+            .bind(&prepared.subject.company_id)
             .execute(&mut *connection)
             .await?
             .rows_affected();
@@ -549,7 +541,7 @@ pub async fn prepare_attachment_binding(
         .bind(&request.command_id)
         .bind(request.now)
         .bind(&prepared.set_id)
-        .bind(&request.company_id)
+        .bind(&prepared.subject.company_id)
         .execute(&mut *connection)
         .await?
         .rows_affected();
@@ -789,5 +781,71 @@ mod tests {
         let items = manifest_items(&set, vec![link(&|_| {}), link(&|_| {})]).unwrap();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].purpose_key, "sanitized_provisioning_evidence");
+    }
+
+    #[test]
+    fn bound_subject_binds_locked_set_to_requested_owner() {
+        let policy = validate_contract(&request()).unwrap();
+        let set = |over: &dyn Fn(&mut SetFacts)| {
+            let mut facts = SetFacts {
+                target_type: PROVISIONING_TARGET.to_owned(),
+                target_id: "op-1".to_owned(),
+                purpose_key: "sanitized_provisioning_evidence".to_owned(),
+                component_kind: "action".to_owned(),
+                component_ref: Some("people_provision_operation:evidence".to_owned()),
+                state: "draft".to_owned(),
+                expected_target_version: 3,
+                policy_version: 1,
+                required_count: 1,
+            };
+            over(&mut facts);
+            facts
+        };
+        let subject = bound_provisioning_subject(&set(&|_| {}), &request(), policy).unwrap();
+        assert_eq!(subject.company_id, "company-1");
+        assert_eq!(subject.target_id, "op-1");
+        assert_eq!(subject.version, 3);
+        assert_eq!(
+            code(
+                &bound_provisioning_subject(&set(&|f| f.target_id = "op-2".into()), &request(), policy)
+                    .err()
+                    .unwrap()
+            ),
+            "ATTACHMENT_SET_TARGET"
+        );
+        assert_eq!(
+            code(
+                &bound_provisioning_subject(
+                    &set(&|f| f.expected_target_version = 2),
+                    &request(),
+                    policy
+                )
+                .err()
+                .unwrap()
+            ),
+            "ATTACHMENT_SET_STALE"
+        );
+        assert_eq!(
+            code(
+                &bound_provisioning_subject(&set(&|f| f.state = "bound".into()), &request(), policy)
+                    .err()
+                    .unwrap()
+            ),
+            "ATTACHMENT_SET_LOCKED"
+        );
+        let mut other = request();
+        other.target_type = "other_target".to_owned();
+        assert_eq!(
+            code(
+                &bound_provisioning_subject(
+                    &set(&|f| f.target_type = "other_target".into()),
+                    &other,
+                    policy
+                )
+                .err()
+                .unwrap()
+            ),
+            "ATTACHMENT_TARGET_UNSUPPORTED"
+        );
     }
 }

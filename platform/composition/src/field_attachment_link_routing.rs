@@ -298,9 +298,10 @@ fn require_same_route<R: Eq>(result: Result<R, Error>, expected: R) -> Result<()
     }
 }
 
-/// The legacy shared bind tries each specialized owner in this order. Project
-/// is selected only from the scoped set; a missing ordinary set stays Generic
-/// so the generic binder retains its own not-found contract.
+/// A specialized owner resolves only when exactly one marker matches the
+/// company-scoped target. Project is selected only from the scoped set; a
+/// missing ordinary set stays Generic so the generic binder retains its own
+/// not-found contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BindSetRoute {
     FinanceJournal,
@@ -319,9 +320,10 @@ pub enum NativeGenericBindOwner {
     /// Mounted only for record targets whose dispatcher facts are
     /// bound in `StaffAttachmentDispatcherPorts` today
     /// (`ecommerce_listing`, `marketing_asset`, `quality_hold`,
-    /// `inventory_quality_hold`); widen this gate
+    /// `inventory_quality_hold`, `learning_course`, `learning_assignment`);
+    /// widen this gate
     /// only as the missing family facts ports land (portal social,
-    /// sensitive people-payroll/talent/learning/benefits/evaluation,
+    /// sensitive people-payroll/talent/benefits/evaluation,
     /// remaining transfer/module-scoped/commerce/bill-match/
     /// quality-spec/manufacturing), never ahead of them.
     GenericRecord,
@@ -341,20 +343,30 @@ struct BindSetFacts {
 impl BindSetFacts {
     fn route(&self) -> Result<BindSetRoute, BusinessError> {
         let specialized = if self.journal {
-            Some(BindSetRoute::FinanceJournal)
+            Some((BindSetRoute::FinanceJournal, "finance_journal"))
         } else if self.payment {
-            Some(BindSetRoute::FinancePayment)
+            Some((BindSetRoute::FinancePayment, "finance_payment"))
         } else if self.field {
-            Some(BindSetRoute::Field)
+            Some((BindSetRoute::Field, "field_service_visit"))
         } else {
             None
         };
-        if let Some(route) = specialized {
+        if let Some((route, kind)) = specialized {
             if self.scoped_target_type.is_none() {
                 return Err(BusinessError::new(
                     FailureKind::NotFound,
                     "ATTACHMENT_NOT_FOUND",
                     "File evidence not found.",
+                ));
+            }
+            let ambiguous = self.journal && self.payment
+                || self.scoped_target_type.as_deref() != Some(kind)
+                || self.scoped_target_id.is_none();
+            if ambiguous {
+                return Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "ATTACHMENT_ROUTE_AMBIGUOUS",
+                    "The attachment routing is ambiguous.",
                 ));
             }
             return Ok(route);
@@ -458,6 +470,9 @@ impl CurrentBindSetRoute {
             ("quality_hold" | "inventory_quality_hold", "record") => {
                 Some(NativeGenericBindOwner::GenericRecord)
             }
+            ("learning_course" | "learning_assignment", "record") => {
+                Some(NativeGenericBindOwner::GenericRecord)
+            }
             _ => None,
         }
     }
@@ -542,7 +557,7 @@ impl BindSetSources {
 fn bind_set_sql(workflow: &str, payments: &str, journals: &str, inventory: &str) -> String {
     let journal_marker = direct("finance_journal", "f.kind", "f.target");
     let payment_marker = direct("finance_payment", "f.kind", "f.target");
-    let field_source_marker = owned("f.kind", "f.target");
+    let field_source_marker = "f.kind='field_service_visit'";
     format!(
         r#"WITH {workflow}, {payments}, {journals}, {inventory},
         root AS (
@@ -608,27 +623,66 @@ mod bind_set_route_tests {
     use super::{BindSetFacts, BindSetRoute};
 
     #[test]
-    fn routes_by_legacy_precedence_and_company_scope() {
+    fn routes_by_exact_owner_and_rejects_ambiguous_or_unscoped() {
         let mut facts = BindSetFacts {
             journal: true,
-            payment: true,
-            field: true,
-            scoped_target_type: Some("project".into()),
-            scoped_target_id: Some("project-id".into()),
+            payment: false,
+            field: false,
+            scoped_target_type: Some("finance_journal".into()),
+            scoped_target_id: Some("journal-id".into()),
             scoped_component_kind: Some("record".into()),
             compatibility_adapter: false,
         };
         assert_eq!(facts.route().unwrap(), BindSetRoute::FinanceJournal);
         facts.journal = false;
+        facts.payment = true;
+        facts.scoped_target_type = Some("finance_payment".into());
+        facts.scoped_target_id = Some("payment-id".into());
         assert_eq!(facts.route().unwrap(), BindSetRoute::FinancePayment);
         facts.payment = false;
+        facts.field = true;
+        facts.scoped_target_type = Some("field_service_visit".into());
+        facts.scoped_target_id = Some("visit-id".into());
         assert_eq!(facts.route().unwrap(), BindSetRoute::Field);
+        facts.journal = true;
+        facts.scoped_target_type = Some("finance_journal".into());
+        facts.scoped_target_id = Some("journal-id".into());
+        assert_eq!(facts.route().unwrap(), BindSetRoute::FinanceJournal);
+        facts.payment = true;
+        let error = facts.route().unwrap_err();
+        assert_eq!(error.code, "ATTACHMENT_ROUTE_AMBIGUOUS");
+        assert_eq!(
+            error.kind,
+            erpx_platform_shared_server::public::FailureKind::Conflict
+        );
+        facts.journal = false;
+        facts.scoped_target_type = Some("finance_payment".into());
+        facts.scoped_target_id = Some("payment-id".into());
+        assert_eq!(facts.route().unwrap(), BindSetRoute::FinancePayment);
+        facts.payment = false;
+        facts.journal = true;
+        facts.scoped_target_type = Some("field_service_visit".into());
+        facts.scoped_target_id = Some("visit-id".into());
+        let error = facts.route().unwrap_err();
+        assert_eq!(error.code, "ATTACHMENT_ROUTE_AMBIGUOUS");
+        facts.journal = false;
+        facts.scoped_target_type = Some("expense_claim".into());
+        let error = facts.route().unwrap_err();
+        assert_eq!(error.code, "ATTACHMENT_ROUTE_AMBIGUOUS");
+        facts.scoped_target_type = None;
+        facts.scoped_target_id = None;
+        let error = facts.route().unwrap_err();
+        assert_eq!(error.code, "ATTACHMENT_NOT_FOUND");
+        assert_eq!(
+            error.kind,
+            erpx_platform_shared_server::public::FailureKind::NotFound
+        );
         facts.field = false;
+        facts.scoped_target_type = Some("project".into());
+        facts.scoped_target_id = Some("project-id".into());
         assert_eq!(facts.route().unwrap(), BindSetRoute::Project);
         facts.scoped_target_type = None;
         facts.scoped_target_id = None;
         assert_eq!(facts.route().unwrap(), BindSetRoute::Generic);
-        facts.journal = true;
-        assert_eq!(facts.route().unwrap_err().code, "ATTACHMENT_NOT_FOUND");
     }
 }

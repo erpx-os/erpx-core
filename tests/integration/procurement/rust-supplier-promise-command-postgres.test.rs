@@ -488,12 +488,17 @@ async fn commerce_request_link_source_fences_absence_and_unit() {
         let script = r#"if(process.version!=='v26.11.1')throw Error('PINNED_NODE_REQUIRED');
 const fs=await import('node:fs');
 const a=await import('./modules/records/server/src/adapters/commerce-final-owner-projection-sources.ts');
-const text=fs.readFileSync('./modules/commerce/server/src/adapters/commerce.ts','utf8');
-const match=text.match(/readEmployeeRequests1:[\s\S]*?db\.prepare\(`([^`]+)`\)/);
-if(!match)throw Error('COMMERCE_LOOKUP_SOURCE_MISSING');
+const text=fs.readFileSync('./modules/commerce/server/src/adapters/native_commerce_read_sql.rs','utf8');
+const start=text.indexOf('SQL_RD_EMPLOYEE_REQUEST_ORDER');
+const open=text.indexOf('r#'+String.fromCharCode(34),start);
+const from=open+3;
+const to=text.indexOf(String.fromCharCode(34)+'#;',from);
+if(start<0||open<0||to<0)throw Error('COMMERCE_LOOKUP_SOURCE_MISSING');
+const sql=text.slice(from,to);
 const records=a.commerceFinalOwnerProjectionSources.employee_requests;
 const procurement='SELECT "request_id","order_id","rfq_id","request_version","request_evidence_version","linked_by","created_at" FROM procurement_request_orders';
-const sql=match[1].replace('${recordsProjectionSources.employee_requests}',records).replace('${procurementProjectionSources.procurement_request_orders}',procurement);
+const oracle='SELECT r.id FROM (${recordsProjectionSources.employee_requests}) r WHERE r.company_id=? AND (r.purchase_order_id=? OR EXISTS(SELECT 1 FROM (${procurementProjectionSources.procurement_request_orders}) l WHERE l.request_id=r.id AND l.order_id=?))'.replace('${recordsProjectionSources.employee_requests}',records).replace('${procurementProjectionSources.procurement_request_orders}',procurement);
+if(sql!==oracle)throw Error('COMMERCE_LOOKUP_SOURCE_MISSING');
 if(sql.includes('${'))throw Error('UNRESOLVED_SOURCE');
 process.stdout.write(JSON.stringify({sql,procurement}));"#;
         let output=std::process::Command::new(std::env::var("ERPX_NODE_BIN").expect("pinned Node required"))

@@ -95,6 +95,7 @@ struct Repo {
     incomplete: Vec<String>,
     active_successor: bool,
     completed_successor: bool,
+    open_child: bool,
     stored: Option<StoredMilestoneReceipt>,
     next_receipt: Option<MilestoneCommandReceipt>,
     saves: usize,
@@ -225,6 +226,16 @@ impl ProjectMilestoneCommandRepository for Repo {
     ) -> ProjectCommandFuture<'a, bool, Self::Error> {
         self.calls += 1;
         Box::pin(async move { Ok(self.completed_successor) })
+    }
+
+    fn has_open_child<'a>(
+        &'a mut self,
+        _: &'a CompanyId,
+        _: &'a str,
+        _: &'a str,
+    ) -> ProjectCommandFuture<'a, bool, Self::Error> {
+        self.calls += 1;
+        Box::pin(async move { Ok(self.open_child) })
     }
 
     fn save<'a>(
@@ -634,6 +645,74 @@ async fn transition_command_enforces_state_prerequisites_and_successors() {
 }
 
 #[tokio::test]
+async fn parent_close_refused_while_child_open_then_ordered_close_succeeds() {
+    let mut parent = repo();
+    parent.open_child = true;
+    let error = transition_milestone(
+        &actor(),
+        &mut parent,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Complete),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_MILESTONE_CHILDREN_OPEN");
+    assert_eq!(error.kind, FailureKind::Conflict);
+    assert_eq!(parent.transitions, 0);
+
+    let mut cancelling = repo();
+    cancelling.open_child = true;
+    let error = transition_milestone(
+        &actor(),
+        &mut cancelling,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Cancel),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_MILESTONE_CHILDREN_OPEN");
+    assert_eq!(cancelling.transitions, 0);
+
+    let mut starting = repo();
+    starting.open_child = true;
+    let receipt = transition_milestone(
+        &actor(),
+        &mut starting,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.state.as_deref(), Some("in_progress"));
+    assert_eq!(starting.transitions, 1);
+
+    parent.open_child = false;
+    let receipt = transition_milestone(
+        &actor(),
+        &mut parent,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Complete),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.state.as_deref(), Some("completed"));
+    assert_eq!(receipt.version, 3);
+    assert_eq!(parent.transitions, 1);
+}
+
+#[tokio::test]
 async fn command_text_counts_chars_and_trims_only_js_whitespace() {
     // Retained Zod schemas (`title`/`description`/`reason`) measure
     // Unicode scalars after ECMAScript `trim()`: a single
@@ -713,6 +792,7 @@ async fn replay_returns_retained_receipt_without_writes_and_rejects_conflicts() 
         result_json: Some(
             serde_json::json!({"id": "milestone-command-1", "version": 1}).to_string(),
         ),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
     });
     let mut input = save_input();
     input.title = "Different".into();
@@ -738,6 +818,7 @@ async fn replay_returns_retained_receipt_without_writes_and_rejects_conflicts() 
         result_json: Some(
             serde_json::json!({"id": "milestone-command-1", "version": 1}).to_string(),
         ),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
     });
     let mut repository_ok = repository;
     let error = save_milestone(
@@ -768,6 +849,7 @@ async fn replay_returns_retained_receipt_without_writes_and_rejects_conflicts() 
         result_json: Some(
             serde_json::json!({"id": "milestone-command-1", "version": 1}).to_string(),
         ),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
     });
     let receipt = save_milestone(
         &actor(),
@@ -782,4 +864,287 @@ async fn replay_returns_retained_receipt_without_writes_and_rejects_conflicts() 
     .unwrap();
     assert_eq!(receipt.id, "milestone-command-1");
     assert_eq!(valid.saves, 0);
+}
+
+#[tokio::test]
+async fn replay_is_bound_to_the_issued_project_actor_and_receipt_version() {
+    let create_stored = |version: i64| StoredMilestoneReceipt {
+        operation: "project.milestone.create".into(),
+        record_id: "milestone-command-1".into(),
+        request_fingerprint: erpx_projects_server::public::project_commands::fingerprint(
+            "project.milestone.create",
+            "project",
+            "milestone-command-1",
+            &serde_json::to_value(save_input()).unwrap(),
+        )
+        .unwrap(),
+        result_json: Some(
+            serde_json::json!({"id": "milestone-command-1", "version": version}).to_string(),
+        ),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
+    };
+    let mut member = repo();
+    let mut member_project = project();
+    member_project.is_owner = false;
+    member.project = Some(member_project);
+    member.stored = Some(create_stored(1));
+    let error = save_milestone(
+        &actor(),
+        &mut member,
+        "project",
+        None,
+        &save_input(),
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_OWNER_REQUIRED");
+    assert_eq!(member.saves, 0);
+    let mut absent = repo();
+    absent.project = None;
+    absent.stored = Some(create_stored(1));
+    let error = save_milestone(
+        &actor(),
+        &mut absent,
+        "project",
+        None,
+        &save_input(),
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(absent.saves, 0);
+    let mut wrong_version = repo();
+    wrong_version.stored = Some(create_stored(2));
+    let error = save_milestone(
+        &actor(),
+        &mut wrong_version,
+        "project",
+        None,
+        &save_input(),
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_COMMAND_RECEIPT_INVALID");
+    assert_eq!(wrong_version.saves, 0);
+    let mut revise_input = save_input();
+    revise_input.expected_version = 2;
+    let revise_stored = |version: i64| StoredMilestoneReceipt {
+        operation: "project.milestone.revise".into(),
+        record_id: "m-child".into(),
+        request_fingerprint: erpx_projects_server::public::project_commands::fingerprint(
+            "project.milestone.revise",
+            "project",
+            "m-child",
+            &serde_json::to_value(&revise_input).unwrap(),
+        )
+        .unwrap(),
+        result_json: Some(serde_json::json!({"id": "m-child", "version": version}).to_string()),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
+    };
+    let mut revise = repo();
+    revise.stored = Some(revise_stored(3));
+    let receipt = save_milestone(
+        &actor(),
+        &mut revise,
+        "project",
+        Some("m-child"),
+        &revise_input,
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.id, "m-child");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(revise.saves, 0);
+    let mut stale = repo();
+    stale.stored = Some(revise_stored(2));
+    let error = save_milestone(
+        &actor(),
+        &mut stale,
+        "project",
+        Some("m-child"),
+        &revise_input,
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_COMMAND_RECEIPT_INVALID");
+    assert_eq!(stale.saves, 0);
+}
+
+#[tokio::test]
+async fn replay_with_a_foreign_stored_company_exposes_no_receipt() {
+    let fingerprint = erpx_projects_server::public::project_commands::fingerprint(
+        "project.milestone.create",
+        "project",
+        "milestone-command-1",
+        &serde_json::to_value(save_input()).unwrap(),
+    )
+    .unwrap();
+    let stored = |authority_json| StoredMilestoneReceipt {
+        operation: "project.milestone.create".into(),
+        record_id: "milestone-command-1".into(),
+        request_fingerprint: fingerprint.clone(),
+        result_json: Some(
+            serde_json::json!({"id": "milestone-command-1", "version": 1}).to_string(),
+        ),
+        authority_json,
+    };
+    let mut foreign = repo();
+    foreign.stored = Some(stored(Some("{\"companyId\":\"foreign\"}".into())));
+    let error = save_milestone(
+        &actor(),
+        &mut foreign,
+        "project",
+        None,
+        &save_input(),
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(foreign.calls, 1);
+    assert_eq!(foreign.saves, 0);
+    let mut missing = repo();
+    missing.stored = Some(stored(None));
+    let error = save_milestone(
+        &actor(),
+        &mut missing,
+        "project",
+        None,
+        &save_input(),
+        "command-1",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(missing.calls, 1);
+    assert_eq!(missing.saves, 0);
+}
+
+#[tokio::test]
+async fn transition_replay_is_bound_to_current_owner_company_and_receipt_version() {
+    let stored = |version: i64, authority_json: Option<&str>| StoredMilestoneReceipt {
+        operation: "project.milestone.start".into(),
+        record_id: "m-child".into(),
+        request_fingerprint: erpx_projects_server::public::project_commands::fingerprint(
+            "project.milestone.start",
+            "project",
+            "m-child",
+            &serde_json::to_value(transition_input(MilestoneAction::Start)).unwrap(),
+        )
+        .unwrap(),
+        result_json: Some(
+            serde_json::json!({"id": "m-child", "version": version, "state": "in_progress"})
+                .to_string(),
+        ),
+        authority_json: authority_json.map(str::to_owned),
+    };
+    let mut valid = repo();
+    valid.stored = Some(stored(3, Some("{\"companyId\":\"company\"}")));
+    let receipt = transition_milestone(
+        &actor(),
+        &mut valid,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.id, "m-child");
+    assert_eq!(receipt.version, 3);
+    assert_eq!(valid.transitions, 0);
+    let mut revoked = repo();
+    revoked.project = None;
+    revoked.stored = Some(stored(3, Some("{\"companyId\":\"company\"}")));
+    let error = transition_milestone(
+        &actor(),
+        &mut revoked,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(revoked.transitions, 0);
+    let mut demoted = repo();
+    let mut demoted_project = project();
+    demoted_project.is_owner = false;
+    demoted.project = Some(demoted_project);
+    demoted.stored = Some(stored(3, Some("{\"companyId\":\"company\"}")));
+    let error = transition_milestone(
+        &actor(),
+        &mut demoted,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_OWNER_REQUIRED");
+    assert_eq!(demoted.transitions, 0);
+    let mut foreign = repo();
+    foreign.stored = Some(stored(3, Some("{\"companyId\":\"foreign\"}")));
+    let error = transition_milestone(
+        &actor(),
+        &mut foreign,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(foreign.calls, 1);
+    assert_eq!(foreign.transitions, 0);
+    let mut unstamped = repo();
+    unstamped.stored = Some(stored(3, None));
+    let error = transition_milestone(
+        &actor(),
+        &mut unstamped,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(unstamped.calls, 1);
+    assert_eq!(unstamped.transitions, 0);
+    let mut wrong_version = repo();
+    wrong_version.stored = Some(stored(2, Some("{\"companyId\":\"company\"}")));
+    let error = transition_milestone(
+        &actor(),
+        &mut wrong_version,
+        "project",
+        "m-child",
+        &transition_input(MilestoneAction::Start),
+        "command-3",
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_COMMAND_RECEIPT_INVALID");
+    assert_eq!(wrong_version.transitions, 0);
 }

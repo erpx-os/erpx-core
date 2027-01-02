@@ -25,7 +25,9 @@ use crate::application::effective_authority::evaluate_current_iam_authority;
 use crate::application::work_context::inspect_current_work_selection;
 use crate::domain::effective_authority::IamAuthorityQuery;
 use crate::domain::erpx_manage_authority as gate;
-use crate::domain::work_context::WorkContextRequest;
+use crate::domain::work_context::{
+    WorkAssignmentFact, WorkContextRequest, WorkScopeKind, WorkspaceLineageFact,
+};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis, UserId,
@@ -198,6 +200,13 @@ fn transaction_business(
     }
 }
 
+fn selected_scope_kind(
+    assignment: &WorkAssignmentFact,
+    _workspace: &WorkspaceLineageFact,
+) -> WorkScopeKind {
+    assignment.scope_kind
+}
+
 async fn read_work_facts(
     holding: &mut PgConnection,
     input: &ManageErpxRequest,
@@ -235,16 +244,9 @@ async fn read_work_facts(
     .await
     .map_err(|error| transaction_business(error, iam_unavailable()))?;
     let evaluated = evaluate_current_iam_authority(&iam, now)?;
-    let workspace = selection.workspace();
-    let scope_kind = if workspace.department_id.is_some() {
-        crate::domain::work_context::WorkScopeKind::Department
-    } else if workspace.branch_id.is_some() {
-        crate::domain::work_context::WorkScopeKind::Branch
-    } else {
-        crate::domain::work_context::WorkScopeKind::Holding
-    };
     let catalog = permission_catalog()?;
     let assignment = selection.assignment();
+    let scope_kind = selected_scope_kind(assignment, selection.workspace());
     Ok(gate::WorkFacts {
         user_id: assignment.user_id.as_str().to_owned(),
         holding_id: request.holding_id.as_str().to_owned(),
@@ -441,4 +443,58 @@ pub async fn require_manage_erpx_context(
             .map(|assignment| assignment.id)
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::AssignmentId;
+
+    fn assignment(scope_kind: WorkScopeKind) -> WorkAssignmentFact {
+        WorkAssignmentFact {
+            id: AssignmentId::new("grant").unwrap(),
+            user_id: UserId::new("user").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            role: "holding_owner".into(),
+            modules: vec!["iam".into()],
+            scope_kind,
+            scope_node_id: None,
+            version: 1,
+            valid_from: 0,
+            valid_until: 2_000,
+            revoked: false,
+        }
+    }
+
+    fn workspace(branch_id: Option<&str>, department_id: Option<&str>) -> WorkspaceLineageFact {
+        WorkspaceLineageFact {
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: branch_id.map(|id| RecordId::new(id).unwrap()),
+            department_id: department_id.map(|id| RecordId::new(id).unwrap()),
+            branch_slug: None,
+            department_slug: None,
+        }
+    }
+
+    #[test]
+    fn holding_selected_role_survives_branch_workspace_lineage() {
+        let holding = assignment(WorkScopeKind::Holding);
+        assert_eq!(
+            selected_scope_kind(&holding, &workspace(Some("branch"), Some("department"))),
+            WorkScopeKind::Holding
+        );
+        assert_eq!(
+            selected_scope_kind(&holding, &workspace(Some("branch"), None)),
+            WorkScopeKind::Holding
+        );
+        assert_eq!(
+            selected_scope_kind(&holding, &workspace(None, None)),
+            WorkScopeKind::Holding
+        );
+        let branch = assignment(WorkScopeKind::Branch);
+        assert_eq!(
+            selected_scope_kind(&branch, &workspace(None, None)),
+            WorkScopeKind::Branch
+        );
+    }
 }

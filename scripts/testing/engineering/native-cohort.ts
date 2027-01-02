@@ -19,13 +19,13 @@ export async function createNativeEngineeringCohort(input:{directory:string;run:
  if(releaseBytes.length>16*1024*1024||createHash('sha256').update(releaseBytes).digest('hex')!==fileManifestSha256||releaseMetadata.sourceFingerprint!==sourceFingerprint||releaseMetadata.softwareVersion!==`release-${sourceFingerprint}`||releaseMetadata.fileManifestSha256!==fileManifestSha256)throw Error('NATIVE_COHORT_RELEASE_INVALID');
  const admin=new URL(input.adminUrl);
  if(!['postgres:','postgresql:'].includes(admin.protocol)||admin.hostname!=='127.0.0.1'||admin.port!=='5432'||admin.username!=='erpx_test_admin'||!admin.password||admin.pathname!=='/postgres'||admin.search||admin.hash)throw Error('NATIVE_COHORT_ADMIN_INVALID');
- const pool=new Pool({connectionString:admin.href,max:1}),created:{name:string;token:string;oid:number;marked:boolean}[]=[];
+ const pool=new Pool({connectionString:admin.href,max:1}),created:{name:string;token:string;slot:string;oid:number;marked:boolean}[]=[];
  const paths=['native-engineering-leases.json','databases.json','databases-migrations.json'].map(p=>join(directory,p));let written:string[]=[];
  async function cleanup(){
   for(const item of [...created].reverse()){
    const rows=await pool.query("SELECT d.oid::int8 oid,pg_get_userbyid(d.datdba) owner,shobj_description(d.oid,'pg_database') lease,(SELECT count(*)::int FROM pg_stat_activity a WHERE a.datid=d.oid) active FROM pg_database d WHERE d.datname=$1",[item.name]);
    if(rows.rowCount===0)continue;const row=rows.rows[0];
-   if(Number(row.oid)!==item.oid||row.owner!=='erpx_test_admin'||row.lease!==(item.marked?`erpx-rust-test:${item.token}`:null)||row.active!==0)throw Error('NATIVE_COHORT_CLEANUP_IDENTITY_CHANGED');
+   if(Number(row.oid)!==item.oid||row.owner!=='erpx_test_admin'||row.lease!==(item.marked?`erpx-rust-test:${item.token}:${item.slot}`:null)||row.active!==0)throw Error('NATIVE_COHORT_CLEANUP_IDENTITY_CHANGED');
    await pool.query(`DROP DATABASE ${ident(item.name)}`);
   }
   for(const path of written)await rm(path,{force:true});written=[];
@@ -36,8 +36,8 @@ export async function createNativeEngineeringCohort(input:{directory:string;run:
   const entries:NativeEngineeringRoster['entries']=[],databases:Record<string,string>={};
   for(const binding of nativeEngineeringBindings){
    const token=randomBytes(16).toString('hex'),name=`erpx_dev_rust_${token}`;await pool.query(`CREATE DATABASE ${ident(name)} TEMPLATE template0`);
-   const row=(await pool.query('SELECT oid::int8 oid FROM pg_database WHERE datname=$1',[name])).rows[0];const item={name,token,oid:Number(row.oid),marked:false};created.push(item);
-   await pool.query(`REVOKE CONNECT ON DATABASE ${ident(name)} FROM PUBLIC`);await pool.query(`COMMENT ON DATABASE ${ident(name)} IS 'erpx-rust-test:${token}'`);item.marked=true;
+   const row=(await pool.query('SELECT oid::int8 oid FROM pg_database WHERE datname=$1',[name])).rows[0];const item={name,token,slot:binding.toLowerCase(),oid:Number(row.oid),marked:false};created.push(item);
+   await pool.query(`REVOKE CONNECT ON DATABASE ${ident(name)} FROM PUBLIC`);await pool.query(`COMMENT ON DATABASE ${ident(name)} IS 'erpx-rust-test:${token}:${item.slot}'`);item.marked=true;
    entries.push({binding,token,oid:item.oid});const url=new URL(admin.href);url.pathname=name;databases[binding]=url.href;
   }
   const roster:NativeEngineeringRoster={version:1,run,sourceFingerprint,fileManifestSha256,postmasterStartedMs:Number(role.started),entries};

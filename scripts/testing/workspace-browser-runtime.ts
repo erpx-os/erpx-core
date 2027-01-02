@@ -25,7 +25,7 @@ export async function startWorkspaceBrowserRuntime() {
   if (Object.keys(manifest.databases).length !== bindings.length || bindings.some(binding => {
     if (!manifest.databases[binding]) return true;
     const url = new URL(manifest.databases[binding]);
-    return url.hostname !== '127.0.0.1' || url.port !== '5432' || url.username !== 'erpx_test_admin' || url.pathname !== `/erpx_browser_${run}_${binding.toLowerCase()}`;
+    return url.hostname !== '127.0.0.1' || !['5432', '49152'].includes(url.port) || url.username !== 'erpx_test_admin' || url.pathname !== `/erpx_browser_${run}_${binding.toLowerCase()}`;
   })) throw new Error('WORKSPACE_BROWSER_DATABASE_OWNERSHIP_REQUIRED');
   const state = JSON.parse(readFileSync(join(dirname(root), 'state.json'), 'utf8'));
   if((state.workspaceFixtureProfile??null)!==(fixtureProfile??null))throw new Error('WORKSPACE_FIXTURE_PROFILE_CHANGED');

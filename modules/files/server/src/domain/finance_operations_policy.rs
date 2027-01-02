@@ -919,28 +919,24 @@ fn assert_workspace_scope(
     actor: &FinanceOperationsActor,
     row: &FinanceOperationsOwnerFacts,
 ) -> Result<(), BusinessError> {
-    if let Some(branch) = selected(actor.branch_id.as_deref()) {
-        if let Some(row_branch) = selected(row.branch_id.as_deref()) {
-            if branch != row_branch {
+    if let Some(branch) = selected(actor.branch_id.as_deref())
+        && let Some(row_branch) = selected(row.branch_id.as_deref())
+            && branch != row_branch {
                 return Err(err(
                     FailureKind::Forbidden,
                     "ATTACHMENT_SCOPE_FORBIDDEN",
                     "The file owner is outside your Branch scope.",
                 ));
             }
-        }
-    }
-    if let Some(department) = selected(actor.department_id.as_deref()) {
-        if let Some(row_department) = selected(row.department_id.as_deref()) {
-            if department != row_department {
+    if let Some(department) = selected(actor.department_id.as_deref())
+        && let Some(row_department) = selected(row.department_id.as_deref())
+            && department != row_department {
                 return Err(err(
                     FailureKind::Forbidden,
                     "ATTACHMENT_SCOPE_FORBIDDEN",
                     "The file owner is outside your Department scope.",
                 ));
             }
-        }
-    }
     Ok(())
 }
 
@@ -1120,9 +1116,7 @@ pub fn pms_write_permission(target_type: &str, purpose_key: &str) -> &'static st
         "pms.reservations"
     } else if target_type == "pms_stay" {
         "pms.frontdesk"
-    } else if target_type == "pms_task" {
-        "pms.housekeeping"
-    } else if target_type == "pms_lost_property" {
+    } else if matches!(target_type, "pms_task" | "pms_lost_property") {
         "pms.housekeeping"
     } else if target_type == "pms_property" && purpose_key == "ota_reconciliation" {
         "pms.cashier"

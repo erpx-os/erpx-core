@@ -1,5 +1,4 @@
 import 'server-only';
-import {headers} from 'next/headers';
 import {
   directHttp,
   NativeFinanceReadError,
@@ -196,12 +195,12 @@ export function createNativeFinanceReportReader(
 }
 
 export async function nativeFinanceReport(
-  actor: NativeJournalPageContext | undefined,
+  incoming: Pick<Headers, 'get'>, actor: NativeJournalPageContext | undefined,
   holdingSlug: string,
   query: {chartId?: string; periodId?: string; startDate?: string; endDate?: string},
 ): Promise<NativeFinancialReport | undefined> {
   const raw = process.env.ERPX_NATIVE_FINANCE_REPORTS_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeFinanceReportReader(raw)(await headers(), actor, holdingSlug, query);
+  return createNativeFinanceReportReader(raw)(incoming, actor, holdingSlug, query);
 }

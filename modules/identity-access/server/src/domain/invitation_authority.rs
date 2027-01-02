@@ -20,7 +20,7 @@ impl StaffInvitationGrant {
     }
     pub fn parse(value: &str) -> Result<Self, BusinessError> {
         let grant: Self = serde_json::from_str(value).map_err(|_| signup_unavailable())?;
-        if grant.role.is_empty() || grant.role.len() > 180 || grant.expires <= 0 {
+        if grant.role.is_empty() || grant.role.chars().count() > 180 || grant.expires <= 0 {
             return Err(signup_unavailable());
         }
         Ok(grant)
@@ -56,12 +56,12 @@ impl InvitationGrant {
             let grant: DirectInvitationGrant =
                 serde_json::from_value(raw).map_err(|_| signup_unavailable())?;
             if grant.role.is_empty()
-                || grant.role.len() > 180
+                || grant.role.chars().count() > 180
                 || grant.expires <= 0
                 || grant
                     .existing_user_id
                     .as_deref()
-                    .is_some_and(|id| id.is_empty() || id.len() > 180)
+                    .is_some_and(|id| id.is_empty() || id.chars().count() > 180)
             {
                 return Err(signup_unavailable());
             }

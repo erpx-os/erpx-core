@@ -114,7 +114,11 @@ fn origin_forbidden() -> BusinessError {
 }
 
 fn command_key_required() -> BusinessError {
-    BusinessError::new(FailureKind::InvalidInput, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "COMMAND_KEY_REQUIRED",
+        "Idempotency-Key is required.",
+    )
 }
 
 fn planning_unavailable() -> BusinessError {
@@ -126,7 +130,11 @@ fn planning_unavailable() -> BusinessError {
 }
 
 fn manufacturing_unavailable(message: &'static str) -> BusinessError {
-    BusinessError::new(FailureKind::Unavailable, "NATIVE_MANUFACTURING_UNAVAILABLE", message)
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "NATIVE_MANUFACTURING_UNAVAILABLE",
+        message,
+    )
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -147,9 +155,11 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -169,19 +179,23 @@ fn require_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, "idempotency-key")?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
-    if key.len() > MAX_KEY {
+    if key.chars().count() > MAX_KEY {
         return Err(request_invalid());
     }
     Ok(key.to_owned())
 }
 
-pub fn production_root_router(targets: Vec<ProductionRootHttpTarget>) -> Result<Router, BusinessError> {
+pub fn production_root_router(
+    targets: Vec<ProductionRootHttpTarget>,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || !valid_origin(&target.origin)
-            || configured.insert((target.host.clone(), target.holding_slug.clone()), target).is_some()
+            || configured
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .is_some()
         {
             return Err(BusinessError::invalid(
                 "MANUFACTURING_CONFIGURATION_INVALID",
@@ -194,7 +208,9 @@ pub fn production_root_router(targets: Vec<ProductionRootHttpTarget>) -> Result<
             "/api/v1/holdings/{holding_slug}/production",
             post(change_production),
         )
-        .with_state(Arc::new(ProductionRootHttpState { targets: configured })))
+        .with_state(Arc::new(ProductionRootHttpState {
+            targets: configured,
+        })))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -214,9 +230,10 @@ fn error_response(error: BusinessError) -> Response {
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     response
 }
 
@@ -227,7 +244,9 @@ fn bounded(value: Value, status: StatusCode) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -240,11 +259,16 @@ fn target<'a>(
     let host = unique_header(headers, "host")?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state.targets.get(&(host.to_owned(), slug.to_owned())).ok_or_else(missing)
+    state
+        .targets
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(missing)
 }
 
 async fn input(request: Request) -> Result<Value, BusinessError> {
-    let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| request_invalid())?;
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| request_invalid())?;
     serde_json::from_slice(&bytes).map_err(|_| request_invalid())
 }
 
@@ -255,7 +279,11 @@ async fn change_production(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let (host, origin, holding_slug) = (target.host.clone(), target.origin.clone(), target.holding_slug.clone());
+        let (host, origin, holding_slug) = (
+            target.host.clone(),
+            target.origin.clone(),
+            target.holding_slug.clone(),
+        );
         check_origin(request.headers(), &origin)?;
         let key = require_key(request.headers())?;
         let headers = request.headers().clone();
@@ -265,7 +293,11 @@ async fn change_production(
             .get(&(host.clone(), slug.clone()))
             .ok_or_else(missing)?
             .backend;
-        let request = ProductionRootHttpRequest { host: &host, holding_slug: &holding_slug, headers: &headers };
+        let request = ProductionRootHttpRequest {
+            host: &host,
+            holding_slug: &holding_slug,
+            headers: &headers,
+        };
         match classify(&body) {
             RootDispatch::Planning(path) => backend
                 .native_command(request, &path, &body, &key)
@@ -281,13 +313,17 @@ async fn change_production(
                 .native_command(request, &path, &body, &key)
                 .await?
                 .ok_or_else(|| {
-                    manufacturing_unavailable("The native Manufacturing order command is unavailable.")
+                    manufacturing_unavailable(
+                        "The native Manufacturing order command is unavailable.",
+                    )
                 }),
             RootDispatch::Accounting(review_id) => backend
                 .accounting_command(request, review_id.as_deref(), &body, &key)
                 .await?
                 .ok_or_else(|| {
-                    manufacturing_unavailable("The native Manufacturing accounting command is unavailable.")
+                    manufacturing_unavailable(
+                        "The native Manufacturing accounting command is unavailable.",
+                    )
                 }),
             RootDispatch::Order => {
                 let command = parse_order_command(&body)?;
@@ -326,7 +362,10 @@ mod tests {
 
     impl Probe {
         fn new(mode: Mode) -> Self {
-            Self { mode, ..Self::default() }
+            Self {
+                mode,
+                ..Self::default()
+            }
         }
 
         fn outcome(&self, data: Value) -> Result<Option<Value>, BusinessError> {
@@ -362,8 +401,12 @@ mod tests {
             _: &'a Value,
             _: &'a str,
         ) -> ProductionRootFuture<'a, Option<Value>> {
-            self.reviews.lock().unwrap().push(review_id.map(ToOwned::to_owned));
-            let data = json!({"id": review_id.unwrap_or("new-profile"), "status": "draft", "version": 1});
+            self.reviews
+                .lock()
+                .unwrap()
+                .push(review_id.map(ToOwned::to_owned));
+            let data =
+                json!({"id": review_id.unwrap_or("new-profile"), "status": "draft", "version": 1});
             Box::pin(async move { self.outcome(data) })
         }
 
@@ -374,10 +417,15 @@ mod tests {
             _: Value,
             key: &'a str,
         ) -> ProductionRootFuture<'a, Value> {
-            self.orders.lock().unwrap().push(command.action.as_str().to_owned());
+            self.orders
+                .lock()
+                .unwrap()
+                .push(command.action.as_str().to_owned());
             let action = command.action.as_str();
             Box::pin(async move {
-                Ok(json!({"id": "order-1", "status": "reserved", "version": 3, "journalId": null, "action": action, "key": key}))
+                Ok(
+                    json!({"id": "order-1", "status": "reserved", "version": 3, "journalId": null, "action": action, "key": key}),
+                )
             })
         }
     }
@@ -397,12 +445,24 @@ mod tests {
         }
     }
 
-    async fn serve_probe(mode: Mode) -> (Arc<Probe>, std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    async fn serve_probe(
+        mode: Mode,
+    ) -> (
+        Arc<Probe>,
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+    ) {
         let probe = Arc::new(Probe::new(mode));
         let router = production_root_router(vec![target(probe.clone())]).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        (probe, addr, tokio::spawn(async move { let _ = serve(listener, router).await; }))
+        (
+            probe,
+            addr,
+            tokio::spawn(async move {
+                let _ = serve(listener, router).await;
+            }),
+        )
     }
 
     async fn call(addr: std::net::SocketAddr, raw: String) -> (u16, String) {
@@ -418,7 +478,10 @@ mod tests {
             .and_then(|line| line.split_whitespace().nth(1))
             .and_then(|value| value.parse().ok())
             .unwrap();
-        (status, text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned())
+        (
+            status,
+            text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned(),
+        )
     }
 
     const HOST: &str = "Host: acme.example.test\r\n";
@@ -553,9 +616,19 @@ mod tests {
             ),
         )
         .await;
-        let foreign_origin =
-            call(addr, post(body).replace("Origin: https://acme.example.test", "Origin: https://evil.example.test")).await;
-        let unknown_host = call(addr, post(body).replace("Host: acme.example.test", "Host: attacker.example.test")).await;
+        let foreign_origin = call(
+            addr,
+            post(body).replace(
+                "Origin: https://acme.example.test",
+                "Origin: https://evil.example.test",
+            ),
+        )
+        .await;
+        let unknown_host = call(
+            addr,
+            post(body).replace("Host: acme.example.test", "Host: attacker.example.test"),
+        )
+        .await;
         let malformed = call(addr, post("not-json")).await;
         let bad_action = call(
             addr,
@@ -573,7 +646,10 @@ mod tests {
         );
         assert_eq!(
             unknown_host,
-            (404, "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned())
+            (
+                404,
+                "{\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Not found.\"}}".to_owned()
+            )
         );
         let invalid = "{\"error\":{\"code\":\"MANUFACTURING_ORDER_REQUEST_INVALID\",\"message\":\"Review the production order command details.\"}}".to_owned();
         assert_eq!(malformed, (422, invalid.clone()));
@@ -588,7 +664,9 @@ mod tests {
         let result = call(addr, post("{\"entity\":\"scenario\"}")).await;
         let get = call(
             addr,
-            format!("GET /api/v1/holdings/acme/production HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"),
+            format!(
+                "GET /api/v1/holdings/acme/production HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"
+            ),
         )
         .await;
         server.abort();

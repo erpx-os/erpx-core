@@ -90,7 +90,7 @@ fn verify(
         return Err(invalid_receipt());
     }
     let id = receipt["id"].as_str().ok_or_else(invalid_receipt)?;
-    if id.is_empty() || id.len() > 200 || id.contains('/') || id.contains('\\') {
+    if id.is_empty() || id.chars().count() > 200 || id.contains('/') || id.contains('\\') {
         return Err(invalid_receipt());
     }
     let version_ok = receipt["version"]
@@ -112,7 +112,7 @@ fn verify(
             }
             _ => &["submitted", "approved", "rejected"],
         };
-        if state.len() > 40 || !allowed.contains(&state) {
+        if state.chars().count() > 40 || !allowed.contains(&state) {
             return Err(invalid_receipt());
         }
     }

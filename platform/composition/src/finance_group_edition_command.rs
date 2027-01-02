@@ -27,18 +27,21 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_group_edition_command::{
-    FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts, decide_group_edition,
+    Decision, FinanceGroupEditionCommandActor, FinanceGroupEditionCommandFacts,
+    decide_group_edition,
     group_edition_purchase_companies, lock_finance_group_edition_command_sources,
     prepare_group_edition,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -179,7 +182,7 @@ async fn inspect_group_scopes(
                 )
                 .await
                 .map_err(business_group_edition)?;
-        let witness = inspection.require_allowed()?.clone();
+        let _witness = inspection.require_allowed()?.clone();
         source_purchased &= inspection.access.iter().all(|a| a.allowed_by_mode);
         witnesses.push((company_id, inspection.witness));
     }
@@ -235,13 +238,13 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
             let company = CompanyId::new(company)?;
             let headers = request.headers.clone();
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
             let mode = self.purchase_mode;
             let command_key = request.key.clone();
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let input = request.input.clone();
             self.authorizer
                 .execute_with_sources_deferred(
@@ -253,13 +256,11 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                         {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        let resolved = captured.resolve()?;
+                        if resolved.company_id != input_company {
+                            return Err(scope());
+                        }
+                        Ok(resolved)
                     },
                     WorkAuthorizationRequest {
                         permission: "finance.write".into(),
@@ -342,7 +343,7 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                                 )
                             };
                             lock_finance_group_edition_command_sources(c).await?;
-                            let (actor, _) = group_edition_actor(&current);
+                            let (actor, _) = group_edition_actor(current);
                             let result = prepare_group_edition(
                                 c,
                                 &actor,
@@ -388,8 +389,6 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
             let company = CompanyId::new(company)?;
             let headers = request.headers.clone();
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -397,6 +396,8 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
             let command_key = request.key.clone();
             let group_edition_id = request.group_edition_id.to_owned();
             let action = request.action;
+            let captured =
+                CapturedHoldingMutation::capture(request.headers, branch, department);
             let input = request.input.clone();
             self.authorizer
                 .execute_with_sources_deferred(
@@ -408,13 +409,11 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                         {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        let resolved = captured.resolve()?;
+                        if resolved.company_id != input_company {
+                            return Err(scope());
+                        }
+                        Ok(resolved)
                     },
                     WorkAuthorizationRequest {
                         permission: "finance.approve".into(),
@@ -501,16 +500,18 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                                     witnesses,
                                 )
                             };
-                            let (actor, _) = group_edition_actor(&current);
+                            let (actor, _) = group_edition_actor(current);
                             let result = decide_group_edition(
                                 c,
                                 &actor,
                                 &facts,
-                                &command_key,
-                                &group_edition_id,
-                                action,
-                                &input,
-                                clock.now().get(),
+                                Decision {
+                                    command: &command_key,
+                                    edition_id: &group_edition_id,
+                                    action,
+                                    input: &input,
+                                    now: clock.now().get(),
+                                },
                             )
                             .await?;
                             revalidate_witnesses(
@@ -528,5 +529,71 @@ impl erpx_finance_server::public::finance_group_edition_command_http::FinanceGro
                 .await
                 .map_err(business_group_edition)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{
+        HeaderMap, HeaderName, HeaderValue,
+    };
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    #[test]
+    fn mutation_resolves_complete_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve()
+            .unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.company_id.as_str(), "co-a");
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_without_selection_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let unstamped = CapturedHoldingMutation::capture(&HeaderMap::new(), None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(unstamped.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_with_partial_selection_stamps_fails_closed() {
+        let partial = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = CapturedHoldingMutation::capture(&partial, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }

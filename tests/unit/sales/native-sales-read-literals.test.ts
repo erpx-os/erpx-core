@@ -11,7 +11,7 @@ const calendar = read('calendar-customer-followups-facts.ts');
 const metric = read('metric-purchases.ts');
 const obligations = read('package-obligations.ts');
 const executive = read('executive-followup-evidence-sources.ts');
-const followups = read('followups.ts');
+const followupWork = read('followup-work.ts');
 const commerceFacts = read('commerce-facts.ts');
 const pricingPurchases = read('pricing-purchases.ts');
 const pricing = read('pricing.ts');
@@ -100,16 +100,17 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
   });
 
   test('bounded presenter family executes in Rust; list pages in Rust', () => {
-    expect(followups).toContain("nativeSalesReadRows<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate])");
-    expect(followups).not.toContain("nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write)");
-    expect(followups).not.toContain('nativeSalesReadFirst');
+    expect(executive).toContain("nativeSalesReadRows<Row>(kind, [...args, ...purchase.args, id, from, to, beforeDate])");
+    expect(executive).not.toContain("nativeSalesReadFirst<Row>(kind,[...args(a),...purchase.args,id,from,to,beforeDate],write)");
+    expect(executive).not.toContain('nativeSalesReadFirst');
     expect(customers).toContain("nativeSalesReadRows<Row>(kind,[...s.args,...purchase.args,id])");
     expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,id],write)");
     // Followup list pages the pool read-execute transport on the
     // (due_date,id) cursor (page size 500) until a short page, so the
     // complete set is preserved with no caller-unit execution.
-    expect(followups).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
-    expect(followups).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
+    expect(followupWork).toContain('nativeSalesReadRows<Row>(kind, [...binds, due, due, cursor, 500])');
+    expect(followupWork).toContain('const binds = [a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, ...purchase.args, null, null, null, null];');
+    expect(followupWork).not.toContain('nativeSalesReadAll<Row>(kind,[...args(a),...purchase.args,id??null,id??null,orderId??null,orderId??null],db)');
     expect(customers).toContain('nativeSalesReadRows<Row>(kind,[...binds,due,due,cursor,500])');
     expect(customers).not.toContain("nativeSalesReadAll<Row>(kind,[...s.args,...purchase.args,null,null,id,id],write)");
   });
@@ -153,10 +154,10 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
   test('evidence prefix and notification-by-fulfillment kinds are literals, transport consts gone', () => {
     expect(transport).not.toContain("export const SALES_RD_FOLLOWUP_EVIDENCE_PREFIX = 'sales_rd_followup_evidence_prefix';");
     expect(transport).not.toContain("export const SALES_RD_NOTIFICATION_BY_FULFILLMENT = 'sales_rd_notification_by_fulfillment';");
-    expect(followups).toContain("'sales_rd_followup_evidence_purchase_read':'sales_rd_followup_evidence_purchase_deny'");
-    expect(followups).toContain("'sales_rd_followup_evidence_true'");
-    expect(followups).not.toContain("nativeSalesPlan('sales_rd_followup_evidence_prefix',[])");
-    expect(followups).not.toContain("${evidencePrefix}");
+    expect(executive).toContain("'sales_rd_followup_evidence_purchase_read' : 'sales_rd_followup_evidence_purchase_deny'");
+    expect(executive).toContain("'sales_rd_followup_evidence_true'");
+    expect(executive).not.toContain("nativeSalesPlan('sales_rd_followup_evidence_prefix',[])");
+    expect(executive).not.toContain("${evidencePrefix}");
     expect(executive).not.toContain("nativeSalesPlan('sales_rd_followup_evidence_prefix',[])");
     expect(executive).toContain('salesFollowupMetricSource(db,actor)');
     expect(executive).not.toContain('SALES_RD_FOLLOWUP_EVIDENCE_PREFIX');
@@ -182,8 +183,8 @@ describe('Sales native read kind literals (lane471 round 3, lane478 round 4, lan
       }
     };
     walk(srcRoot);
-    expect(files).toBe(53);
-    expect(lines).toBe(1614);
+    expect(files).toBe(50);
+    expect(lines).toBe(1536);
     expect(selects).toBe(0);
     // guard-split-1: one retained sync guard contract, five binds.
     const guardText = read('sales-guard-plans.json');

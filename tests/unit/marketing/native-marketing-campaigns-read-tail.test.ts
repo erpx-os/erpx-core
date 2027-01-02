@@ -24,15 +24,10 @@ const native = vi.hoisted(() => {
 
 vi.mock('@erpx/marketing-ui/adapters/server/native-marketing-command', () => ({
   nativeMarketingStatement: native.statementFn,
-  nativeCampaignCostLink: vi.fn(),
-}));
-vi.mock('@erpx/marketing-ui/adapters/server/native-marketing-wave2', () => ({
-  nativeCreateCampaign: vi.fn(),
 }));
 vi.mock('@erpx/marketing-server/adapters/purchases', () => ({
   requireMarketingPurchasedRead: vi.fn(async () => undefined),
   marketingFinanceHistory: vi.fn(async () => []),
-  withMarketingPurchasedCommand: vi.fn(),
 }));
 vi.mock('@erpx/identity-access-server/public/iam-permissions', () => ({
   requirePermission: vi.fn(),
@@ -181,21 +176,42 @@ describe('Marketing owner-local campaign read tail', () => {
     const base = new URL('../../../modules/marketing/server/src/adapters/', import.meta.url);
     await expect(readFile(new URL('campaign-existence.ts', base), 'utf8')).rejects.toThrow();
     await expect(readFile(new URL('public-submission.ts', base), 'utf8')).rejects.toThrow(); // lane 210 retired
+    await expect(readFile(new URL('../public/marketing-campaigns.ts', base), 'utf8')).rejects.toThrow();
     const campaigns = await readFile(new URL('campaigns.ts', base), 'utf8');
+    const application = await readFile(new URL('../application/campaigns.ts', base), 'utf8');
+    const domain = await readFile(new URL('../domain/campaigns.ts', base), 'utf8');
+    const transport = await readFile(new URL('native-marketing-read.ts', base), 'utf8');
+    const registry = await readFile(new URL('../public/native_read.rs', base), 'utf8');
+    const linkCost = await readFile(new URL('link_cost.rs', base), 'utf8');
 
     const predicate = 'SELECT 1 FROM marketing_campaigns WHERE id=? AND company_id=?';
-    // r56 deleted the TS wrapper: the owner read port owns the exact statement
-    // and both consumers now run it on their own Holding transaction.
-    for (const consumer of [campaigns]) {
-      expect(consumer).toContain("'campaign-exists'");
-      expect(consumer).not.toContain('campaign-existence');
-      expect(consumer).not.toContain(predicate);
+    // The legacy campaign command (changeMarketingCampaign create/link-cost
+    // replay+commit) retired from TS, so its campaign-exists consumer in
+    // this adapter is gone. The native link-cost path asserts existence on
+    // its own connection; the owner read plan and transport kind stay registered.
+    for (const consumer of [campaigns, application, domain]) {
+      expect(consumer).not.toContain('marketingCampaignCommand');
     }
-    // The public-submission consumer retired to the native submission route,
-    // which re-derives campaign existence inside the owner transaction.
-    expect(campaigns).toContain("nativeMarketingPlan('campaign-exists')");
-    expect(campaigns).toContain('fill(contract.campaignExistsFrame,{plan:exists.sql})');
-    expect(campaigns).toContain('[i.campaignId,a.companyId]');
+    expect(campaigns).not.toContain('changeMarketingCampaign');
+    expect(campaigns).not.toContain('nativeCreateCampaign');
+    expect(campaigns).not.toContain('nativeCampaignCostLink');
+    expect(campaigns).not.toContain('withMarketingPurchasedCommand');
+    expect(campaigns).not.toContain('campaignExistsFrame');
+    expect(campaigns).not.toContain("nativeMarketingPlan('campaign-exists')");
+    expect(campaigns).not.toContain('[i.campaignId,a.companyId]');
+    expect(campaigns).not.toContain('campaign-existence');
+    expect(campaigns).not.toContain('campaign-exists');
+    expect(campaigns).not.toContain(predicate);
+    expect(application).not.toContain('MarketingCampaignMutation');
+    // Retained reads keep their native owner statement and exported surface.
+    expect(campaigns).toContain("nativeMarketingStatement('marketing_campaigns_read',{actor:a})");
+    expect(campaigns).toContain('export async function marketingCampaigns');
+    expect(campaigns).toContain('export async function marketingCostSources');
+    expect(domain).toContain('export type MarketingCostSource');
+    expect(transport).toContain("'campaign-exists'");
+    expect(registry).toContain('pub const RD_CAMPAIGN_EXISTS');
+    expect(registry).toContain('pub const CAMPAIGN_EXISTS_READ');
+    expect(linkCost).toContain('campaign-exists assertion, the Finance guard port');
   });
 
   it('routes executive evidence row reads through the native owner port', async () => {

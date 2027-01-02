@@ -172,11 +172,12 @@ pub fn descendants(tree: &[Value], node: &str) -> HashSet<String> {
         if !seen.insert(current.clone()) {
             continue;
         }
-        for row in tree {
-            if text(row, "parentId").as_deref() == Some(current.as_str()) {
-                if let Some(id) = text(row, "id") {
-                    stack.push(id);
-                }
+        for row in tree
+            .iter()
+            .filter(|row| text(row, "parentId").as_deref() == Some(current.as_str()))
+        {
+            if let Some(id) = text(row, "id") {
+                stack.push(id);
             }
         }
     }
@@ -244,7 +245,7 @@ pub fn access_entries(
             in_tree && haystack.contains(&q)
         })
         .collect();
-    rows.sort_by(|a, b| text(a, "id").cmp(&text(b, "id")));
+    rows.sort_by_key(|row| text(row, "id"));
     let mut after = String::new();
     // Retained `if (params.get("cursor"))`: an empty cursor is no cursor.
     if let Some(raw_cursor) = cursor.filter(|raw| !raw.is_empty()) {

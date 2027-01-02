@@ -1,39 +1,3 @@
-//! Owner-local accounting-save port prep for expense claims:
-//! Rust port of retained TS `saveExpenseAccounting`
-//! (`application/expense-commands.ts` `createSaveExpenseAccounting`
-//! + `adapters/expense-workflow.ts` `prepareAccounting`), following
-//! the landed submit/cancel arm precedents in
-//! [`super::expense_flow_facts`].
-//!
-//! Retained order, mirrored exactly:
-//! 1. expense-authority snapshot captured (landed
-//!    `expense_authority_snapshot` over the registered snapshot
-//!    plan) — before the row/approval reads, as TS captures
-//!    `authority` first;
-//! 2. approval facts read through the bound port (`canDecide` +
-//!    instance id, workflow `approvalView`);
-//! 3. pure gates: v2 + `accounts_review` stage + `canDecide`
-//!    (else `403 ACCOUNTS_REVIEW_REQUIRED`), then the accounting
-//!    violation checks (`422 TAX_INVALID` when recoverable tax is
-//!    not below gross, `422 POSTING_DATE_INVALID` when the entry
-//!    date precedes the expense date);
-//! 4. staged guards evaluated in retained order (authority
-//!    snapshot equality, staff assignment, accounting
-//!    independence, row version/stage, accounting authority,
-//!    expense category, open period) — each condition executed
-//!    verbatim from its registered plan on the caller's
-//!    connection; denial is `EXPENSE_CHANGED`, exactly the
-//!    submit/cancel arms' staged-guard equivalent;
-//! 5. `pp_expense_workflow_stmt_1` verbatim (category, net, tax,
-//!    accounting JSON with `preparedBy`, now, id).
-//!
-//! Command replay (`expense.accounting.save`), the purchased
-//! command wrapper (`settle-existing` purpose), ledger commit and
-//! receipt writing stay composition duties, as with submit/cancel.
-//! The staff guard condition is identity-owned
-//! (`pc_staff_person_assignment_guard`); composition renders it
-//! through the port below — unbound, this executor fails loud
-//! before any write.
 use crate::adapters::assistant_quota_sql::expense_authority_snapshot;
 use crate::adapters::expense_route::ExpensePurchaseAuthorityActor;
 use crate::adapters::native_command_sql::statement;
@@ -76,9 +40,9 @@ pub struct ExpenseAccountingApprovalFacts {
 pub trait ExpenseAccountingPorts: Sync {
     fn approval_view<'a>(
         &'a self,
-        connection: &'a mut PgConnection,
-        actor: &'a ExpensePurchaseAuthorityActor,
-        expense_id: &'a str,
+        _connection: &'a mut PgConnection,
+        _actor: &'a ExpensePurchaseAuthorityActor,
+        _expense_id: &'a str,
     ) -> PgWorkFuture<'a, ExpenseAccountingApprovalFacts, BusinessError> {
         Box::pin(async move { Err(port_unavailable().into()) })
     }

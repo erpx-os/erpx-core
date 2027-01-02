@@ -22,7 +22,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_book_adjustment_command::{
-    FinanceBookAdjustmentCommandActor, FinanceBookAdjustmentCommandFacts, decide_book_adjustment,
+    DecideBookAdjustmentParams, FinanceBookAdjustmentCommandActor,
+    FinanceBookAdjustmentCommandFacts, decide_book_adjustment,
     lock_finance_book_adjustment_command_sources, prepare_book_adjustment, reverse_book_adjustment,
 };
 use erpx_identity_access_server::public::{
@@ -236,7 +237,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                 (facts, Some(witness))
                             };
                             lock_finance_book_adjustment_command_sources(c).await?;
-                            let actor = book_adjustment_actor(&current);
+                            let actor = book_adjustment_actor(current);
                             let result = prepare_book_adjustment(
                                 c,
                                 &actor,
@@ -379,17 +380,17 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                 (facts, Some(witness))
                             };
                             lock_finance_book_adjustment_command_sources(c).await?;
-                            let actor = book_adjustment_actor(&current);
-                            let result = decide_book_adjustment(
+                            let actor = book_adjustment_actor(current);
+                            let result = decide_book_adjustment(DecideBookAdjustmentParams {
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &adjustment_id,
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                adjustment_id: &adjustment_id,
                                 action,
-                                &input,
-                                clock.now().get(),
-                            )
+                                input: &input,
+                                now: clock.now().get(),
+                            })
                             .await?;
                             if let Some(witness) = &witness {
                                 PgCompanyPurchaseReader::new(
@@ -523,7 +524,7 @@ impl erpx_finance_server::public::finance_book_adjustment_command_http::FinanceB
                                 (facts, Some(witness))
                             };
                             lock_finance_book_adjustment_command_sources(c).await?;
-                            let actor = book_adjustment_actor(&current);
+                            let actor = book_adjustment_actor(current);
                             let result = reverse_book_adjustment(
                                 c,
                                 &actor,

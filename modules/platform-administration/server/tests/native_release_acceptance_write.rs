@@ -201,14 +201,14 @@ impl ReleaseAcceptanceWritePorts for FakePorts {
     }
     fn commit_evidence<'a>(
         &'a mut self,
-        _actor: &'a ReleaseAcceptanceActor,
-        _key: &'a str,
-        release_id: &'a str,
-        _raw: &'a Value,
-        version: i64,
-        manifest: Value,
-        _now: i64,
+        request: CommitEvidence<'a>,
     ) -> ReleaseAcceptanceWriteFuture<'a, Value> {
+        let CommitEvidence {
+            release_id,
+            version,
+            manifest,
+            ..
+        } = request;
         self.calls.lock().unwrap().push("commit".into());
         let id = release_id.to_owned();
         Box::pin(async move { Ok(json!({"id": id, "version": version, "manifest": manifest})) })

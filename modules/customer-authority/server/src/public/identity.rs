@@ -1,10 +1,10 @@
 //! Portable Customer Authority customer identity-change contract.
-pub use crate::adapters::identity_postgres::PgCustomerIdentity;
-pub use crate::application::identity::{
+pub use crate::identity::postgres::PgCustomerIdentity;
+pub use crate::identity::app::{
     IdentityCommandRepository, IdentityFuture, IdentityReadRepository, change_customer_identity,
     identity_detail, identity_work, identity_workspace, request_customer_identity_change,
 };
-pub use crate::domain::identity::{
+pub use crate::identity::model::{
     ChangePlan, CustomerAddress, CustomerIdentity, CustomerSnapshot, IdentityChange,
     IdentityChangeAction, IdentityChangeRow, IdentityCustomer, IdentityEventRow, IdentityRequest,
     MAX_ADDRESS_LINE, MAX_CANDIDATES, MAX_CITY, MAX_EMAIL, MAX_EVIDENCE, MAX_HISTORY_ROWS,

@@ -56,6 +56,7 @@ pub fn owner_or_member(alias: &str) -> String {
 }
 
 /// Render the task-owner witness for one closed task alias and user slot.
+#[cfg(test)]
 pub fn task_owner(task: &str, user: &str) -> String {
     format!(
         "EXISTS({} AND iam_same_person(hp.owner_user_id,{user},{task}.company_id))",
@@ -71,6 +72,7 @@ pub fn task_owner(task: &str, user: &str) -> String {
 }
 
 /// Render the owner-or-member column scope for one closed alias tuple.
+#[cfg(test)]
 pub fn owner_or_member_column(
     project: &str,
     user: &str,
@@ -85,6 +87,7 @@ pub fn owner_or_member_column(
 }
 
 /// Render the handover source probe for one closed post alias and user slot.
+#[cfg(test)]
 pub fn handover_source(post: &str, user: &str) -> String {
     format!(
         "{}\n          AND (iam_same_person(hp.owner_user_id,{user},hp.company_id)\n            OR {})",
@@ -101,6 +104,7 @@ pub fn handover_source(post: &str, user: &str) -> String {
 }
 
 /// Render the social audience probe for one closed source alias.
+#[cfg(test)]
 pub fn social_audience(alias: &str) -> String {
     format!(
         "{}\n      AND {}",

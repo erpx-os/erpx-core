@@ -7,13 +7,13 @@
 //! transaction, touches SQL or writes another owner's rows.
 use crate::domain::accounting_profile_wave3::{
     PROFILE_CREATE_OPERATION, ProfileDraft, ProfileRow, ReviewInput, ReviewPlan, invalid,
-    plan_create, plan_review,
-    require_profile_sources,
+    plan_create, plan_review, require_profile_sources,
 };
-use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
+use serde_json::{self, Value};
+use erpx_platform_shared_server::public::{
+    BusinessError, CommandKey, FailureKind, TimestampMillis,
+};
 use serde::Serialize;
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -33,7 +33,12 @@ pub struct ProfileActor {
 
 impl ProfileActor {
     pub fn requires(&self, permission: &str) -> Result<(), BusinessError> {
-        if self.authority_json.contains(permission) {
+        let authority = serde_json::from_str::<Value>(&self.authority_json).unwrap_or(Value::Null);
+        if authority
+            .get("permissions")
+            .and_then(Value::as_array)
+            .is_some_and(|grants| grants.iter().any(|grant| grant.as_str() == Some(permission)))
+        {
             Ok(())
         } else {
             Err(BusinessError::new(
@@ -84,7 +89,6 @@ pub struct ProfileReview<'a> {
 pub trait ProfileRepository: Send {
     type Error: From<BusinessError> + Send;
 
-    fn connection(&mut self) -> Option<&mut PgConnection>;
 
     fn lock_command<'a>(&'a mut self, key: &'a str) -> ProfileFuture<'a, (), Self::Error>;
     fn request_hash<'a>(&'a mut self, identity: &'a str) -> ProfileFuture<'a, String, Self::Error>;
@@ -278,7 +282,7 @@ pub async fn review_profile<R: ProfileRepository>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_runtime_server::public::http_support::serde_json::json;
+    use serde_json::json;
 
     fn actor(user: &str) -> ProfileActor {
         ProfileActor {
@@ -295,6 +299,13 @@ mod tests {
     fn permission_check_reads_caller_authority() {
         assert!(actor("maker").requires("finance.write").is_ok());
         let mut denied = actor("maker");
+        denied.authority_json = json!({
+            "company_id": "finance.write",
+            "permissions": ["finance.write.other", "finance.approve"],
+        })
+        .to_string();
+        assert!(denied.requires("finance.write").is_err());
+        assert!(denied.requires("finance.approve").is_ok());
         denied.authority_json = "{}".into();
         assert!(denied.requires("finance.write").is_err());
     }

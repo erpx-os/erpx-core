@@ -122,7 +122,7 @@ pub async fn read_field_evidence_candidates(
     query: FieldExecutiveQuery,
     record_id: Option<&str>,
 ) -> Result<CurrentFieldExecutiveCandidates, Error> {
-    if record_id.is_some_and(|v| v.is_empty() || v.encode_utf16().count() > 200) {
+    if record_id.is_some_and(|v| v.is_empty() || v.chars().count() > 200) {
         return Err(BusinessError::invalid(
             "INVALID_FIELD_REPORT_QUERY",
             "Use a registered Field report and date interval.",

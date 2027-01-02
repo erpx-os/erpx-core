@@ -55,17 +55,16 @@ pub fn validate(input: &SaveQuickAccessInput) -> Result<ValidatedQuickAccess, Bu
             "Use a nonnegative shortcut version.",
         ));
     }
-    if let Some(pins) = &input.pinned_ids {
-        if pins.len() > MAX_PINS || pins.iter().any(|id| !id_valid(id)) || {
+    if let Some(pins) = &input.pinned_ids
+        && (pins.len() > MAX_PINS || pins.iter().any(|id| !id_valid(id)) || {
             let mut seen = std::collections::HashSet::with_capacity(pins.len());
             pins.iter().any(|id| !seen.insert(id.as_str()))
-        } {
+        }) {
             return Err(invalid(
                 "INVALID_SHORTCUTS",
                 "Choose up to six unique shortcuts.",
             ));
         }
-    }
     Ok(ValidatedQuickAccess {
         pinned_ids: input.pinned_ids.clone(),
         expected_version: input.expected_version,

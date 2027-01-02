@@ -1,5 +1,5 @@
 import {legalWorkspaceSnapshot} from "@erpx/legal-ui/lib/workspace-snapshot";
-import {legalPackageEnforcementMode} from '@erpx/commercial-server/adapters/development-package-enforcement';
+import {legalPackageEnforcementMode} from '@erpx/commercial-server/public/development-package-enforcement';
 import {legalCorePermission,type LegalPurchaseCapability} from '@erpx/legal-server/domain/purchases';
 import {legalReadScope,withLegalPurchasedCommand,inLegalOwnerUnit} from '@erpx/legal-server/adapters/purchases';
 import {parseItem} from '@erpx/legal-server/domain/model';

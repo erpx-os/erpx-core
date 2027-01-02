@@ -463,3 +463,103 @@ async fn public_supplier_bill_policy_uses_signed_work_and_legacy_receipts() {
         assert_eq!(effects, (2, 2, 2));
     }).await;
 }
+
+#[tokio::test]
+async fn supply_writes_without_finance_write_are_refused_and_persist_nothing() {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, StatusCode};
+    use erpx_platform_composition::{
+        commerce_posting_setup::{
+            CommercePostingSetupRouter, commerce_posting_setup_composed_router,
+        },
+        finance_journal_detail_http::FinanceJournalReadScopeHeaders,
+        procurement::{ProcurementBackend, ProcurementConfiguration, ProcurementService},
+    };
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use erpx_procurement_server::public::supplier_bill_command_http::{
+        SupplierBillCommandHttpTarget, supplier_bill_command_http_router,
+    };
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        let pool = &p.system.holdings[0];
+        sqlx::raw_sql(r#"
+            INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)
+            VALUES('*','custom_finance_review',2,'["commerce.read","finance.read","module.finance.read","module.procurement.read"]','[]','["holding"]','fixture',0);
+            UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';
+            UPDATE assignments SET modules_json='["procurement","finance"]' WHERE id IN ('finance-fixture-a','finance-fixture-b');
+        "#).execute(pool.raw()).await.unwrap();
+        let now = p.system.scenario.clock.now().get();
+        let expires = now + 3_600_000;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES('company','supply',1,'active',0,{expires},1,'Fixture purchase','Fixture evidence',{now});\
+             INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT 'grant-supply-denied','company',package_id,'fixture-a','fixture-hash',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),{now} FROM company_package_grants WHERE company_id='company' AND package_id='supply'"
+        ))).execute(pool.raw()).await.unwrap();
+        let host = "acme.example.test";
+        let origin = "https://acme.example.test";
+        let backend = Arc::new(ProcurementBackend::new(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FinanceJournalReadScopeHeaders),
+            Arc::new(ProcurementService::new(
+                p.authorizer.clone(),
+                ProcurementConfiguration::new(HoldingId::new("h001").unwrap(), CompanyId::new("company").unwrap()),
+                p.system.scenario.clock.clone(),
+            )),
+        ));
+        let bill_router = supplier_bill_command_http_router(vec![SupplierBillCommandHttpTarget {
+            host: host.into(), holding_slug: "acme".into(), origin: origin.into(), backend,
+        }]).unwrap();
+        let posting_router = commerce_posting_setup_composed_router(CommercePostingSetupRouter {
+            host: host.into(), holding_slug: "acme".into(), origin: origin.into(),
+            pool: pool.clone(), clock: p.system.scenario.clock.clone(),
+            authorizer: p.authorizer.clone(),
+            policy: Arc::new(review::account::fixture::account::policy()),
+            holding: HoldingId::new("h001").unwrap(),
+        }).unwrap();
+        let token = p.maker_token.expose().to_owned();
+        let make = |uri: &str, key: &str, body: &str| {
+            Request::post(uri)
+                .header("host", host)
+                .header("content-type", "application/json")
+                .header("cookie", format!("__Host-erpx-product={token}"))
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "finance-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .header("idempotency-key", key)
+                .body(Body::from(body.to_owned())).unwrap()
+        };
+        let dispatch = |router: axum::Router, request: Request<Body>| async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        };
+        let bill_body = r#"{"fulfillmentId":"fulfillment-1","expectedVersion":1,"reference":"REF-DENIED","invoiceDate":"2026-09-03","dueDate":"2026-09-10","evidence":"Actual supplier invoice agrees with the received goods","lines":[{"fulfillmentLineId":"fulfill-line-1","quantity":"2","price":"10.00","taxBps":0}]}"#;
+        let (status, error) = dispatch(bill_router, make("/api/v1/holdings/acme/supplier-bills/capture", "bill-denied-1", bill_body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+        assert_eq!(error, json!({"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}));
+        let bill_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM procurement_bill_matches WHERE id='bill-match-bill-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_receipts WHERE match_id='bill-match-bill-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_lines WHERE match_id='bill-match-bill-denied-1'),
+                (SELECT count(*) FROM procurement_bill_match_events WHERE match_id='bill-match-bill-denied-1'),
+                (SELECT count(*) FROM command_receipts WHERE command_id='bill-denied-1' AND operation='procurement.bill.capture')",
+        ).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(bill_counts, (0, 0, 0, 0, 0));
+        let posting_body = r#"{"expectedVersion":0,"contextKey":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","chartId":"chart-1","currency":"THB","receivableAccountId":"acct-receivable","payableAccountId":"acct-payable","revenueAccountId":"acct-revenue","inventoryAccountId":"acct-inventory","clearingAccountId":"acct-clearing","cogsAccountId":"acct-cogs","inputTaxAccountId":"acct-input-tax","outputTaxAccountId":"acct-output-tax","cashAccountId":"acct-cash","reason":"Initial company setup"}"#;
+        let (status, error) = dispatch(posting_router, make("/api/v1/holdings/acme/commerce/posting-setup", "posting-denied-1", posting_body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+        assert_eq!(error, json!({"error":{"code":"PERMISSION_REQUIRED","message":"Your selected role does not grant this permission."}}));
+        let posting_counts: (i64, i64) = sqlx::query_as(
+            "SELECT
+                (SELECT count(*) FROM commerce_settings WHERE company_id='company'),
+                (SELECT count(*) FROM command_receipts WHERE command_id='posting-denied-1' AND operation='commerce.posting-setup.initialize')",
+        ).fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(posting_counts, (0, 0));
+    }).await;
+}

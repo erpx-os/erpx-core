@@ -18,7 +18,8 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 const BODY_LIMIT: usize = 64 * 1024;
 const MAX_KEY: usize = 200;
 
-pub type PostingSetupHttpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+pub type PostingSetupHttpFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 #[derive(Clone, Debug)]
 pub struct PostingSetupHttpRequest<'a> {
@@ -42,7 +43,10 @@ impl PostingSetupHttpResponse {
 }
 
 pub trait PostingSetupHttpBackend: Send + Sync {
-    fn read<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value>;
+    fn read<'a>(
+        &'a self,
+        request: PostingSetupHttpRequest<'a>,
+    ) -> PostingSetupHttpFuture<'a, Value>;
     fn initialize<'a>(
         &'a self,
         request: PostingSetupHttpRequest<'a>,
@@ -83,7 +87,11 @@ fn origin_forbidden() -> BusinessError {
 }
 
 fn command_key_required() -> BusinessError {
-    BusinessError::new(FailureKind::InvalidInput, "COMMAND_KEY_REQUIRED", "Idempotency-Key is required.")
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "COMMAND_KEY_REQUIRED",
+        "Idempotency-Key is required.",
+    )
 }
 
 fn unique_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, BusinessError> {
@@ -104,9 +112,11 @@ fn valid_origin(origin: &str) -> bool {
             None => (rest, None),
         };
         !host.is_empty()
-            && !host.bytes().any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
+            && !host
+                .bytes()
+                .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -127,7 +137,7 @@ fn require_key(headers: &HeaderMap) -> Result<String, BusinessError> {
     let key = unique_header(headers, "idempotency-key")?
         .filter(|value| !value.is_empty())
         .ok_or_else(command_key_required)?;
-    if key.len() > MAX_KEY {
+    if key.chars().count() > MAX_KEY {
         return Err(request_invalid());
     }
     Ok(key.to_owned())
@@ -139,7 +149,9 @@ pub fn posting_setup_router(targets: Vec<PostingSetupHttpTarget>) -> Result<Rout
         if target.host.is_empty()
             || target.holding_slug.is_empty()
             || !valid_origin(&target.origin)
-            || configured.insert((target.host.clone(), target.holding_slug.clone()), target).is_some()
+            || configured
+                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .is_some()
         {
             return Err(BusinessError::invalid(
                 "MANUFACTURING_CONFIGURATION_INVALID",
@@ -152,7 +164,9 @@ pub fn posting_setup_router(targets: Vec<PostingSetupHttpTarget>) -> Result<Rout
             "/api/v1/holdings/{holding_slug}/production/posting-setup",
             get(read_setup).post(initialize),
         )
-        .with_state(Arc::new(PostingSetupHttpState { targets: configured })))
+        .with_state(Arc::new(PostingSetupHttpState {
+            targets: configured,
+        })))
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -172,9 +186,10 @@ fn error_response(error: BusinessError) -> Response {
         Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
     )
         .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
     response
 }
 
@@ -185,7 +200,9 @@ fn bounded(value: Value, status: StatusCode) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ] {
-        response.headers_mut().insert(name, HeaderValue::from_static(value));
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
     }
     response
 }
@@ -198,11 +215,16 @@ fn target<'a>(
     let host = unique_header(headers, "host")?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state.targets.get(&(host.to_owned(), slug.to_owned())).ok_or_else(missing)
+    state
+        .targets
+        .get(&(host.to_owned(), slug.to_owned()))
+        .ok_or_else(missing)
 }
 
 async fn input(request: Request) -> Result<Value, BusinessError> {
-    let bytes = to_bytes(request.into_body(), BODY_LIMIT).await.map_err(|_| request_invalid())?;
+    let bytes = to_bytes(request.into_body(), BODY_LIMIT)
+        .await
+        .map_err(|_| request_invalid())?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| request_invalid())?;
     if !value.is_object() {
         return Err(request_invalid());
@@ -255,7 +277,10 @@ async fn initialize(
         // the Account session from these headers inside its unit.
         let headers = request.headers().clone();
         let body = input(request).await?;
-        let backend = state.targets.get(&(host.clone(), slug.clone())).ok_or_else(missing)?;
+        let backend = state
+            .targets
+            .get(&(host.clone(), slug.clone()))
+            .ok_or_else(missing)?;
         backend
             .backend
             .initialize(
@@ -271,7 +296,10 @@ async fn initialize(
     }
     .await;
     match result {
-        Ok(data) => bounded(PostingSetupHttpResponse { data }.value(), StatusCode::CREATED),
+        Ok(data) => bounded(
+            PostingSetupHttpResponse { data }.value(),
+            StatusCode::CREATED,
+        ),
         Err(error) => error_response(error),
     }
 }
@@ -283,7 +311,10 @@ mod tests {
     #[test]
     fn envelope_is_exactly_data() {
         assert_eq!(
-            PostingSetupHttpResponse { data: serde_json::json!({"companyId": "c1"}) }.value(),
+            PostingSetupHttpResponse {
+                data: serde_json::json!({"companyId": "c1"})
+            }
+            .value(),
             serde_json::json!({"data": {"companyId": "c1"}})
         );
     }
@@ -293,17 +324,25 @@ mod tests {
         let headers = HeaderMap::new();
         assert!(check_origin(&headers, "https://acme.jesadakorn.com").is_ok());
         let mut headers = HeaderMap::new();
-        headers.insert("origin", HeaderValue::from_static("https://acme.jesadakorn.com"));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://acme.jesadakorn.com"),
+        );
         assert!(check_origin(&headers, "https://acme.jesadakorn.com").is_ok());
         assert_eq!(
-            check_origin(&headers, "https://evil.example").unwrap_err().code,
+            check_origin(&headers, "https://evil.example")
+                .unwrap_err()
+                .code,
             "ORIGIN_FORBIDDEN"
         );
     }
 
     #[test]
     fn command_key_is_required() {
-        assert_eq!(require_key(&HeaderMap::new()).unwrap_err().code, "COMMAND_KEY_REQUIRED");
+        assert_eq!(
+            require_key(&HeaderMap::new()).unwrap_err().code,
+            "COMMAND_KEY_REQUIRED"
+        );
         let mut headers = HeaderMap::new();
         headers.insert("Idempotency-Key", HeaderValue::from_static("key-1"));
         assert_eq!(require_key(&headers).unwrap(), "key-1");
@@ -320,7 +359,9 @@ mod tests {
 
     impl PostingSetupHttpBackend for Probe {
         fn read<'a>(&'a self, _: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
-            Box::pin(async { Ok(serde_json::json!({"configuration": null, "charts": [], "accounts": []})) })
+            Box::pin(async {
+                Ok(serde_json::json!({"configuration": null, "charts": [], "accounts": []}))
+            })
         }
         fn initialize<'a>(
             &'a self,
@@ -337,7 +378,11 @@ mod tests {
     impl PostingSetupHttpBackend for Failing {
         fn read<'a>(&'a self, _: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
             Box::pin(async {
-                Err(BusinessError::new(FailureKind::Conflict, "TEST_CONFLICT", "Test conflict."))
+                Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "TEST_CONFLICT",
+                    "Test conflict.",
+                ))
             })
         }
         fn initialize<'a>(
@@ -347,7 +392,11 @@ mod tests {
             _: &'a str,
         ) -> PostingSetupHttpFuture<'a, Value> {
             Box::pin(async {
-                Err(BusinessError::new(FailureKind::Conflict, "TEST_CONFLICT", "Test conflict."))
+                Err(BusinessError::new(
+                    FailureKind::Conflict,
+                    "TEST_CONFLICT",
+                    "Test conflict.",
+                ))
             })
         }
     }
@@ -355,10 +404,19 @@ mod tests {
     struct Capture(Arc<std::sync::Mutex<Option<String>>>);
 
     impl PostingSetupHttpBackend for Capture {
-        fn read<'a>(&'a self, request: PostingSetupHttpRequest<'a>) -> PostingSetupHttpFuture<'a, Value> {
-            let host = request.headers.get("host").and_then(|value| value.to_str().ok()).map(str::to_owned);
+        fn read<'a>(
+            &'a self,
+            request: PostingSetupHttpRequest<'a>,
+        ) -> PostingSetupHttpFuture<'a, Value> {
+            let host = request
+                .headers
+                .get("host")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             *self.0.lock().unwrap() = host;
-            Box::pin(async { Ok(serde_json::json!({"configuration": null, "charts": [], "accounts": []})) })
+            Box::pin(async {
+                Ok(serde_json::json!({"configuration": null, "charts": [], "accounts": []}))
+            })
         }
         fn initialize<'a>(
             &'a self,
@@ -366,7 +424,11 @@ mod tests {
             input: Value,
             key: &'a str,
         ) -> PostingSetupHttpFuture<'a, Value> {
-            let host = request.headers.get("host").and_then(|value| value.to_str().ok()).map(str::to_owned);
+            let host = request
+                .headers
+                .get("host")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             *self.0.lock().unwrap() = host;
             Box::pin(async move { Ok(serde_json::json!({"echo": input, "key": key})) })
         }
@@ -404,7 +466,9 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { let _ = serve(listener, router).await; });
+        let server = tokio::spawn(async move {
+            let _ = serve(listener, router).await;
+        });
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(raw.as_bytes()).await.unwrap();
         let mut bytes = Vec::new();
@@ -429,8 +493,14 @@ mod tests {
         let raw = format!("GET {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
         let (status, body, head) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 200);
-        assert_eq!(body, r#"{"data":{"accounts":[],"charts":[],"configuration":null}}"#);
-        assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+        assert_eq!(
+            body,
+            r#"{"data":{"accounts":[],"charts":[],"configuration":null}}"#
+        );
+        assert!(
+            head.to_lowercase()
+                .contains("cache-control: private, no-store")
+        );
     }
 
     #[tokio::test]
@@ -442,7 +512,10 @@ mod tests {
         );
         let (status, body, _) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 201);
-        assert_eq!(body, r#"{"data":{"echo":{"chartId":"c1"},"key":"setup-key-1"}}"#);
+        assert_eq!(
+            body,
+            r#"{"data":{"echo":{"chartId":"c1"},"key":"setup-key-1"}}"#
+        );
     }
 
     #[tokio::test]
@@ -454,7 +527,10 @@ mod tests {
         );
         let (status, body, _) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 422);
-        assert_eq!(body, r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}"#);
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}"#
+        );
     }
 
     #[tokio::test]
@@ -467,7 +543,11 @@ mod tests {
             )
         };
         let expected = r#"{"error":{"code":"MANUFACTURING_POSTING_REQUEST_INVALID","message":"Use one unambiguous Manufacturing posting-setup request."}}"#;
-        let (status, body, _) = call(probe_router(Arc::new(Probe)), post(&format!("{PATH}?x=1"), payload)).await;
+        let (status, body, _) = call(
+            probe_router(Arc::new(Probe)),
+            post(&format!("{PATH}?x=1"), payload),
+        )
+        .await;
         assert_eq!(status, 422);
         assert_eq!(body, expected);
         let (status, body, _) = call(probe_router(Arc::new(Probe)), post(PATH, "[1,2]")).await;
@@ -483,13 +563,20 @@ mod tests {
         let raw = format!("GET {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
         let (status, body, head) = call(probe_router(Arc::new(Failing)), raw).await;
         assert_eq!(status, 409);
-        assert_eq!(body, r#"{"error":{"code":"TEST_CONFLICT","message":"Test conflict."}}"#);
-        assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+        assert_eq!(
+            body,
+            r#"{"error":{"code":"TEST_CONFLICT","message":"Test conflict."}}"#
+        );
+        assert!(
+            head.to_lowercase()
+                .contains("cache-control: private, no-store")
+        );
     }
 
     const NOT_FOUND_BODY: &str = r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#;
     const INVALID_BODY: &str = r#"{"error":{"code":"MANUFACTURING_POSTING_REQUEST_INVALID","message":"Use one unambiguous Manufacturing posting-setup request."}}"#;
-    const KEY_REQUIRED_BODY: &str = r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}"#;
+    const KEY_REQUIRED_BODY: &str =
+        r#"{"error":{"code":"COMMAND_KEY_REQUIRED","message":"Idempotency-Key is required."}}"#;
     const ORIGIN_BODY: &str = r#"{"error":{"code":"ORIGIN_FORBIDDEN","message":"Use the application origin for this action."}}"#;
     const GET_OK_BODY: &str = r#"{"data":{"accounts":[],"charts":[],"configuration":null}}"#;
 
@@ -499,10 +586,18 @@ mod tests {
         headers.insert("origin", HeaderValue::from_static(""));
         assert!(check_origin(&headers, "https://acme.example.test").is_ok());
         let mut headers = HeaderMap::new();
-        headers.append("origin", HeaderValue::from_static("https://acme.example.test"));
-        headers.append("origin", HeaderValue::from_static("https://acme.example.test"));
+        headers.append(
+            "origin",
+            HeaderValue::from_static("https://acme.example.test"),
+        );
+        headers.append(
+            "origin",
+            HeaderValue::from_static("https://acme.example.test"),
+        );
         assert_eq!(
-            check_origin(&headers, "https://acme.example.test").unwrap_err().code,
+            check_origin(&headers, "https://acme.example.test")
+                .unwrap_err()
+                .code,
             "MANUFACTURING_POSTING_REQUEST_INVALID"
         );
     }
@@ -552,17 +647,32 @@ mod tests {
             target("acme.example.test", "", valid_origin),
             target("acme.example.test", "acme", ""),
             target("acme.example.test", "acme", "http://acme.example.test"),
-            target("acme.example.test", "acme", "https://acme.example.test/evil"),
+            target(
+                "acme.example.test",
+                "acme",
+                "https://acme.example.test/evil",
+            ),
             target("acme.example.test", "acme", "https://acme.example.test?x=1"),
             target("acme.example.test", "acme", "https://acme.example.test#x"),
-            target("acme.example.test", "acme", "https://user@acme.example.test"),
+            target(
+                "acme.example.test",
+                "acme",
+                "https://user@acme.example.test",
+            ),
             target("acme.example.test", "acme", "https://acme.example.test:0"),
-            target("acme.example.test", "acme", "https://acme.example.test:99999"),
+            target(
+                "acme.example.test",
+                "acme",
+                "https://acme.example.test:99999",
+            ),
             target("acme.example.test", "acme", "https://acme.example.test:abc"),
         ] {
             let error = posting_setup_router(vec![bad]).unwrap_err();
             assert_eq!(error.code, "MANUFACTURING_CONFIGURATION_INVALID");
-            assert_eq!(error.message, "Use exact distinct registered Holding targets.");
+            assert_eq!(
+                error.message,
+                "Use exact distinct registered Holding targets."
+            );
             assert_eq!(error.kind, FailureKind::InvalidInput);
         }
         let duplicate = posting_setup_router(vec![
@@ -571,18 +681,22 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(duplicate.code, "MANUFACTURING_CONFIGURATION_INVALID");
-        assert!(posting_setup_router(vec![target(
-            "acme.example.test",
-            "acme",
-            "https://acme.example.test:8443"
-        )])
-        .is_ok());
-        assert!(posting_setup_router(vec![
-            target("acme.example.test", "acme", valid_origin),
-            target("acme.example.test", "other", valid_origin),
-            target("other.example.test", "acme", "https://other.example.test"),
-        ])
-        .is_ok());
+        assert!(
+            posting_setup_router(vec![target(
+                "acme.example.test",
+                "acme",
+                "https://acme.example.test:8443"
+            )])
+            .is_ok()
+        );
+        assert!(
+            posting_setup_router(vec![
+                target("acme.example.test", "acme", valid_origin),
+                target("acme.example.test", "other", valid_origin),
+                target("other.example.test", "acme", "https://other.example.test"),
+            ])
+            .is_ok()
+        );
     }
 
     struct KindFailing(FailureKind);
@@ -616,7 +730,10 @@ mod tests {
             let raw = format!("GET {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
             let (status, body, _) = call(probe_router(Arc::new(KindFailing(kind))), raw).await;
             assert_eq!(status, expected_status, "{kind:?}");
-            assert_eq!(body, r#"{"error":{"code":"TEST_KIND","message":"Test kind."}}"#, "{kind:?}");
+            assert_eq!(
+                body, r#"{"error":{"code":"TEST_KIND","message":"Test kind."}}"#,
+                "{kind:?}"
+            );
         }
     }
 
@@ -627,9 +744,14 @@ mod tests {
         let (status, body, head) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 404);
         assert_eq!(body, NOT_FOUND_BODY);
-        assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            head.to_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         // Registered host, unregistered slug.
-        let raw = format!("GET /api/v1/holdings/other/production/posting-setup HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n");
+        let raw = format!(
+            "GET /api/v1/holdings/other/production/posting-setup HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"
+        );
         let (status, body, _) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 404);
         assert_eq!(body, NOT_FOUND_BODY);
@@ -649,7 +771,9 @@ mod tests {
         assert_eq!(status, 422);
         assert_eq!(body, INVALID_BODY);
         // The retained GET has no origin guard: a foreign Origin is ignored.
-        let raw = format!("GET {PATH} HTTP/1.1\r\n{HOST}Origin: https://evil.example.test\r\nConnection: close\r\n\r\n");
+        let raw = format!(
+            "GET {PATH} HTTP/1.1\r\n{HOST}Origin: https://evil.example.test\r\nConnection: close\r\n\r\n"
+        );
         let (status, body, _) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 200);
         assert_eq!(body, GET_OK_BODY);
@@ -667,7 +791,10 @@ mod tests {
         // Foreign origin: exact retained body, cache-only error headers.
         let (status, body, head) = call(
             probe_router(Arc::new(Probe)),
-            post("Origin: https://evil.example.test\r\nIdempotency-Key: k1\r\n", payload),
+            post(
+                "Origin: https://evil.example.test\r\nIdempotency-Key: k1\r\n",
+                payload,
+            ),
         )
         .await;
         assert_eq!(status, 403);
@@ -694,7 +821,10 @@ mod tests {
         )
         .await;
         assert_eq!(status, 201);
-        assert_eq!(body, r#"{"data":{"echo":{"chartId":"c1"},"key":"setup-key-1"}}"#);
+        assert_eq!(
+            body,
+            r#"{"data":{"echo":{"chartId":"c1"},"key":"setup-key-1"}}"#
+        );
         // Empty origin counts as absent (retained TS truthiness).
         let (status, _, _) = call(
             probe_router(Arc::new(Probe)),
@@ -705,7 +835,10 @@ mod tests {
         // Empty key value is a missing key.
         let (status, body, _) = call(
             probe_router(Arc::new(Probe)),
-            post("Origin: https://acme.example.test\r\nIdempotency-Key: \r\n", payload),
+            post(
+                "Origin: https://acme.example.test\r\nIdempotency-Key: \r\n",
+                payload,
+            ),
         )
         .await;
         assert_eq!(status, 422);
@@ -797,13 +930,32 @@ mod tests {
         let (status, body, head) = call(probe_router(Arc::new(Probe)), raw).await;
         assert_eq!(status, 200);
         assert_eq!(body, "");
-        assert!(head.to_lowercase().contains("cache-control: private, no-store"));
+        assert!(
+            head.to_lowercase()
+                .contains("cache-control: private, no-store")
+        );
         // Unsupported methods and unknown paths fall through empty.
         for (raw, expected) in [
-            (format!("PUT {PATH} HTTP/1.1\r\n{HOST}Content-Length: 0\r\nConnection: close\r\n\r\n"), 405),
-            (format!("DELETE {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"), 405),
-            (format!("GET /api/v1/holdings/acme/production/unknown HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"), 404),
-            (format!("GET {PATH}/ HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"), 404),
+            (
+                format!(
+                    "PUT {PATH} HTTP/1.1\r\n{HOST}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+                405,
+            ),
+            (
+                format!("DELETE {PATH} HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"),
+                405,
+            ),
+            (
+                format!(
+                    "GET /api/v1/holdings/acme/production/unknown HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"
+                ),
+                404,
+            ),
+            (
+                format!("GET {PATH}/ HTTP/1.1\r\n{HOST}Connection: close\r\n\r\n"),
+                404,
+            ),
         ] {
             let (status, body, _) = call(probe_router(Arc::new(Probe)), raw.clone()).await;
             assert_eq!(status, expected, "{raw:?}");

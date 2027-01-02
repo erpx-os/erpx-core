@@ -13,10 +13,13 @@
 //! backend trait; the router never mints a session, actor,
 //! Company scope or permission. The composition backend runs the
 //! owner read on the Holding unit and returns its workspace value
-//! (the bare rows array for the list) as the route's `data`.
+//! (the bare rows array for the list) as the route's `data`
+//! together with the authorized read context built from that same
+//! work context as `context`; the router validates that context
+//! fail-closed and never grants a permission itself.
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
-    get, header, serde_json, to_bytes,
+    get, header, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
@@ -32,23 +35,29 @@ pub struct FinanceRefundWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceRefundWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter.
 /// Each method resolves the full selected WorkContext (including
 /// `finance.read`, the applicable purchased history gate and, for
 /// the workspace, the source-purchase and bank-scope facts),
 /// locks the workspace sources and runs the matching
-/// `read_finance_refund_*` reader on that unit. The returned value
-/// is the route's `data` payload.
+/// `read_finance_refund_*` reader on that unit. The returned data
+/// is the route's `data` payload; context is the route's `context`
+/// envelope, built by composition from that same work context.
 pub trait FinanceRefundWorkspaceHttpBackend: Send + Sync {
     fn finance_refund_list<'a>(
         &'a self,
         request: FinanceRefundWorkspaceHttpRequest<'a>,
-    ) -> FinanceRefundWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceRefundWorkspaceHttpFuture<'a, FinanceRefundWorkspaceHttpResponse>;
     fn finance_refund_workspace<'a>(
         &'a self,
         request: FinanceRefundWorkspaceHttpRequest<'a>,
         id: String,
-    ) -> FinanceRefundWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceRefundWorkspaceHttpFuture<'a, FinanceRefundWorkspaceHttpResponse>;
 }
 
 pub struct FinanceRefundWorkspaceHttpTarget {
@@ -142,6 +151,53 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_REFUND_WORKSPACE_CONTEXT_INVALID",
+        "The Finance refund workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn envelope(response: FinanceRefundWorkspaceHttpResponse) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -169,7 +225,7 @@ impl FinanceRefundWorkspaceHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -224,7 +280,7 @@ impl FinanceRefundWorkspaceHttpState {
     }
 
     /// Exact `GET refunds` handler used by the Router and tests
-    /// (bare-array data).
+    /// (bare-array data with the server-issued context envelope).
     pub async fn finance_refund_list(
         &self,
         headers: &HeaderMap,
@@ -232,7 +288,10 @@ impl FinanceRefundWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.list_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(response) => match envelope(response) {
+                Ok(body) => bounded(body),
+                Err(error) => error_response(error),
+            },
             Err(error) => error_response(error),
         }
     }
@@ -242,7 +301,7 @@ impl FinanceRefundWorkspaceHttpState {
         headers: &HeaderMap,
         holding_slug: &str,
         query_raw: Option<&str>,
-    ) -> Result<Value, BusinessError> {
+    ) -> Result<FinanceRefundWorkspaceHttpResponse, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
         parsed
@@ -264,7 +323,10 @@ impl FinanceRefundWorkspaceHttpState {
             .workspace_inner(headers, holding_slug, id, query_raw)
             .await
         {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(response) => match envelope(response) {
+                Ok(body) => bounded(body),
+                Err(error) => error_response(error),
+            },
             Err(error) => error_response(error),
         }
     }
@@ -275,7 +337,7 @@ impl FinanceRefundWorkspaceHttpState {
         holding_slug: &str,
         id: String,
         query_raw: Option<&str>,
-    ) -> Result<Value, BusinessError> {
+    ) -> Result<FinanceRefundWorkspaceHttpResponse, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         parse_empty_query(query_raw)?;
         parsed
@@ -338,18 +400,37 @@ pub fn finance_refund_workspace_http_router_with_origin_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_platform_runtime_server::public::http_support::to_bytes;
+
+    fn good_context() -> Value {
+        serde_json::json!({
+            "companyId": "company",
+            "permissions": ["finance.read", "finance.write", "finance.approve", "finance.pay"],
+            "role": "custom_finance_review",
+            "userId": "user-1"
+        })
+    }
 
     struct FakeBackend {
         error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Value,
     }
 
     impl FakeBackend {
-        fn finish(&self, value: Value) -> FinanceRefundWorkspaceHttpFuture<'_, Value> {
+        fn finish(
+            &self,
+            data: Value,
+        ) -> FinanceRefundWorkspaceHttpFuture<'_, FinanceRefundWorkspaceHttpResponse> {
             match self.error {
                 Some((kind, code, message)) => {
                     Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
                 }
-                None => Box::pin(async move { Ok(value) }),
+                None => {
+                    let context = self.context.clone();
+                    Box::pin(async move {
+                        Ok(FinanceRefundWorkspaceHttpResponse { data, context })
+                    })
+                }
             }
         }
     }
@@ -358,14 +439,14 @@ mod tests {
         fn finance_refund_list<'a>(
             &'a self,
             _request: FinanceRefundWorkspaceHttpRequest<'a>,
-        ) -> FinanceRefundWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceRefundWorkspaceHttpFuture<'a, FinanceRefundWorkspaceHttpResponse> {
             self.finish(serde_json::json!([{"id": "refund-1"}]))
         }
         fn finance_refund_workspace<'a>(
             &'a self,
             _request: FinanceRefundWorkspaceHttpRequest<'a>,
             id: String,
-        ) -> FinanceRefundWorkspaceHttpFuture<'a, Value> {
+        ) -> FinanceRefundWorkspaceHttpFuture<'a, FinanceRefundWorkspaceHttpResponse> {
             self.finish(serde_json::json!({"owner": {"id": id}, "instructions": []}))
         }
     }
@@ -373,11 +454,18 @@ mod tests {
     fn fake_state(
         error: Option<(FailureKind, &'static str, &'static str)>,
     ) -> FinanceRefundWorkspaceHttpState {
+        fake_state_with_context(error, good_context())
+    }
+
+    fn fake_state_with_context(
+        error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Value,
+    ) -> FinanceRefundWorkspaceHttpState {
         FinanceRefundWorkspaceHttpState::new(vec![FinanceRefundWorkspaceHttpTarget {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
-            backend: Arc::new(FakeBackend { error }),
+            backend: Arc::new(FakeBackend { error, context }),
         }])
         .unwrap()
     }
@@ -392,30 +480,114 @@ mod tests {
         headers
     }
 
-    async fn body_text(response: Response) -> (StatusCode, String) {
+    async fn body_text(response: Response) -> (StatusCode, HeaderMap, String) {
         let status = response.status();
+        let headers = response.headers().clone();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, String::from_utf8(bytes.to_vec()).unwrap())
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
     }
+
+    const GOOD_CONTEXT_BODY: &str = r#"{"companyId":"company","permissions":["finance.read","finance.write","finance.approve","finance.pay"],"role":"custom_finance_review","userId":"user-1"}"#;
 
     #[tokio::test]
     async fn list_and_workspace_success() {
         let state = fake_state(None);
-        let (status, body) =
+        let (status, hdrs, body) =
             body_text(state.finance_refund_list(&headers(), "acme", None).await).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, "{\"data\":[{\"id\":\"refund-1\"}]}");
-        let (status, body) = body_text(
+        assert_eq!(hdrs[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(hdrs[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(hdrs[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            body,
+            format!(r#"{{"context":{GOOD_CONTEXT_BODY},"data":[{{"id":"refund-1"}}]}}"#)
+        );
+        let (status, headers, body) = body_text(
             state
                 .finance_refund_workspace(&headers(), "acme", "r1".to_owned(), None)
                 .await,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(
             body,
-            "{\"data\":{\"instructions\":[],\"owner\":{\"id\":\"r1\"}}}"
+            format!(
+                r#"{{"context":{GOOD_CONTEXT_BODY},"data":{{"instructions":[],"owner":{{"id":"r1"}}}}}}"#
+            )
         );
+    }
+
+    #[tokio::test]
+    async fn context_without_finance_read_or_shape_is_rejected() {
+        let invalid = r#"{"error":{"code":"FINANCE_REFUND_WORKSPACE_CONTEXT_INVALID","message":"The Finance refund workspace context is unavailable."}}"#;
+        let cases: Vec<(Value, StatusCode, &str)> = vec![
+            (
+                serde_json::json!({
+                    "companyId": "company",
+                    "permissions": ["finance.write"],
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "company",
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "",
+                    "permissions": ["finance.read"],
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "company",
+                    "permissions": ["finance.read", ""],
+                    "role": "custom_finance_review",
+                    "userId": "user-1"
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (
+                serde_json::json!({
+                    "companyId": "company",
+                    "permissions": ["finance.read"],
+                    "role": "custom_finance_review",
+                    "userId": ""
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+                invalid,
+            ),
+            (Value::Null, StatusCode::SERVICE_UNAVAILABLE, invalid),
+        ];
+        for (context, want_status, want_body) in cases {
+            let state = fake_state_with_context(None, context);
+            let (status, _headers, body) =
+                body_text(state.finance_refund_list(&headers(), "acme", None).await).await;
+            assert_eq!(status, want_status, "{body}");
+            assert_eq!(body, want_body);
+            let (status, _headers, body) = body_text(
+                state
+                    .finance_refund_workspace(&headers(), "acme", "r1".to_owned(), None)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, want_status, "{body}");
+            assert_eq!(body, want_body);
+        }
     }
 
     #[tokio::test]
@@ -425,7 +597,7 @@ mod tests {
             "REFUND_NOT_FOUND",
             "Refund obligation not found.",
         )));
-        let (status, body) = body_text(
+        let (status, _headers, body) = body_text(
             state
                 .finance_refund_workspace(&headers(), "acme", "r1".to_owned(), None)
                 .await,
@@ -436,7 +608,7 @@ mod tests {
             body,
             "{\"error\":{\"code\":\"REFUND_NOT_FOUND\",\"message\":\"Refund obligation not found.\"}}"
         );
-        let (status, body) = body_text(
+        let (status, _headers, body) = body_text(
             state
                 .finance_refund_list(&headers(), "acme", Some("x=1"))
                 .await,

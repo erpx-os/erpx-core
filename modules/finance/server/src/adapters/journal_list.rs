@@ -36,7 +36,7 @@ pub async fn lock_journal_list_sources(c: &mut PgConnection) -> Result<(), Error
     sqlx::query(
         "LOCK TABLE finance_charts,finance_accounts,finance_periods,\
          finance_dimension_definitions,finance_dimension_values,finance_journals,\
-         finance_journal_lines,finance_book_postings,finance_manual_draft_editions,\
+         finance_journal_lines,finance_book_postings,finance_book_rules,finance_manual_draft_editions,\
          finance_accounting_profiles,command_receipts,inventory_counts,\
          company_package_grants,company_package_history_rights IN SHARE MODE",
     )
@@ -90,7 +90,10 @@ fn parse_cursor(value: &str) -> Result<(i64, String), Error> {
             "Use the cursor from the current journal page.",
         )
     })?;
-    if !(0..=9_007_199_254_740_991).contains(&created_at) || id.is_empty() || id.len() > 200 {
+    if !(0..=9_007_199_254_740_991).contains(&created_at)
+        || id.is_empty()
+        || id.chars().count() > 200
+    {
         return Err(BusinessError::invalid(
             "FINANCE_JOURNAL_CURSOR_INVALID",
             "Use the cursor from the current journal page.",
@@ -112,6 +115,8 @@ const JOURNAL_SQL: &str = concat!(
     "AND (SELECT ",
     include_str!("initial_stock_journal_filter.sql"),
     " FROM finance_journal_clock) ",
+    "AND NOT EXISTS(SELECT 1 FROM finance_book_postings b WHERE b.secondary_journal_id=j.id AND b.company_id=j.company_id) ",
+    "AND NOT EXISTS(SELECT 1 FROM finance_book_rules r WHERE r.company_id=j.company_id AND r.secondary_chart_id=j.chart_id AND r.status='approved') ",
     "AND ($4::bigint IS NULL OR j.created_at<$4 OR (j.created_at=$4 AND j.id<$5)) ",
     "ORDER BY j.created_at DESC,j.id DESC LIMIT 51"
 );
@@ -124,7 +129,7 @@ pub async fn read_journal_list(
     cursor: Option<&str>,
 ) -> Result<JournalList, Error> {
     serializable(c).await?;
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     let charts: Vec<Value> = sqlx::query_scalar::<_, String>(
@@ -263,4 +268,84 @@ pub async fn read_journal_list(
         journals,
         next_cursor,
     })
+}
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::fixture;
+    use super::*;
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabasePool, MigrationTrack, PgUnitOfWork, TransactionOptions, load_migrations,
+        migrate_database,
+    };
+
+    async fn list(pool: &DatabasePool, chart: &str) -> Result<JournalList, Error> {
+        let chart = chart.to_owned();
+        PgUnitOfWork::new(pool.clone())
+            .run(TransactionOptions::default(), move |connection| {
+                let chart = chart.clone();
+                Box::pin(async move {
+                    lock_journal_list_sources(connection).await?;
+                    read_journal_list(connection, "company", Some(&chart), "all", None).await
+                })
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn journal_list_excludes_secondary_book_rows() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(2, |pool| async move {
+            let root =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+            let files = load_migrations(&root, MigrationTrack::HoldingWrite)
+                .await
+                .unwrap();
+            migrate_database(&pool, MigrationTrack::HoldingWrite, &files)
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+                 ('chart-1','company','Primary','THB','system',0,0),\
+                 ('chart-2','company','Secondary','THB','system',0,0);\
+                 INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES \
+                 ('period-1','company','2026-01','2026-01-01','2026-01-31',1);\
+                 INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,source_type,status,created_by,created_at,updated_at) VALUES \
+                 ('journal-primary','company','chart-1','period-1','J1','2026-01-15','THB','manual','draft','creator-user',1,1),\
+                 ('journal-secondary','company','chart-2','period-1','J2','2026-01-15','THB','manual','draft','creator-user',1,1),\
+                 ('journal-secondary-plain','company','chart-2','period-1','J3','2026-01-15','THB','manual','draft','creator-user',1,1);\
+                 INSERT INTO finance_book_rules(id,company_id,primary_chart_id,secondary_chart_id,effective_date,status,version,prepared_by,reviewed_by,reason,opening_json,opening_hash,opening_period_id,created_at,reviewed_at) VALUES \
+                 ('rule-1','company','chart-1','chart-2','2026-01-01','approved',1,'fixture-a','fixture-b','Secondary book','[]','synthetic-opening-hash','period-1',0,0);\
+                 INSERT INTO finance_book_postings(primary_journal_id,secondary_journal_id,rule_id,company_id,source_version,created_at) VALUES \
+                 ('journal-primary','journal-secondary','rule-1','company',1,0);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let primary = list(&pool, "chart-1").await.unwrap();
+            let primary_ids: Vec<&str> = primary
+                .journals
+                .iter()
+                .filter_map(|row| row.get("id").and_then(Value::as_str))
+                .collect();
+            assert_eq!(primary_ids, vec!["journal-primary"]);
+            let secondary = list(&pool, "chart-2").await.unwrap();
+            assert!(secondary.journals.is_empty(), "{secondary:?}");
+        })
+        .await;
+    }
+
+    #[test]
+    fn journal_cursor_id_bound_counts_unicode_scalars() {
+        let at_limit = format!("1:{}", "\u{1F600}".repeat(200));
+        assert!(parse_cursor(&at_limit).is_ok());
+        let over_limit = format!("1:{}", "\u{1F600}".repeat(201));
+        assert!(parse_cursor(&over_limit).is_err());
+    }
 }

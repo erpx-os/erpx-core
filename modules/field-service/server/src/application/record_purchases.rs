@@ -40,7 +40,7 @@ use crate::domain::record_purchases::{
     FIELD_SERVICE_SOURCE_SCOPE_BIND_COUNT, FIELD_WORKSPACE_RECORD_PROBE_BIND_COUNT,
     FRAG_FIELD_SERVICE_SOURCE_RECORDS, FieldMetricHistory, FieldRecordScopeSurface,
     FieldSourceReadScope, RD_FIELD_WORKSPACE_RECORD_PROBE, is_native_module, native_unit_required,
-    partition_where, require_fail_closed, service_metric_history,
+    partition_where, record_purchases_plan_invalid, require_fail_closed, service_metric_history,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
@@ -158,11 +158,43 @@ pub fn plan_field_record_purchases<R: FieldRecordPurchasesRead>(
     None
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FieldRecordPurchasesExecution {
+    Fragment(FieldSourceReadScope),
+    WorkspaceRecordProbe {
+        sql: &'static str,
+        id: String,
+        matched: bool,
+    },
+}
+
+pub async fn execute_field_record_purchases<R: FieldRecordPurchasesRead>(
+    repository: &mut R,
+    kind: &str,
+    binds: &[String],
+) -> Result<FieldRecordPurchasesExecution, BusinessError> {
+    match plan_field_record_purchases(repository, kind, binds) {
+        Some(FieldRecordPurchasesPlan::Fragment(scope)) => {
+            Ok(FieldRecordPurchasesExecution::Fragment(scope))
+        }
+        Some(FieldRecordPurchasesPlan::WorkspaceRecordProbe { sql, id }) => {
+            let matched = repository.workspace_record_probe_matched(&id).await?;
+            Ok(FieldRecordPurchasesExecution::WorkspaceRecordProbe {
+                sql,
+                id,
+                matched,
+            })
+        }
+        None => Err(record_purchases_plan_invalid()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::record_purchases::{
-        FIELD_RECORD_NATIVE_UNIT_CODE, FieldMetricHistory, FieldRecordScopeSurface,
+        FIELD_RECORD_NATIVE_UNIT_CODE, FRAG_FIELD_SERVICE_SOURCE_RECORDS, FieldMetricHistory,
+        FieldRecordScopeSurface, FieldSourceReadScope, RD_FIELD_WORKSPACE_RECORD_PROBE,
     };
     use erpx_platform_shared_server::public::{BusinessError, FailureKind};
     use std::sync::Mutex;
@@ -371,6 +403,116 @@ mod tests {
             );
         }
         assert!(fake.probe_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn execute_runs_the_probe_by_id_and_returns_the_full_payload() {
+        let mut fake = Fake::new(true, true);
+        assert_eq!(
+            execute_field_record_purchases(
+                &mut fake,
+                RD_FIELD_WORKSPACE_RECORD_PROBE,
+                &["order-1".to_owned()]
+            )
+            .await
+            .unwrap(),
+            FieldRecordPurchasesExecution::WorkspaceRecordProbe {
+                sql: "SELECT 1 /*owner-fixed-record-probe*/ WHERE id=?",
+                id: "order-1".to_owned(),
+                matched: true,
+            }
+        );
+        assert_eq!(
+            *fake.probe_calls.lock().unwrap(),
+            vec!["order-1".to_owned()]
+        );
+
+        let mut fake = Fake::new(false, true);
+        assert_eq!(
+            execute_field_record_purchases(
+                &mut fake,
+                RD_FIELD_WORKSPACE_RECORD_PROBE,
+                &["generic-1".to_owned()]
+            )
+            .await
+            .unwrap(),
+            FieldRecordPurchasesExecution::WorkspaceRecordProbe {
+                sql: "SELECT 1 /*owner-fixed-record-probe*/ WHERE id=?",
+                id: "generic-1".to_owned(),
+                matched: false,
+            }
+        );
+        assert_eq!(
+            *fake.probe_calls.lock().unwrap(),
+            vec!["generic-1".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_fragment_returns_the_partition_without_probing() {
+        let mut fake = Fake::new(true, true);
+        assert_eq!(
+            execute_field_record_purchases(
+                &mut fake,
+                FRAG_FIELD_SERVICE_SOURCE_RECORDS,
+                &[]
+            )
+            .await
+            .unwrap(),
+            FieldRecordPurchasesExecution::Fragment(FieldSourceReadScope {
+                where_clause:
+                    "(workspace_records.module_id<>'field_service' AND NOT EXISTS(SELECT 1 /*owner-fixed-probe*/))"
+                        .to_owned(),
+                args: Vec::new(),
+            })
+        );
+        assert!(fake.probe_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_bad_binds_and_unknown_kinds_without_probing() {
+        let mut fake = Fake::new(true, true);
+        for (kind, binds) in [
+            (FRAG_FIELD_SERVICE_SOURCE_RECORDS, vec!["x".to_owned()]),
+            (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![]),
+            (
+                RD_FIELD_WORKSPACE_RECORD_PROBE,
+                vec!["a".to_owned(), "b".to_owned()],
+            ),
+            (RD_FIELD_WORKSPACE_RECORD_PROBE, vec![String::new()]),
+            ("records_frag_unknown", vec![]),
+            ("records_rd_unknown", vec!["x".to_owned()]),
+        ] {
+            let error = execute_field_record_purchases(&mut fake, kind, &binds)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{kind}");
+            assert_eq!(error.code, "FIELD_RECORD_PURCHASES_PLAN_INVALID", "{kind}");
+        }
+        assert!(fake.probe_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn execute_probe_failure_propagates_instead_of_admitting() {
+        let failure = BusinessError::new(
+            FailureKind::Unavailable,
+            "FIELD_RECORD_PURCHASES_UNAVAILABLE",
+            "The Field record probe is unavailable.",
+        );
+        let mut fake = Fake::probing_fails(failure.clone());
+        assert_eq!(
+            execute_field_record_purchases(
+                &mut fake,
+                RD_FIELD_WORKSPACE_RECORD_PROBE,
+                &["order-1".to_owned()]
+            )
+            .await,
+            Err(failure)
+        );
+        assert_eq!(
+            *fake.probe_calls.lock().unwrap(),
+            vec!["order-1".to_owned()]
+        );
     }
 
     #[tokio::test]

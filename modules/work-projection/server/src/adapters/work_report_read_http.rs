@@ -63,7 +63,7 @@ pub struct WorkReportHttpState {
     targets: BTreeMap<(String, String), WorkReportHttpTarget>,
 }
 
-const MAX_SCOPED_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SCOPED_SCALARS: usize = 4 * 1024 * 1024;
 const MAX_PAGE: i64 = 100_000;
 
 fn missing() -> BusinessError {
@@ -97,7 +97,7 @@ fn valid_origin(origin: &str) -> bool {
     let Some((scheme, authority)) = origin.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.len() > 255 {
+    if !matches!(scheme, "https" | "http") || authority.is_empty() || authority.chars().count() > 255 {
         return false;
     }
     let (host, port) = match authority.rsplit_once(':') {
@@ -105,12 +105,12 @@ fn valid_origin(origin: &str) -> bool {
         None => (authority, None),
     };
     if host.is_empty()
-        || host.len() > 253
+        || host.chars().count() > 253
         || host.starts_with('.')
         || host.ends_with('.')
         || !host.split('.').all(|label| {
             !label.is_empty()
-                && label.len() <= 63
+                && label.chars().count() <= 63
                 && label
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
@@ -124,7 +124,7 @@ fn valid_origin(origin: &str) -> bool {
         None => true,
         Some(port) => {
             !port.is_empty()
-                && port.len() <= 5
+                && port.chars().count() <= 5
                 && port.bytes().all(|byte| byte.is_ascii_digit())
                 && port.parse::<u16>().is_ok_and(|value| value > 0)
         }
@@ -196,7 +196,7 @@ pub fn parse_work_report_projection(
         _ => return Err(input()),
     };
     let scoped = text("scoped")?;
-    if scoped.is_empty() || scoped.len() > MAX_SCOPED_BYTES || !scoped.starts_with('[') {
+    if scoped.is_empty() || scoped.chars().count() > MAX_SCOPED_SCALARS || !scoped.starts_with('[') {
         return Err(input());
     }
     let start = integer("start")?;
@@ -256,7 +256,7 @@ impl WorkReportHttpState {
         for target in targets {
             if target.host.is_empty()
                 || target.holding_slug.is_empty()
-                || target.holding_slug.len() > 128
+                || target.holding_slug.chars().count() > 128
                 || !target.holding_slug.bytes().all(|byte| {
                     byte.is_ascii_lowercase()
                         || byte.is_ascii_digit()
@@ -336,7 +336,7 @@ async fn read_handler(
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let bytes = match body::to_bytes(body, MAX_SCOPED_BYTES + 4096).await {
+    let bytes = match body::to_bytes(body, MAX_SCOPED_SCALARS + 4096).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return error_response(BusinessError::invalid(
@@ -382,6 +382,22 @@ mod tests {
         assert!(parsed.export_all);
         let native = WorkReportProjection::from(&parsed);
         assert_eq!(native.page, 1);
+    }
+
+    #[test]
+    fn scoped_bound_counts_unicode_scalars() {
+        let mut at_limit = projection(false);
+        at_limit.as_object_mut().unwrap().insert(
+            "scoped".into(),
+            json!(format!("[{}", "é".repeat(MAX_SCOPED_SCALARS - 1))),
+        );
+        assert!(parse_work_report_projection(&at_limit).is_ok());
+        let mut over_limit = projection(false);
+        over_limit.as_object_mut().unwrap().insert(
+            "scoped".into(),
+            json!(format!("[{}", "😀".repeat(MAX_SCOPED_SCALARS))),
+        );
+        assert!(parse_work_report_projection(&over_limit).is_err());
     }
 
     #[test]

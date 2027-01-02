@@ -208,3 +208,30 @@ async fn selected_ingress_keeps_real_directory_refresh_and_returns_local_error_b
         assert_eq!(prepared.server.stats.lock().unwrap().service_binds,1);prepared.server.finish().await;
     }).await;
 }
+#[tokio::test]
+async fn failed_refresh_does_not_advance_cursor_and_releases_leases_on_terminal_refusal()
+ {
+    account::with_system(|system|async move{
+ let prepared=Arc::new(fixture::prepare(system,ldap::Scenario::Complete,true,true).await);let holding=prepared.authority.system.holdings[0].raw();
+ let before_sync:Option<i64>=sqlx::query_scalar("SELECT last_sync_at FROM iam_connections WHERE id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap();
+ let before_observed:i64=sqlx::query_scalar("SELECT observed_at FROM iam_identities WHERE id='directory-work-identity'").fetch_one(holding).await.unwrap();
+ let before_provenance:i64=sqlx::query_scalar("SELECT count(*) FROM iam_directory_observation_sources WHERE connection_id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap();
+ let before_health:String=sqlx::query_scalar("SELECT health FROM iam_connections WHERE id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap();
+ let request={let p=prepared.clone();tokio::spawn(async move{fixture::execute(&p).await})};fixture::wait_provider(&prepared).await;
+ let original_config:String=sqlx::query_scalar("SELECT config::text FROM iam_connections WHERE id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap();
+ sqlx::query("UPDATE iam_connections SET version=version+1,config=jsonb_set(config,'{authority}','\"new-reviewed-source\"') WHERE id=$1").bind(ldap::CONNECTION).execute(holding).await.unwrap();
+ prepared.server.resume.notify_one();assert!(request.await.unwrap().is_err());assert_eq!(fixture::effects(&prepared).await,0);
+ assert_eq!(sqlx::query_scalar::<_,Option<i64>>("SELECT last_sync_at FROM iam_connections WHERE id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap(),before_sync);
+ assert_eq!(sqlx::query_scalar::<_,i64>("SELECT observed_at FROM iam_identities WHERE id='directory-work-identity'").fetch_one(holding).await.unwrap(),before_observed);
+ assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM iam_directory_observation_sources WHERE connection_id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap(),before_provenance);
+ assert_eq!(sqlx::query_scalar::<_,String>("SELECT health FROM iam_connections WHERE id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap(),before_health);
+ for (pool,statement) in [(&prepared.authority.system.control,"LOCK TABLE iam_connection_routes,holding_bindings IN ACCESS EXCLUSIVE MODE NOWAIT"),(&prepared.authority.system.holdings[0],"LOCK TABLE iam_connections,iam_identities,iam_members,active_work_contexts IN ACCESS EXCLUSIVE MODE NOWAIT")]{let mut tx=pool.raw().begin().await.unwrap();sqlx::query(statement).execute(&mut *tx).await.unwrap();tx.rollback().await.unwrap();}
+ sqlx::query("UPDATE iam_connections SET version=version-1,config=$1::jsonb WHERE id=$2").bind(&original_config).bind(ldap::CONNECTION).execute(holding).await.unwrap();
+ assert_eq!(fixture::execute(&prepared).await.unwrap(),"fixture-a");assert_eq!(fixture::effects(&prepared).await,1);
+ let synced:Option<i64>=sqlx::query_scalar("SELECT last_sync_at FROM iam_connections WHERE id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap();
+ let observed:i64=sqlx::query_scalar("SELECT observed_at FROM iam_identities WHERE id='directory-work-identity'").fetch_one(holding).await.unwrap();
+ assert_eq!(synced,Some(observed));assert!(observed>before_observed);
+ assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM iam_directory_observation_sources WHERE connection_id=$1").bind(ldap::CONNECTION).fetch_one(holding).await.unwrap(),before_provenance+1);
+ let p=Arc::try_unwrap(prepared).ok().unwrap();p.server.finish().await;
+}).await;
+}

@@ -12,14 +12,16 @@ use crate::adapters::native_plan_sql::{
     LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_READ, bind_count, statement,
 };
 use crate::application::learning::{
-    LearningCommandRepository, LearningEvidencePort, LearningFuture, LearningReadRepository,
+    LearningCommandRepository, LearningFuture, LearningReadRepository,
 };
 use crate::domain::learning::{
-    AssignmentAction, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRow,
+    AssignmentQueueQuery, AssignmentAction, AssignmentChangePlan, AssignmentCreatePlan,
+    AssignmentRow,
     CertificateRevokePlan, CertificateRow, CourseChangePlan, CourseCreatePlan, CourseRow, EventRow,
     HandoffRow, LearningActor, LearningEvidenceRequest, LearningReceipt, PersonRow, PlacementRow,
     PreparedLearningEvidence, ReceiptSnapshot, access_changed, certificate_revoked, course_changed,
-    evidence_port_required, idempotency_conflict, readback_invalid, source_invalid,
+    evidence_port_required, idempotency_conflict, readback_invalid, request_invalid,
+    source_invalid,
 };
 use crate::domain::purchase_controls::{
     LEARNING_CAPABILITIES, LearningPurchaseControl, LearningPurchaseControls,
@@ -29,12 +31,31 @@ use erpx_commercial_server::public::purchases::{
     PackageEnforcementMode, current_package_catalogue,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, TimestampMillis,
+};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::collections::BTreeMap;
 
 type Error = PgTransactionError<BusinessError>;
+
+/// Current Files/Records business-evidence port bound to the same serializable
+/// owner unit. The exact Files binding implementation is assembled by
+/// composition; this layer only states the Learning target/policy context.
+pub trait LearningEvidencePort: Send {
+    fn prepare<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        request: LearningEvidenceRequest,
+    ) -> LearningFuture<'a, Option<PreparedLearningEvidence>, BusinessError>;
+
+    fn require_current<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        prepared: &'a PreparedLearningEvidence,
+    ) -> LearningFuture<'a, (), BusinessError>;
+}
 
 /// Retained TS `developmentPackageEnforcementMode` for Learning: unset or
 /// `disabled` is `None` (no probe, no purchase facts, omitted projection);
@@ -312,7 +333,7 @@ impl<'c> PgLearning<'c> {
     /// before any probe or fact read; shadow/enforced revalidate the current
     /// assignment, then share one Commercial purchase snapshot across the
     /// five capabilities (codes dropped, flags/revision kept).
-    async fn purchase_controls(
+    pub(crate) async fn purchase_controls(
         &mut self,
         actor: &LearningActor,
         now: i64,
@@ -323,6 +344,26 @@ impl<'c> PgLearning<'c> {
         if !self.current_assignment(actor).await? {
             return Err(access_changed().into());
         }
+        self.purchase_snapshot(&actor.company_id, mode, now).await
+    }
+
+    pub(crate) async fn purchase_controls_for_company(
+        &mut self,
+        company_id: &CompanyId,
+        now: i64,
+    ) -> Result<Option<LearningPurchaseControls>, Error> {
+        let Some(mode) = package_mode()? else {
+            return Ok(None);
+        };
+        self.purchase_snapshot(company_id, mode, now).await
+    }
+
+    async fn purchase_snapshot(
+        &mut self,
+        company_id: &CompanyId,
+        mode: PackageEnforcementMode,
+        now: i64,
+    ) -> Result<Option<LearningPurchaseControls>, Error> {
         let catalogue = match current_package_catalogue() {
             Ok(catalogue) => catalogue,
             Err(_) => return Err(source_invalid().into()),
@@ -332,7 +373,7 @@ impl<'c> PgLearning<'c> {
             .map(|code| (*code).to_owned())
             .collect();
         let accesses = PgCapabilityDecisionReader::new(
-            actor.company_id.clone(),
+            company_id.clone(),
             &mut *self.connection,
             &catalogue,
         )
@@ -857,7 +898,7 @@ impl LearningCommandRepository for PgLearning<'_> {
             let Some(evidence) = evidence.as_deref_mut() else {
                 return Err(evidence_port_required().into());
             };
-            let prepared = evidence.prepare(&mut **connection, request).await?;
+            let prepared = evidence.prepare(connection, request).await?;
             Ok(prepared)
         })
     }
@@ -875,9 +916,7 @@ impl LearningCommandRepository for PgLearning<'_> {
             let Some(evidence) = evidence.as_deref_mut() else {
                 return Err(evidence_port_required().into());
             };
-            evidence
-                .require_current(&mut **connection, prepared)
-                .await?;
+            evidence.require_current(connection, prepared).await?;
             Ok(())
         })
     }
@@ -1422,6 +1461,72 @@ impl LearningReadRepository for PgLearning<'_> {
         })
     }
 
+    fn assignment_queue<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        personal: bool,
+        query: &'a AssignmentQueueQuery,
+    ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            if query.validate().is_err() {
+                return Err(request_invalid().into());
+            }
+            let term = query
+                .search
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_lowercase();
+            let pattern = if term.is_empty() {
+                None
+            } else {
+                let mut escaped = String::with_capacity(term.len());
+                for ch in term.chars() {
+                    if matches!(ch, '!' | '%' | '_') {
+                        escaped.push('!');
+                    }
+                    escaped.push(ch);
+                }
+                Some(format!("%{escaped}%"))
+            };
+            let sql = format!(
+                "SELECT {} FROM learning_assignments a \
+                 JOIN learning_courses c ON c.id=a.course_id AND c.company_id=a.company_id \
+                 LEFT JOIN LATERAL (SELECT p.id,p.legal_name FROM hr_people p \
+                 WHERE p.company_id=a.company_id AND p.user_id=a.learner_id AND p.merged_into_id IS NULL \
+                 ORDER BY p.id LIMIT 1) person ON TRUE \
+                 WHERE a.company_id=$1 AND ($2::text IS NULL OR a.branch_id=$2) \
+                 AND ($3::text IS NULL OR a.department_id=$3) \
+                 AND (NOT $4::boolean OR a.learner_id=$5) \
+                 AND ($6::text IS NULL OR a.status=$6) \
+                 AND ($7::text IS NULL OR lower(c.title) LIKE $7 ESCAPE '!' \
+                 OR lower(person.legal_name) LIKE $7 ESCAPE '!') \
+                 AND ($8::bigint IS NULL OR a.updated_at < $8 \
+                 OR (a.updated_at = $8 AND a.id > $9)) \
+                 ORDER BY a.updated_at DESC,a.id LIMIT $10",
+                ASSIGNMENT_COLUMNS.replace("{ELIGIBLE}", ELIGIBLE)
+            );
+            let rows = sqlx::query(AssertSqlSafe(sql))
+                .bind(actor.company_id.as_str())
+                .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+                .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+                .bind(personal)
+                .bind(actor.user_id.as_str())
+                .bind(query.status.as_deref())
+                .bind(pattern)
+                .bind(query.cursor.as_ref().map(|cursor| cursor.updated_at))
+                .bind(query.cursor.as_ref().map(|cursor| cursor.id.as_str()))
+                .bind(query.limit as i64 + 1)
+                .fetch_all(&mut *self.connection)
+                .await?;
+            rows.into_iter()
+                .map(map_assignment)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
     fn people<'a>(
         &'a mut self,
         actor: &'a LearningActor,
@@ -1454,6 +1559,14 @@ impl LearningReadRepository for PgLearning<'_> {
                 .collect::<Result<Vec<_>, sqlx::Error>>()
                 .map_err(Into::into)
         })
+    }
+
+    fn course<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        id: &'a str,
+    ) -> LearningFuture<'a, Option<CourseRow>, Self::Error> {
+        Box::pin(async move { self.row_course(actor, id, "").await })
     }
 
     fn assignment<'a>(

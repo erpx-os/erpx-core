@@ -1,4 +1,5 @@
 import 'server-only';
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import {createHash} from 'node:crypto';
 import type {PostgresDatabase} from '@erpx/platform-runtime-server/public/runtime/postgres';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
@@ -8,7 +9,7 @@ import {crmFinanceSourceReadLocks} from '@erpx/finance-server/public/crm-purchas
 import {crmHotelSourceReadLocks} from '@erpx/pms-server/public/crm-purchase-sources';
 import {nativeCrmReadAll,nativeCrmLock} from './native-crm-read';
 type Input={companyId:string;packageId:string;packageVersion:number;moduleId:string;now:number};const sources=new WeakMap<SqlDatabase,string>();
-export async function lockSalesCRMPackageObligationSources(owner:PostgresDatabase,lock:PackageSettlementSourceLock){const {database,companyId}=packageSettlementSource(owner,lock);await database.batch([...crmFinanceSourceReadLocks(database),...crmHotelSourceReadLocks(database),...await nativeCrmLock('crm_lock_sales_package_obligations',[],database)]);sources.set(database,companyId);}
+export async function lockSalesCRMPackageObligationSources(owner:PostgresDatabase,lock:PackageSettlementSourceLock){const {database,companyId}=packageSettlementSource(owner,lock);await executeWithNativeEffects(database,[...crmFinanceSourceReadLocks(database),...crmHotelSourceReadLocks(database),...await nativeCrmLock('crm_lock_sales_package_obligations',[],database)],{db:database,companyId});sources.set(database,companyId);}
 /** Retained customer identities are not an obligation. Actual open Sales work
  * and invalid terminal handoffs remain visible even when Work/IAM projections
  * would omit them. Hotel outcomes retain their original owner after handoff. */

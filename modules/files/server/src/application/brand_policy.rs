@@ -9,16 +9,15 @@
 //! registered Brand guard plans verbatim (`BRANCH_GUARD_SQL` binds
 //! `[target_id, company_id]`, `COMPANY_GUARD_SQL` binds
 //! `[target_id]`, both in
-//! `erpx_brand_server::public::native_lane_40`) on the caller's
+//! `erpx_brand_server::public::management_guards`) on the caller's
 //! connection, so no Brand statement is duplicated here; this module
 //! never depends on composition types.
 use crate::domain::brand_policy::{
     BrandActor, BrandScope, BrandTargetKind, Operation, brand_management_precheck,
     brand_read_scope, brand_write_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Brand active-target fact reads (TypeScript `readBranchBrand` for
 /// reads and the `branch`/`companyExists` guards inside
@@ -26,18 +25,19 @@ use sqlx::PgConnection;
 /// registered Brand guard plans verbatim and return row presence as
 /// data, not a grant: Branch is the exact active-Branch-in-Company
 /// predicate, Company the exact active-Company predicate.
-pub trait BrandFactsPort: Sync {
+pub type BrandFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait BrandFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_active_branch<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, bool, BusinessError>;
+    ) -> BrandFactsReadFuture<'a, bool, E>;
     fn read_active_company<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
-    ) -> PgWorkFuture<'a, bool, BusinessError>;
+    ) -> BrandFactsReadFuture<'a, bool, E>;
 }
 
 /// Authorize one Brand attachment target, mirroring the Brand branch
@@ -54,17 +54,18 @@ pub trait BrandFactsPort: Sync {
 /// purpose-independent (the caller has already validated the
 /// registered Files policy entry).
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_brand_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_brand_attachment_target<E, F>(
+    facts: &mut F,
     actor: &BrandActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<BrandScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<BrandScope>, E>
 where
-    F: BrandFactsPort,
+    E: From<BusinessError>,
+    F: BrandFactsReadPort<E>,
+
 {
     let Some(kind) = target_kind(target_type) else {
         return Ok(None);
@@ -72,7 +73,7 @@ where
     if operation.is_read() {
         let branch_active = if kind == BrandTargetKind::Branch {
             facts
-                .read_active_branch(c, target_id, &actor.company_id)
+                .read_active_branch(target_id, &actor.company_id)
                 .await?
         } else {
             false
@@ -89,10 +90,10 @@ where
         BrandTargetKind::Holding => true,
         BrandTargetKind::Branch => {
             facts
-                .read_active_branch(c, target_id, &actor.company_id)
+                .read_active_branch(target_id, &actor.company_id)
                 .await?
         }
-        BrandTargetKind::CompanyStorefront => facts.read_active_company(c, target_id).await?,
+        BrandTargetKind::CompanyStorefront => facts.read_active_company(target_id).await?,
     };
     Ok(Some(brand_write_scope(
         actor,
@@ -109,6 +110,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::brand_policy::{BrandFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Stub port records every read so tests can prove routing and
@@ -191,15 +195,13 @@ mod tests {
             let stub = Stub::new(true, true);
 
             // Outside the family: falls through without any read.
-            let scope = authorize_brand_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_brand_attachment_target(&mut stub.bind_brand_facts(&mut connection),
                 &actor(&[]),
                 "product",
                 "primary",
                 "branch-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -208,19 +210,16 @@ mod tests {
 
             // Holding read with a mismatched identity is a pure 404:
             // no fact read, no permission check on reads.
-            let error = business(
-                authorize_brand_attachment_target(
-                    &mut connection,
-                    &stub,
-                    &actor(&[]),
-                    "holding_brand",
-                    "primary",
-                    "other",
-                    Operation::Read,
+            let error =
+                business(authorize_brand_attachment_target(&mut stub.bind_brand_facts(&mut connection),
+                &actor(&[]),
+                "holding_brand",
+                "primary",
+                "other",
+                Operation::Read,
                 )
                 .await
-                .unwrap_err(),
-            );
+                .unwrap_err());
             assert_eq!(
                 error.kind,
                 erpx_platform_shared_server::public::FailureKind::NotFound
@@ -229,15 +228,13 @@ mod tests {
             assert_eq!(stub.branch_reads.load(Ordering::SeqCst), 0);
 
             // Branch read consults only the Branch fact.
-            let scope = authorize_brand_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_brand_attachment_target(&mut stub.bind_brand_facts(&mut connection),
                 &actor(&[]),
                 "branch_brand",
                 "primary",
                 "branch-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -251,53 +248,45 @@ mod tests {
             // a permissionless Branch write forbids with zero reads,
             // exactly as TypeScript `&&` skips the Branch guard.
             let stub = Stub::new(true, true);
-            let error = business(
-                authorize_brand_attachment_target(
-                    &mut connection,
-                    &stub,
-                    &actor(&[]),
-                    "branch_brand",
-                    "primary",
-                    "branch-1",
-                    Operation::Bind,
+            let error =
+                business(authorize_brand_attachment_target(&mut stub.bind_brand_facts(&mut connection),
+                &actor(&[]),
+                "branch_brand",
+                "primary",
+                "branch-1",
+                Operation::Bind,
                 )
                 .await
-                .unwrap_err(),
-            );
+                .unwrap_err());
             assert_eq!(error.code, "BRAND_MANAGEMENT_FORBIDDEN");
             assert_eq!(stub.branch_reads.load(Ordering::SeqCst), 0);
 
             // Permitted Storefront write with an inactive Company
             // reads the Company fact once, then forbids.
             let stub = Stub::new(true, false);
-            let error = business(
-                authorize_brand_attachment_target(
-                    &mut connection,
-                    &stub,
-                    &actor(&["organization.manage"]),
-                    "company_storefront_brand",
-                    "logo",
-                    "company-1",
-                    Operation::Write,
+            let error =
+                business(authorize_brand_attachment_target(&mut stub.bind_brand_facts(&mut connection),
+                &actor(&["organization.manage"]),
+                "company_storefront_brand",
+                "logo",
+                "company-1",
+                Operation::Write,
                 )
                 .await
-                .unwrap_err(),
-            );
+                .unwrap_err());
             assert_eq!(error.code, "BRAND_MANAGEMENT_FORBIDDEN");
             assert_eq!(stub.company_reads.load(Ordering::SeqCst), 1);
             assert_eq!(stub.branch_reads.load(Ordering::SeqCst), 0);
 
             // Holding write happy path never reads a fact.
             let stub = Stub::new(false, false);
-            let scope = authorize_brand_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_brand_attachment_target(&mut stub.bind_brand_facts(&mut connection),
                 &actor(&["manage_erpx.access"]),
                 "holding_brand",
                 "inverse",
                 "holding-1",
                 Operation::Publish,
-            )
+                )
             .await
             .unwrap()
             .unwrap();

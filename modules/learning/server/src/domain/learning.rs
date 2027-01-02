@@ -19,6 +19,9 @@ pub const MAX_COURSE_ROWS: usize = 500;
 pub const MAX_ASSIGNMENT_ROWS: usize = 1_000;
 pub const MAX_PEOPLE_ROWS: usize = 500;
 pub const MAX_EVENT_ROWS: usize = 500;
+pub const MAX_ASSIGNMENT_QUEUE_LIMIT: usize = 200;
+pub const DEFAULT_ASSIGNMENT_QUEUE_LIMIT: usize = 100;
+pub const MAX_ASSIGNMENT_QUEUE_SEARCH: usize = 120;
 pub const MAX_EVIDENCE_SETS: usize = 20;
 pub const COURSE_OPERATION: &str = "learning.course.create";
 pub const ASSIGNMENT_EVIDENCE_TARGET_TYPE: &str = "learning_assignment";
@@ -37,6 +40,57 @@ fn not_found(code: &'static str, message: &'static str) -> BusinessError {
 }
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Unavailable, code, message)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssignmentQueueCursor {
+    pub updated_at: i64,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssignmentQueueQuery {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub limit: usize,
+    pub cursor: Option<AssignmentQueueCursor>,
+}
+
+impl AssignmentQueueQuery {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !(1..=MAX_ASSIGNMENT_QUEUE_LIMIT).contains(&self.limit) {
+            return Err(request_invalid());
+        }
+        if let Some(status) = &self.status {
+            if !matches!(
+                status.as_str(),
+                "assigned" | "in_progress" | "completed" | "waived" | "cancelled"
+            ) {
+                return Err(request_invalid());
+            }
+        }
+        if let Some(search) = &self.search {
+            if search.chars().count() > MAX_ASSIGNMENT_QUEUE_SEARCH
+                || search
+                    .chars()
+                    .any(|value| value <= '\u{1f}' || value == '\u{7f}')
+            {
+                return Err(request_invalid());
+            }
+        }
+        if let Some(cursor) = &self.cursor {
+            if cursor.id.is_empty()
+                || cursor.id.chars().count() > 200
+                || cursor
+                    .id
+                    .chars()
+                    .any(|value| value <= '\u{1f}' || value == '\u{7f}')
+            {
+                return Err(request_invalid());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn request_invalid() -> BusinessError {
@@ -232,6 +286,14 @@ impl LearningActor {
 
     pub fn can_review(&self) -> bool {
         self.has("records.review")
+    }
+
+    pub fn can_read_documents(&self) -> bool {
+        self.has("learning.documents.read")
+    }
+
+    pub fn can_manage_documents(&self) -> bool {
+        self.has("learning.documents.manage")
     }
 
     pub fn in_scope(
@@ -547,7 +609,7 @@ impl PreparedLearningEvidence {
                 || item.purpose_key != request.purpose_key
                 || item.component_kind != request.component_kind
                 || item.component_ref != request.component_ref
-                || item.checksum_sha256.len() != 64
+                || item.checksum_sha256.chars().count() != 64
                 || !item
                     .checksum_sha256
                     .bytes()
@@ -595,13 +657,13 @@ pub struct ValidatedRevocation {
 }
 
 pub(crate) fn valid_text(value: &str, max: usize) -> bool {
-    value.encode_utf16().count() <= max && !value.chars().any(char::is_control)
+    value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
 // PostgreSQL text cannot represent NUL. Other content controls are accepted
 // by the existing Zod schemas and must survive owner readback.
 pub(crate) fn valid_content(value: &str, max: usize) -> bool {
-    value.encode_utf16().count() <= max && !value.contains('\0')
+    value.chars().count() <= max && !value.contains('\0')
 }
 
 // Zod 4.6.7 counts code points; request/command lengths use this.
@@ -806,16 +868,22 @@ impl AssignmentChange {
                 change.attendance = Some(attendance);
                 change.score_bps = Some(score_bps);
                 change.evidence = Some(normalize_evidence(evidence)?);
-                change.certificate_valid_from = self
+                let valid_from = self
                     .certificate_valid_from
                     .as_deref()
                     .map(normalize_date)
                     .transpose()?;
-                change.certificate_expires_on = self
+                let expires_on = self
                     .certificate_expires_on
                     .as_deref()
                     .map(normalize_date)
                     .transpose()?;
+                if matches!((&valid_from, &expires_on), (Some(from), Some(until)) if until < from)
+                {
+                    return Err(certificate_dates_invalid());
+                }
+                change.certificate_valid_from = valid_from;
+                change.certificate_expires_on = expires_on;
                 change.attachment_set_ids = self.attachment_set_ids.clone();
             }
             AssignmentAction::Waive => {
@@ -888,12 +956,12 @@ impl CourseRow {
         let reviewed = matches!(self.status.as_str(), "published" | "retired" | "rejected");
         if self.id.is_empty()
             || self.company_id.is_empty()
-            || !(3..=MAX_TITLE).contains(&self.title.encode_utf16().count())
-            || !(3..=MAX_DESCRIPTION).contains(&self.description.encode_utf16().count())
-            || !(2..=MAX_PROVIDER).contains(&self.provider.encode_utf16().count())
+            || !(3..=MAX_TITLE).contains(&self.title.chars().count())
+            || !(3..=MAX_DESCRIPTION).contains(&self.description.chars().count())
+            || !(2..=MAX_PROVIDER).contains(&self.provider.chars().count())
             || !(1..=9_007_199_254_740_991).contains(&self.duration_minutes)
             || self.required_for.as_deref().is_some_and(|value| {
-                !(2..=MAX_REQUIRED_FOR).contains(&value.encode_utf16().count())
+                !(2..=MAX_REQUIRED_FOR).contains(&value.chars().count())
                     || !valid_content(value, MAX_REQUIRED_FOR)
             })
             || !valid_status
@@ -995,7 +1063,7 @@ impl AssignmentRow {
             || self.updated_at < self.created_at
             || self.course_title.is_empty()
             || self.required_for.as_deref().is_some_and(|value| {
-                !(2..=MAX_REQUIRED_FOR).contains(&value.encode_utf16().count())
+                !(2..=MAX_REQUIRED_FOR).contains(&value.chars().count())
                     || !valid_content(value, MAX_REQUIRED_FOR)
             })
             || completion && self.completion_reason.is_none()
@@ -1044,7 +1112,7 @@ impl PersonRow {
     pub fn validate_source(&self) -> Result<(), BusinessError> {
         if self.id.is_empty()
             || self.name.is_empty()
-            || self.name.len() > 300
+            || self.name.chars().count() > 300
             || self.branch_id.as_deref().is_some_and(str::is_empty)
             || self.department_id.as_deref().is_some_and(str::is_empty)
         {
@@ -1082,7 +1150,7 @@ impl EventRow {
             || self.version < 1
             || self.version > 1_000_000
             || self.action.is_empty()
-            || self.action.len() > 200
+            || self.action.chars().count() > 200
             || self.actor_id.is_empty()
             || self.reason.is_empty()
             || !valid_content(&self.reason, MAX_REASON)
@@ -1799,4 +1867,175 @@ pub fn certificate_revoke_plan(
         event_id: revocation_id(key)?,
         now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn course() -> CourseRow {
+        CourseRow {
+            id: "course-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            title: "Safe equipment operation".to_owned(),
+            description: "Operate the equipment safely.".to_owned(),
+            provider: "Internal academy".to_owned(),
+            duration_minutes: 60,
+            required_for: None,
+            status: "draft".to_owned(),
+            created_by: "reviewer-1".to_owned(),
+            reviewed_by: None,
+            reviewed_at: None,
+            version: 1,
+            created_at: 10,
+            updated_at: 10,
+        }
+    }
+
+    #[test]
+    fn course_bounds_count_unicode_scalars() {
+        let mut row = course();
+        row.title = "ก".repeat(160);
+        row.description = "ก".repeat(3_000);
+        row.provider = "😀".repeat(160);
+        row.required_for = Some("😀".repeat(120));
+        assert!(row.validate_source().is_ok());
+        row.title = "😀".repeat(161);
+        assert!(row.validate_source().is_err());
+        row.title = "ก".repeat(160);
+        row.description = "ก".repeat(3_001);
+        assert!(row.validate_source().is_err());
+        row.description = "ก".repeat(3_000);
+        row.provider = "😀".repeat(161);
+        assert!(row.validate_source().is_err());
+        row.provider = "Internal academy".to_owned();
+        row.required_for = Some("😀".repeat(121));
+        assert!(row.validate_source().is_err());
+    }
+
+    #[test]
+    fn person_and_event_bounds_count_unicode_scalars() {
+        let mut person = PersonRow {
+            id: "person-1".to_owned(),
+            name: "ก".repeat(300),
+            branch_id: None,
+            department_id: None,
+        };
+        assert!(person.validate_source().is_ok());
+        person.name = "😀".repeat(301);
+        assert!(person.validate_source().is_err());
+        let mut event = EventRow {
+            id: "event-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            version: 1,
+            action: "😀".repeat(200),
+            actor_id: "user-1".to_owned(),
+            reason: "Course started".to_owned(),
+            status: "in_progress".to_owned(),
+            created_at: 10,
+        };
+        assert!(event.validate_source().is_ok());
+        event.action = "😀".repeat(201);
+        assert!(event.validate_source().is_err());
+        event.action = "start".to_owned();
+        event.reason = "ก".repeat(3_000);
+        assert!(event.validate_source().is_ok());
+        event.reason = "ก".repeat(3_001);
+        assert!(event.validate_source().is_err());
+    }
+
+    #[test]
+    fn assignment_required_for_counts_unicode_scalars() {
+        let mut row = AssignmentRow {
+            id: "assignment-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            branch_id: "branch-1".to_owned(),
+            department_id: None,
+            course_id: "course-1".to_owned(),
+            course_version: 1,
+            learner_id: "user-1".to_owned(),
+            due_date: "2026-11-30".to_owned(),
+            status: "assigned".to_owned(),
+            attendance: None,
+            score_bps: None,
+            result_evidence: None,
+            completion_reason: None,
+            created_by: "reviewer-1".to_owned(),
+            version: 1,
+            created_at: 10,
+            updated_at: 10,
+            course_title: "Safe equipment operation".to_owned(),
+            required_for: Some("😀".repeat(120)),
+            person_id: None,
+            learner_name: None,
+            learner_eligible: true,
+        };
+        assert!(row.validate_source().is_ok());
+        row.required_for = Some("😀".repeat(121));
+        assert!(row.validate_source().is_err());
+        row.required_for = Some("code-1".to_owned());
+        row.result_evidence = Some("😀".repeat(3_000));
+        assert!(row.validate_source().is_ok());
+    }
+
+    fn complete_change() -> AssignmentChange {
+        AssignmentChange {
+            action: AssignmentAction::Complete,
+            expected_version: 2,
+            reason: "Course and assessment completed".to_owned(),
+            attendance: Some(Attendance::Attended),
+            score_bps: Some(9_050),
+            evidence: Some("Provider result and practical check".to_owned()),
+            certificate_valid_from: Some("2026-01-15".to_owned()),
+            certificate_expires_on: Some("2028-01-15".to_owned()),
+            attachment_set_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn complete_validates_with_certificate_dates_in_order() {
+        let validated = complete_change().validate().expect("complete change");
+        assert_eq!(validated.action, AssignmentAction::Complete);
+        assert_eq!(validated.score_bps, Some(9_050));
+        assert_eq!(
+            validated.certificate_valid_from.as_deref(),
+            Some("2026-01-15")
+        );
+        assert_eq!(
+            validated.certificate_expires_on.as_deref(),
+            Some("2028-01-15")
+        );
+        let mut same_day = complete_change();
+        same_day.certificate_expires_on = Some("2026-01-15".to_owned());
+        assert!(same_day.validate().is_ok());
+        let mut undated = complete_change();
+        undated.certificate_valid_from = None;
+        undated.certificate_expires_on = None;
+        assert!(undated.validate().is_ok());
+    }
+
+    #[test]
+    fn complete_rejects_certificate_expires_before_valid_from() {
+        let mut reversed = complete_change();
+        reversed.certificate_valid_from = Some("2028-01-15".to_owned());
+        reversed.certificate_expires_on = Some("2026-01-15".to_owned());
+        let error = reversed.validate().expect_err("reversed certificate dates");
+        assert_eq!(error.code, "LEARNING_CERTIFICATE_DATES_INVALID");
+    }
+
+    #[test]
+    fn complete_requires_attendance_score_and_evidence() {
+        let mut missing = complete_change();
+        missing.attendance = None;
+        assert!(missing.validate().is_err());
+        let mut missing = complete_change();
+        missing.score_bps = None;
+        assert!(missing.validate().is_err());
+        let mut missing = complete_change();
+        missing.evidence = None;
+        assert!(missing.validate().is_err());
+        let mut missing = complete_change();
+        missing.score_bps = Some(10_001);
+        assert!(missing.validate().is_err());
+    }
 }

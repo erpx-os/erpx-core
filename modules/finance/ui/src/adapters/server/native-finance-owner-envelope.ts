@@ -259,6 +259,19 @@ export async function nativeFinanceCommand(
 
 const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
 
+const decisionEvidenceKinds = new Set([
+  'wf_native_finance_book_adjustment_effects_4',
+  'wf_native_finance_business_contract_effects_5',
+  'wf_native_finance_business_contract_residual',
+  'wf_native_finance_owner_decision_effects_6',
+  'wf_native_finance_owner_decision_effects_7',
+]);
+
+const isDecisionEvidence = (effect: SqlStatement): boolean => {
+  const candidate = effect as SqlStatement & { __nativeWrite?: unknown; kind?: unknown };
+  return candidate.__nativeWrite === true && typeof candidate.kind === 'string' && decisionEvidenceKinds.has(candidate.kind);
+};
+
 /**
  * Native ledger-only commit for Finance commands whose business writes are
  * already owner-native. Replay, guards and the caller-level effects stay in the
@@ -359,19 +372,23 @@ export async function nativeFinanceCommit<Result>(
       departmentId: ctx.departmentId,
     },
   };
+  const deferred = prepared.filter(isDecisionEvidence);
+  const effectContext = {
+    companyId: ctx.companyId,
+    userId: ctx.userId,
+    assignmentId: ctx.assignmentId,
+    db: database,
+    key,
+    now: Date.now(),
+  };
   try {
     const guards = [
       ...workContextGuards(database, ctx, key),
       ...iamMutationGuards(database, ctx, key),
       workflowAssignmentGuard(database, ctx, key),
-      ...prepared,
+      ...prepared.filter((effect) => !isDecisionEvidence(effect)),
     ];
-    await executeWithNativeEffects(database, guards, {
-      now: Date.now(),
-      db: database,
-      companyId: ctx.companyId,
-      key,
-    });
+    await executeWithNativeEffects(database, guards, effectContext);
   } catch (error) {
     throw financialConstraintError(error) ?? error;
   }
@@ -407,6 +424,13 @@ export async function nativeFinanceCommit<Result>(
       if ((inspection as { code?: unknown }).code !== '25P02') throw inspection;
     }
     throw financialConstraintError(error) ?? error;
+  }
+  if (deferred.length) {
+    try {
+      await executeWithNativeEffects(database, deferred, effectContext);
+    } catch (error) {
+      throw financialConstraintError(error) ?? error;
+    }
   }
   await clearWorkflowCommandAssertions(database, key).run();
   return result;

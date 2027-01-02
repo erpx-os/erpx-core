@@ -25,7 +25,7 @@ use erpx_platform_runtime_server::public::{
         ExecutiveGenerationLease, ExecutiveGenerationProposal, ExecutiveMetricBinding,
         ExecutiveMetricBreakdown, PgExecutiveGeneration,
     },
-    native_command::{FeaturePredicateConfig, interruption_sql, lease_claim_sql},
+    command::{FeaturePredicateConfig, interruption_sql, lease_claim_sql},
     postgres::{DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions},
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, HoldingId, RecordId};
@@ -400,7 +400,7 @@ fn ready(metric: &str, input_tokens: i64) -> ExecutiveProviderOutcome {
         },
     });
     ExecutiveProviderOutcome::Ready {
-        proposal: ExecutiveGenerationProposal::parse(proposal.to_string().as_bytes()).unwrap(),
+        proposal: Box::new(ExecutiveGenerationProposal::parse(proposal.to_string().as_bytes()).unwrap()),
         input_tokens,
         output_tokens: 34,
     }

@@ -54,7 +54,7 @@ async function exposed<T>(action: () => Promise<T>) {
         throw error;
     }
 }
-function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[]},audienceProjects?:Awaited<ReturnType<typeof socialProjectAudienceOptions>>,cookie?:string|null) {
+function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSocialReadScope>>={prefix:'',where:'TRUE',args:[],prefixKey:'pa:open:0',whereKey:'ws:open'},audienceProjects?:Awaited<ReturnType<typeof socialProjectAudienceOptions>>,cookie?:string|null) {
     const repository: SocialHomeRepository<SqlStatement> = { async teams(companyId: string, userId: string) {
             return nativeOwnerReadAll<{ id: string; name: string }>(db, companyId, 'social_home_teams', [companyId, userId]);
         }, guardTeamAudience(key: string, value: "audience-team", id: string, companyId: string, userId: string) {
@@ -83,7 +83,7 @@ function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSoci
             return nativeOwnerReadAll<PostRow & {
                 audience_name: string | null;
                 audience_count: number;
-            }>(db, companyId, 'social_home_posts_by_ids', [...purchase.args, ...ids, companyId, userId, now, now2, assignmentId], { ctePrefix: purchase.prefix, runtimePredicate: purchase.where });
+            }>(db, companyId, 'social_home_posts_by_ids', [...purchase.args, ...ids, companyId, userId, now, now2, assignmentId], { ctePrefix: purchase.prefixKey, runtimePredicate: purchase.whereKey });
         }, async comments(allowed: string[], commentLimit: number) {
             return nativeOwnerReadAll<CommentRow>(db, 'system', 'social_home_comments_by_posts', [JSON.stringify(allowed), commentLimit]);
         }, async counts(userId: string, userId2: string, allowed: string[]) {
@@ -123,11 +123,11 @@ function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSoci
         }, async feedIds(companyId: string, userId: string, now: number, now2: number, assignmentId: string, branchId: string | null, branchId2: string | null, value: string | null, value2: string | null, value3: number, value4: number, value5: string, value6: 0 | 1, userId2: string, value7: string | null, value8: string | null, value9: string | null, value10: string | null, value11: string | null, value12: "update" | "plan" | "blocker" | "handover" | "announcement" | null, value13: "update" | "plan" | "blocker" | "handover" | "announcement" | null, value14: string | null, value15: string | null, value16: "conversations" | "milestones" | null, value17: "conversations" | "milestones" | null, value18: "conversations" | "milestones" | null, limit: number) {
             return nativeOwnerReadAll<{
                 id: string;
-            }>(db, companyId, 'social_home_feed_ids', [...purchase.args, companyId, userId, now, now2, assignmentId, branchId, branchId2, value, value2, value3, value4, value5, value6, userId2, value7, value8, value9, value10, value11, value12, value13, value14, value15, value16, value17, value18, limit], { ctePrefix: purchase.prefix, runtimePredicate: purchase.where });
+            }>(db, companyId, 'social_home_feed_ids', [...purchase.args, companyId, userId, now, now2, assignmentId, branchId, branchId2, value, value2, value3, value4, value5, value6, userId2, value7, value8, value9, value10, value11, value12, value13, value14, value15, value16, value17, value18, limit], { ctePrefix: purchase.prefixKey, runtimePredicate: purchase.whereKey });
         }, async revisionAuthor(id: string, companyId: string, userId: string, now: number, now2: number) {
             return nativeOwnerReadFirst<{
                 author_id: string;
-            }>(db, companyId, 'social_home_revision_author', [...purchase.args, id, companyId, userId, now, now2], undefined, { ctePrefix: purchase.prefix, runtimePredicate: purchase.where });
+            }>(db, companyId, 'social_home_revision_author', [...purchase.args, id, companyId, userId, now, now2], undefined, { ctePrefix: purchase.prefixKey, runtimePredicate: purchase.whereKey });
         }, async revisions(id: string) {
             return nativeOwnerReadAll<{
                 prior_version: number;
@@ -135,7 +135,7 @@ function application(db: SqlDatabase,purchase:Awaited<ReturnType<typeof workSoci
                 body: string;
                 created_at: number;
             }>(db, 'system', 'social_home_revisions', [id]);
-        }, async hiddenReplayAccess(id: string, companyId: string, userId: string, now: number, now2: number, value: string[], hasAssignment: boolean) { return nativeOwnerReadFirst(db, companyId, hasAssignment ? 'social_home_hidden_replay_access_with_assignment' : 'social_home_hidden_replay_access', [...purchase.args, id, companyId, userId, now, now2, ...value], undefined, { ctePrefix: purchase.prefix, runtimePredicate: purchase.where }); }, async comment(commentId: string, id: string) {
+        }, async hiddenReplayAccess(id: string, companyId: string, userId: string, now: number, now2: number, value: string[], hasAssignment: boolean) { return nativeOwnerReadFirst(db, companyId, hasAssignment ? 'social_home_hidden_replay_access_with_assignment' : 'social_home_hidden_replay_access', [...purchase.args, id, companyId, userId, now, now2, ...value], undefined, { ctePrefix: purchase.prefixKey, runtimePredicate: purchase.whereKey }); }, async comment(commentId: string, id: string) {
             return nativeOwnerReadFirst<{
                 author_id: string;
                 author_kind: string;

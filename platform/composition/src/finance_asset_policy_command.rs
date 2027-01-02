@@ -21,7 +21,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_finance_server::public::finance_asset_policy_command::{
-    FinanceAssetPolicyCommandActor, FinanceAssetPolicyCommandFacts, decide_asset_policy,
+    DecideAssetPolicyParams, FinanceAssetPolicyCommandActor, FinanceAssetPolicyCommandFacts,
+    decide_asset_policy,
     decide_asset_policy_run, lock_finance_asset_policy_command_sources, prepare_asset_policy,
     prepare_asset_policy_run, reverse_asset_policy_run,
 };
@@ -236,7 +237,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                 (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
-                            let actor = asset_policy_actor(&current);
+                            let actor = asset_policy_actor(current);
                             let result = prepare_asset_policy(
                                 c,
                                 &actor,
@@ -379,17 +380,17 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                 (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
-                            let actor = asset_policy_actor(&current);
-                            let result = decide_asset_policy(
+                            let actor = asset_policy_actor(current);
+                            let result = decide_asset_policy(DecideAssetPolicyParams {
                                 c,
-                                &actor,
-                                &facts,
-                                &command_key,
-                                &asset_policy_id,
+                                actor: &actor,
+                                facts: &facts,
+                                command: &command_key,
+                                edition_id: &asset_policy_id,
                                 action,
-                                &input,
-                                clock.now().get(),
-                            )
+                                input: &input,
+                                now: clock.now().get(),
+                            })
                             .await?;
                             if let Some(witness) = &witness {
                                 PgCompanyPurchaseReader::new(
@@ -523,7 +524,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                 (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
-                            let actor = asset_policy_actor(&current);
+                            let actor = asset_policy_actor(current);
                             let result = prepare_asset_policy_run(
                                 c,
                                 &actor,
@@ -667,7 +668,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                 (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
-                            let actor = asset_policy_actor(&current);
+                            let actor = asset_policy_actor(current);
                             let result = decide_asset_policy_run(
                                 c,
                                 &actor,
@@ -811,7 +812,7 @@ impl erpx_finance_server::public::finance_asset_policy_command_http::FinanceAsse
                                 (facts, Some(witness))
                             };
                             lock_finance_asset_policy_command_sources(c).await?;
-                            let actor = asset_policy_actor(&current);
+                            let actor = asset_policy_actor(current);
                             let result = reverse_asset_policy_run(
                                 c,
                                 &actor,

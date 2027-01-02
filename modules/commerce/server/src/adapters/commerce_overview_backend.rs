@@ -59,16 +59,16 @@ pub struct CommerceOverviewActor {
 
 fn valid_actor(actor: &CommerceOverviewActor) -> bool {
     !actor.company_id.is_empty()
-        && actor.company_id.len() <= 200
+        && actor.company_id.chars().count() <= 200
         && !actor.company_id.chars().any(char::is_control)
         && actor
             .branch_id
             .as_deref()
-            .is_none_or(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+            .is_none_or(|v| !v.is_empty() && v.chars().count() <= 200 && !v.chars().any(char::is_control))
         && actor
             .department_id
             .as_deref()
-            .is_none_or(|v| !v.is_empty() && v.len() <= 200 && !v.chars().any(char::is_control))
+            .is_none_or(|v| !v.is_empty() && v.chars().count() <= 200 && !v.chars().any(char::is_control))
 }
 
 /// Session port: TS `requireWorkContext` + permission/kinds facts.

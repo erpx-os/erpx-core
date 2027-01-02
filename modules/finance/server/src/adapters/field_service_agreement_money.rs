@@ -271,7 +271,7 @@ pub async fn prepare_agreement_money(
         )
     })?
     .to_string();
-    if usd.len() > 38 {
+    if usd.chars().count() > 38 {
         return Err(BusinessError::invalid(
             "MONEY_OVERFLOW",
             "Money evidence exceeds its numeric bounds.",

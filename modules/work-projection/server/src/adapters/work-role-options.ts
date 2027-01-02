@@ -1,5 +1,4 @@
 import 'server-only';
-import {headers} from 'next/headers';
 import {requireAccountAccess} from '@erpx/identity-access-server/public/authorization';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import {workspaceHref,type HoldingWorkspaceScope} from '@erpx/work-projection-ui/lib/workspace';
@@ -7,7 +6,7 @@ import {createNativeWorkRoleTransport} from '@erpx/identity-access-server/public
 export async function workRoleOptions(requested:HoldingWorkspaceScope|string){
  const access=await requireAccountAccess(requested),raw=process.env.ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG;
  if(!raw)throw new ApiError(503,'NATIVE_WORK_ROLE_TARGET_UNAVAILABLE','The native work role selection is not configured.');
- const incoming=new Headers(await headers());
+ const incoming=new Headers(access.requestHeaders);
  if(access.scope.kind!=='holding'){if(access.scope.branchSlug)incoming.set('x-erpx-workspace-branch',access.scope.branchSlug);if(access.scope.kind==='department')incoming.set('x-erpx-workspace-department',access.scope.departmentSlug);}
  const state=await createNativeWorkRoleTransport(raw)(incoming,{sessionId:access.sessionId,userId:access.userId,companyId:access.scope.companyId},'restore');
  if(state.holdingId!==access.scope.holdingId||state.branchId!==(access.scope.kind==='holding'?null:access.scope.branchId)||state.departmentId!==(access.scope.kind==='department'?access.scope.departmentId:null))throw new ApiError(409,'WORK_CONTEXT_CHANGED','Review your current Holding.');

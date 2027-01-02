@@ -55,6 +55,16 @@ pub trait DailyPlanSnapshotPort: Send + Sync {
     ) -> DailyPlanFuture<'a, DailyPlanSnapshot>;
 }
 
+pub struct DailyPlanWrite<'a> {
+    pub actor: &'a DailyPlanActor,
+    pub date: &'a str,
+    pub items_json: &'a str,
+    pub version: i64,
+    pub key: &'a str,
+    pub now_ms: i64,
+    pub expected_version: i64,
+}
+
 /// Stored-plan persistence (TS `DailyPlanUnit.read/write`).
 pub trait DailyPlanStore: Send + Sync {
     fn read<'a>(
@@ -63,16 +73,7 @@ pub trait DailyPlanStore: Send + Sync {
         date: &'a str,
     ) -> DailyPlanFuture<'a, Option<PlanRow>>;
     /// Version-guarded upsert. `Err(Conflict)` is the stale-plan answer.
-    fn write<'a>(
-        &'a self,
-        actor: &'a DailyPlanActor,
-        date: &'a str,
-        items_json: &'a str,
-        version: i64,
-        key: &'a str,
-        now_ms: i64,
-        expected_version: i64,
-    ) -> DailyPlanFuture<'a, ()>;
+    fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()>;
 }
 
 /// Idempotent replay lookup (`replayCommand(..., "daily.plan.save", ...)`).
@@ -202,23 +203,24 @@ impl DailyPlanStore for PgDailyPlanStore {
         })
     }
 
-    fn write<'a>(
-        &'a self,
-        actor: &'a DailyPlanActor,
-        date: &'a str,
-        items_json: &'a str,
-        version: i64,
-        key: &'a str,
-        now_ms: i64,
-        expected_version: i64,
-    ) -> DailyPlanFuture<'a, ()> {
+    fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()> {
+        let DailyPlanWrite {
+            actor,
+            date,
+            items_json,
+            version,
+            key,
+            now_ms,
+            expected_version,
+        } = write;
+        let (version, now_ms, expected_version) = (*version, *now_ms, *expected_version);
         let unit = PgUnitOfWork::new(self.pool.clone());
         let (company, user, date, items_json, key) = (
             actor.company_id.clone(),
             actor.user_id.clone(),
-            date.to_owned(),
-            items_json.to_owned(),
-            key.to_owned(),
+            (*date).to_owned(),
+            (*items_json).to_owned(),
+            (*key).to_owned(),
         );
         Box::pin(async move {
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -291,18 +293,28 @@ struct AppState {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
 }
 
 fn valid_origin(origin: &str) -> bool {
-    origin.starts_with("https://")
-        && origin.len() > 8
-        && !origin.ends_with('/')
-        && !origin[8..].contains('/')
-        && !origin.contains('@')
+    let authority = if let Some(authority) = origin.strip_prefix("https://") {
+        authority
+    } else if let Some(authority) = origin.strip_prefix("http://") {
+        let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+        if !host.ends_with(".erpxbrowser.test") {
+            return false;
+        }
+        authority
+    } else {
+        return false;
+    };
+    !authority.is_empty()
+        && !authority.ends_with('/')
+        && !authority.contains('/')
+        && !authority.contains('@')
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -364,7 +376,7 @@ fn target_for<'a>(
     slug: &str,
 ) -> Result<&'a DailyPlanTarget, BusinessError> {
     let host = unique_header(headers, header::HOST)?
-        .filter(|host| !host.is_empty() && host.len() <= 253)
+        .filter(|host| !host.is_empty() && host.chars().count() <= 253)
         .ok_or_else(missing)?;
     state
         .targets
@@ -505,15 +517,15 @@ async fn save(
         };
         target
             .store
-            .write(
-                &actor,
-                &input.date,
-                &items_json,
-                result.version,
-                &key,
-                (target.now_ms)(),
-                input.expected_version,
-            )
+            .write(&DailyPlanWrite {
+                actor: &actor,
+                date: &input.date,
+                items_json: &items_json,
+                version: result.version,
+                key: &key,
+                now_ms: (target.now_ms)(),
+                expected_version: input.expected_version,
+            })
             .await?;
         Ok(result.wire())
     }
@@ -534,7 +546,7 @@ pub fn daily_plan_r3_router(targets: Vec<DailyPlanTarget>) -> Result<Router, Bus
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
-            || target.host.len() > 253
+            || target.host.chars().count() > 253
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
             || configured
@@ -578,21 +590,21 @@ mod tests {
             let row = self.row.clone();
             Box::pin(async move { Ok(row) })
         }
-        fn write<'a>(
-            &'a self,
-            _: &'a DailyPlanActor,
-            date: &'a str,
-            items_json: &'a str,
-            version: i64,
-            key: &'a str,
-            now_ms: i64,
-            expected: i64,
-        ) -> DailyPlanFuture<'a, ()> {
-            self.writes.lock().unwrap().push((
-                date.to_owned(),
-                format!("{items_json}:{key}:{now_ms}"),
+        fn write<'a>(&'a self, write: &'a DailyPlanWrite<'a>) -> DailyPlanFuture<'a, ()> {
+            let DailyPlanWrite {
+                date,
+                items_json,
                 version,
-                expected,
+                key,
+                now_ms,
+                expected_version: expected,
+                ..
+            } = write;
+            self.writes.lock().unwrap().push((
+                (*date).to_owned(),
+                format!("{items_json}:{key}:{now_ms}"),
+                *version,
+                *expected,
             ));
             Box::pin(async move { Ok(()) })
         }

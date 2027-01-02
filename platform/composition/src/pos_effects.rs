@@ -20,6 +20,8 @@ use erpx_inventory_server::public::pos_consumption::{
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, Clock};
+#[cfg(feature = "existing-business")]
+use erpx_platform_shared_server::public::FailureKind;
 use erpx_pos_server::public::commands::{
     PgPosCommandRepository, PosCommandRepository, PosConsumptionPart, PosInvoiceAllocationRequest,
     PosInvoiceRequest, PosJournalRequest, PosReceiptRequest, PosRefundPaymentRequest,
@@ -69,6 +71,9 @@ pub async fn flush_pos_effects<C: Clock + Sync>(
     actor: &FinanceActor,
     effects: PosEffectFlush<'_>,
 ) -> Result<(), Error> {
+    for request in effects.sale_documents {
+        require_settled_sale(connection, request).await?;
+    }
     if !effects.consumption.is_empty() {
         consume_pos_parts(
             connection,
@@ -278,4 +283,245 @@ pub async fn flush_pos_effects<C: Clock + Sync>(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(feature = "existing-business")]
+fn require_sale_scope(
+    company_id: &str,
+    branch_id: &str,
+    sale_id: &str,
+) -> Result<(), BusinessError> {
+    for value in [company_id, branch_id, sale_id] {
+        if value.trim().is_empty() || value.trim() != value {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "settled sale scope is required",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
+pub(crate) async fn load_settled_sale(
+    connection: &mut PgConnection,
+    company_id: &erpx_platform_shared_server::public::CompanyId,
+    branch_id: &str,
+    sale_id: &str,
+) -> Result<crate::pos_events::SettledSaleEvent, Error> {
+    require_sale_scope(company_id.as_str(), branch_id, sale_id)?;
+    let row = erpx_pos_server::public::read::lock_sale_for_effect(
+        connection,
+        company_id,
+        branch_id,
+        sale_id,
+    )
+    .await?;
+    let event = settled_sale_event(&row, company_id, branch_id, sale_id)?;
+    let reversed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pos_room_charge_reversals WHERE sale_id=$1 AND company_id=$2)",
+    )
+    .bind(sale_id)
+    .bind(company_id.as_str())
+    .fetch_one(&mut *connection)
+    .await?;
+    if reversed {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_SALE_NOT_SETTLED",
+            "sale is not settled",
+        )
+        .into());
+    }
+    Ok(event)
+}
+
+#[cfg(feature = "existing-business")]
+async fn require_settled_sale(
+    connection: &mut PgConnection,
+    request: &erpx_pos_server::public::commands::PosSaleDocumentRequest,
+) -> Result<(), Error> {
+    load_settled_sale(
+        connection,
+        &request.company_id,
+        request.branch_id.as_str(),
+        &request.sale_id,
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(not(feature = "existing-business"))]
+async fn require_settled_sale(
+    _connection: &mut PgConnection,
+    _request: &erpx_pos_server::public::commands::PosSaleDocumentRequest,
+) -> Result<(), Error> {
+    Ok(())
+}
+
+#[cfg(feature = "existing-business")]
+fn settled_sale_event(
+    row: &erpx_pos_server::public::read::PosSaleRow,
+    company_id: &erpx_platform_shared_server::public::CompanyId,
+    branch_id: &str,
+    sale_id: &str,
+) -> Result<crate::pos_events::SettledSaleEvent, BusinessError> {
+    if row.id != sale_id || row.branch_id != branch_id {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "POS_SETTLED_SALE_INCOMPLETE",
+            "settled sale event is incomplete",
+        ));
+    }
+    crate::pos_events::SettledSaleEvent::from_owner_row(row, company_id).map_err(|error| {
+        let (code, message) = match error {
+            crate::pos_events::SettledSaleError::NotSettled => {
+                ("POS_SALE_NOT_SETTLED", "sale is not settled")
+            }
+            crate::pos_events::SettledSaleError::CompanyMismatch => (
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "sale company does not match expected company",
+            ),
+            crate::pos_events::SettledSaleError::Incomplete(_) => (
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "settled sale event is incomplete",
+            ),
+        };
+        BusinessError::new(FailureKind::Unavailable, code, message)
+    })
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::CompanyId;
+
+    fn row() -> erpx_pos_server::public::read::PosSaleRow {
+        erpx_pos_server::public::read::PosSaleRow {
+            id: "sale-1".into(),
+            company_id: "c1".into(),
+            branch_id: "b1".into(),
+            register_id: "r1".into(),
+            shift_id: "sh1".into(),
+            number: "S-1".into(),
+            business_date: "2026-12-22".into(),
+            state: "completed".into(),
+            currency: "THB".into(),
+            party_id: None,
+            subtotal_minor: 100,
+            tax_minor: 7,
+            discount_minor: 0,
+            total_minor: 107,
+            created_by: "u1".into(),
+            created_at: 1,
+            version: 3,
+        }
+    }
+
+    #[test]
+    fn settled_owner_row_yields_event() {
+        let company = CompanyId::new("c1").expect("valid company");
+        let event = settled_sale_event(&row(), &company, "b1", "sale-1").expect("settled");
+        assert_eq!(event.key(), ("c1", "sale-1"));
+        assert_eq!(event.total_minor, 107);
+    }
+
+    #[test]
+    fn unsettled_and_foreign_rows_fail_the_unit() {
+        let company = CompanyId::new("c1").expect("valid company");
+        let mut sale = row();
+        sale.state = "open".into();
+        assert_eq!(
+            settled_sale_event(&sale, &company, "b1", "sale-1")
+                .unwrap_err()
+                .code,
+            "POS_SALE_NOT_SETTLED"
+        );
+        let mut sale = row();
+        sale.state = "payment_pending".into();
+        assert_eq!(
+            settled_sale_event(&sale, &company, "b1", "sale-1")
+                .unwrap_err()
+                .code,
+            "POS_SALE_NOT_SETTLED"
+        );
+        let mut sale = row();
+        sale.state = "cancelled".into();
+        assert_eq!(
+            settled_sale_event(&sale, &company, "b1", "sale-1")
+                .unwrap_err()
+                .code,
+            "POS_SALE_NOT_SETTLED"
+        );
+        let mut sale = row();
+        sale.company_id = "c2".into();
+        assert_eq!(
+            settled_sale_event(&sale, &company, "b1", "sale-1")
+                .unwrap_err()
+                .code,
+            "POS_SETTLED_SALE_INCOMPLETE"
+        );
+    }
+
+    #[test]
+    fn blank_sale_scope_is_rejected() {
+        for (company, branch, sale) in [
+            ("", "b1", "sale-1"),
+            ("c1", "", "sale-1"),
+            ("c1", "b1", ""),
+            ("c1", " ", "sale-1"),
+            ("c1", "b1", "  "),
+        ] {
+            assert_eq!(
+                require_sale_scope(company, branch, sale)
+                    .unwrap_err()
+                    .code,
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "{company}/{branch}/{sale}"
+            );
+        }
+        assert!(require_sale_scope("c1", "b1", "sale-1").is_ok());
+    }
+
+    #[test]
+    fn padded_sale_scope_is_rejected() {
+        for (company, branch, sale) in [
+            (" c1", "b1", "sale-1"),
+            ("c1 ", "b1", "sale-1"),
+            ("c1", " b1", "sale-1"),
+            ("c1", "b1 ", "sale-1"),
+            ("c1", "b1", " sale-1"),
+            ("c1", "b1", "sale-1 "),
+        ] {
+            assert_eq!(
+                require_sale_scope(company, branch, sale)
+                    .unwrap_err()
+                    .code,
+                "POS_SETTLED_SALE_INCOMPLETE",
+                "{company}/{branch}/{sale}"
+            );
+        }
+    }
+
+    #[test]
+    fn foreign_branch_and_sale_fail_the_unit() {
+        let company = CompanyId::new("c1").expect("valid company");
+        let mut sale = row();
+        sale.branch_id = "b2".into();
+        assert_eq!(
+            settled_sale_event(&sale, &company, "b1", "sale-1")
+                .unwrap_err()
+                .code,
+            "POS_SETTLED_SALE_INCOMPLETE"
+        );
+        let mut sale = row();
+        sale.id = "sale-2".into();
+        assert_eq!(
+            settled_sale_event(&sale, &company, "b1", "sale-1")
+                .unwrap_err()
+                .code,
+            "POS_SETTLED_SALE_INCOMPLETE"
+        );
+    }
 }

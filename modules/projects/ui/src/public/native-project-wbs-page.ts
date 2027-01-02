@@ -10,7 +10,8 @@ import {
   type NativeProjectWbs,
   type NativeProjectsPageContext,
 } from './native-project-wbs';
-import { createNextNativeProjectWbsReader } from '../adapters/server/next-native-project-wbs';
+import { readNativeProject } from '../adapters/server/next-native-project-handoffs';
+import { projectWbsInput } from '../adapters/server/next-native-project-wbs';
 
 export { nativeProjectsAvailable };
 export type {
@@ -39,25 +40,6 @@ export function nativeProjectsPageContext(actor: WorkContext): NativeProjectsPag
   };
 }
 
-function expected(actor: NativeProjectsPageContext) {
-  const authority = actor.authority;
-  if (!authority || !actor.iam)
-    throw new NativeProjectsError('NATIVE_PROJECTS_CONTEXT_CHANGED');
-  return {
-    companyId: actor.companyId,
-    assignmentId: actor.assignmentId,
-    revision: authority.revision,
-    assignmentVersion: authority.assignmentVersion,
-  } as const;
-}
-
-function scope(actor: NativeProjectsPageContext) {
-  return {
-    branchSlug: actor.scope.kind === 'holding' ? undefined : actor.scope.branchSlug,
-    departmentSlug: actor.scope.kind === 'department' ? actor.scope.departmentSlug : undefined,
-  };
-}
-
 function client() {
   const raw = process.env.ERPX_NATIVE_PROJECTS_CONFIG;
   if (raw === undefined) return undefined;
@@ -71,11 +53,8 @@ export async function nativeProjectWbs(
 ): Promise<NativeProjectWbs | undefined> {
   const native = client();
   if (!native) return undefined;
-  if (actor.holdingSlug !== holdingSlug)
-    throw new NativeProjectsError('NATIVE_PROJECTS_CONTEXT_CHANGED');
-  return createNextNativeProjectWbsReader((incoming, id, input, signal) =>
-    native.wbs(incoming, actor, id, input, signal),
-  )(projectId, { holdingSlug, ...scope(actor), expected: expected(actor) });
+  const input = projectWbsInput(actor, holdingSlug);
+  return readNativeProject((incoming) => native.wbs(incoming, actor, projectId, input));
 }
 
 /** Bounded failure policy for the retained page/route error handling. */

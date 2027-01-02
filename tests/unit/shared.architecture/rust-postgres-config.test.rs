@@ -34,15 +34,48 @@ fn manifest_binds_holding_slots_explicitly_and_never_derives_a_binding_from_the_
 fn invalid_manifest_and_duplicate_resource_bindings_fail_without_echoing_secrets() {
     for change in 0..4 {
         let mut value = manifest();
-        match change {
-            0 => value["version"] = 2.into(),
-            1 => value["slots"][0]["write"] = "CONTROL_DB".into(),
-            2 => value["slots"][0]["id"] = "../bad".into(),
-            _ => value["databases"]["CONTROL_DB"] = "private_password invalid url".into(),
+        let code = match change {
+            0 => {
+                value["version"] = 2.into();
+                "INVALID_DATABASE_MANIFEST"
+            }
+            1 => {
+                value["slots"].as_array_mut().unwrap().push(
+                    serde_json::json!({"id":"acme02","write":"OTHER_WRITE","read":"OTHER_READ","files":"OTHER_FILES"}),
+                );
+                value["databases"]["OTHER_WRITE"] =
+                    "postgresql://other:private@otherhost:5433/holding".into();
+                value["databases"]["OTHER_READ"] =
+                    "postgres://other:private@otherhost:5433/holding_other".into();
+                "DUPLICATE_DATABASE_BINDING"
+            }
+            2 => {
+                value["slots"][0]["id"] = "../bad".into();
+                "INVALID_DATABASE_MANIFEST"
+            }
+            _ => {
+                value["databases"]["CONTROL_DB"] = "private_password invalid url".into();
+                "INVALID_DATABASE_URL"
+            }
         };
         let error = DatabaseManifest::parse(&value.to_string()).unwrap_err();
+        assert_eq!(error.code, code);
         assert!(!format!("{error:?}").contains("private_password"));
+        assert!(!format!("{error:?}").contains("private"));
     }
+    let mut value = manifest();
+    value["databases"]["CONTROL_READ_DB"] =
+        "postgresql://reader:private@otherhost:5433/control".into();
+    value["databases"]["CUSTOM_READ"] =
+        "postgresql://reader:private@otherhost:5433/holding".into();
+    let parsed = DatabaseManifest::parse(&value.to_string()).unwrap();
+    assert!(parsed.database(DatabaseBinding::ControlRead).is_ok());
+    assert!(
+        parsed
+            .database(DatabaseBinding::HoldingRead("acme01".into()))
+            .is_ok()
+    );
+    assert!(!format!("{parsed:?}").contains("private"));
     assert!(DatabaseConfig::from_url("postgres://user:private@localhost/").is_err());
 }
 #[tokio::test]

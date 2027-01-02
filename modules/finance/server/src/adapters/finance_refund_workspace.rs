@@ -38,11 +38,15 @@ use sqlx::{Connection, PgConnection};
 use std::collections::HashSet;
 
 use super::downstream_reads::ReadFacts;
+use super::finance_refund_command::{
+    MarkedInstruction, RefundCommandActor, marked_instruction, retained_proof, source_proof,
+};
 use super::native_finance_read_sql::{
     FINANCE_RD_REFUND_BANK_PLAIN, FINANCE_RD_REFUND_BANK_RELEVANT,
     FINANCE_RD_REFUND_OBLIGATION_PAGE, FINANCE_RD_REFUND_OBLIGATION_POINT_OBLIGATION,
-    RD_ASSET_POLICY_WORKSPACE_PERIODS, RD_REFUND_WORKSPACE_FX_ACCOUNTS,
-    RD_REFUND_WORKSPACE_INSTRUCTIONS, read_statement,
+    RD_ASSET_POLICY_WORKSPACE_PERIODS, RD_REFUND_BANK_INSTRUCTION_MARKER,
+    RD_REFUND_WORKSPACE_FX_ACCOUNTS, RD_REFUND_WORKSPACE_INSTRUCTIONS,
+    RD_SECONDARY_CHART_RULE_APPROVED, read_statement,
 };
 
 type Error = PgTransactionError<BusinessError>;
@@ -121,7 +125,7 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 pub async fn lock_finance_refund_workspace_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
-        "LOCK TABLE finance_refund_obligations,finance_refund_instructions,finance_accounts,finance_charts,finance_periods,finance_bank_transactions,finance_bank_statements,finance_parties,finance_billing_corrections,finance_invoices,finance_payments,finance_customer_receipts,finance_allocations,finance_journals,finance_journal_lines,finance_financial_events,money_transaction_snapshots,command_receipts,commerce_returns,commerce_orders,commerce_fulfillments,commerce_fulfillment_lines,commerce_order_lines,commerce_settings IN SHARE MODE",
+        "LOCK TABLE finance_refund_obligations,finance_refund_instructions,finance_accounts,finance_charts,finance_book_rules,finance_periods,finance_bank_transactions,finance_bank_statements,finance_parties,finance_billing_corrections,finance_invoices,finance_payments,finance_customer_receipts,finance_allocations,finance_journals,finance_journal_lines,finance_financial_events,money_transaction_snapshots,command_receipts,commerce_returns,commerce_orders,commerce_fulfillments,commerce_fulfillment_lines,commerce_order_lines,commerce_settings IN SHARE MODE",
     )
     .execute(c)
     .await?;
@@ -129,7 +133,7 @@ pub async fn lock_finance_refund_workspace_sources(c: &mut PgConnection) -> Resu
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(unavailable());
     }
     Ok(())
@@ -553,6 +557,287 @@ pub async fn read_finance_refund_workspace(
     Ok(shaped)
 }
 
+pub struct RefundBankScopeInput {
+    pub settle_capability: Option<&'static str>,
+    pub history_gate: Result<&'static str, Error>,
+    pub import_authority_ok: bool,
+    pub pay_authority: Result<(), Error>,
+}
+
+pub struct RefundBankScopeFacts {
+    pub bank_importable: Value,
+    pub bank_functional_currencies: Value,
+    pub bank_candidate_ids: Vec<String>,
+}
+
+struct BankGateScope {
+    settle_capability: Option<&'static str>,
+    import_authority_ok: bool,
+}
+
+fn row_text<'a>(row: &'a Value, field: &str) -> Option<&'a str> {
+    row.get(field).and_then(Value::as_str)
+}
+
+fn row_number(row: &Value, field: &str) -> Option<i64> {
+    match row.get(field) {
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value as i64)),
+        Some(Value::String(text)) => text.parse().ok(),
+        _ => None,
+    }
+}
+
+fn importable_precheck(owner_status: Option<&str>, instruction_status: Option<&str>) -> bool {
+    owner_status == Some("approved") && matches!(instruction_status, Some("exported" | "unknown"))
+}
+
+fn safe_positive_minor(amount: Option<i64>) -> bool {
+    amount.is_some_and(|amount| amount > 0 && amount.abs() <= 9_007_199_254_740_991)
+}
+
+fn scope_denied(error: &Error) -> bool {
+    matches!(
+        error,
+        PgTransactionError::Business(error)
+            if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound)
+                || error.kind == FailureKind::Conflict
+                    && matches!(
+                        error.code,
+                        "REFUND_BANK_EVIDENCE_SOURCE_CHANGED" | "FEATURE_COMING_SOON"
+                    )
+    )
+}
+
+fn clone_error(error: &Error) -> Error {
+    match error {
+        PgTransactionError::Business(error) => PgTransactionError::Business(error.clone()),
+        PgTransactionError::Persistence(error) => PgTransactionError::Persistence(error.clone()),
+    }
+}
+
+async fn bank_can_import(
+    c: &mut PgConnection,
+    company: &str,
+    actor: &RefundCommandActor,
+    facts: &FinanceRefundReadFacts,
+    owner: &Value,
+    instruction: &Value,
+    gate: &BankGateScope,
+) -> Result<(bool, Option<String>), Error> {
+    if !importable_precheck(row_text(owner, "status"), row_text(instruction, "status")) {
+        return Ok((false, None));
+    }
+    let Some(instruction_id) = row_text(instruction, "id") else {
+        return Ok((false, None));
+    };
+    let instruction_id = instruction_id.to_owned();
+    let proof = match source_proof(c, actor, &instruction_id).await {
+        Ok(proof) => proof,
+        Err(error) if scope_denied(&error) => return Ok((false, None)),
+        Err(error) => return Err(error),
+    };
+    let valid = row_text(&proof.owner, "id") == row_text(owner, "id")
+        && row_number(&proof.row, "version") == row_number(instruction, "version")
+        && row_text(&proof.account, "status") == Some("active")
+        && row_text(&proof.account, "category") == Some("asset")
+        && matches!(
+            row_text(&proof.account, "control_kind"),
+            Some("none" | "bank")
+        )
+        && row_text(&proof.chart, "status") == Some("active")
+        && safe_positive_minor(row_number(&proof.row, "amount_minor"));
+    if !valid {
+        return Ok((false, None));
+    }
+    let Some(chart_id) = row_text(&proof.account, "chart_id") else {
+        return Ok((false, None));
+    };
+    let chart_id = chart_id.to_owned();
+    if json_first(
+        c,
+        RD_SECONDARY_CHART_RULE_APPROVED,
+        &[Some(company), Some(&chart_id)],
+    )
+    .await?
+    .is_some()
+    {
+        return Ok((false, None));
+    }
+    if gate.settle_capability.is_none() || !gate.import_authority_ok {
+        return Ok((false, None));
+    }
+    if same_person(facts, owner.get("created_by").unwrap_or(&Value::Null))
+        || same_person(facts, owner.get("approved_by").unwrap_or(&Value::Null))
+    {
+        return Ok((false, None));
+    }
+    let currency = row_text(&proof.chart, "base_currency").map(str::to_owned);
+    if json_first(
+        c,
+        RD_REFUND_BANK_INSTRUCTION_MARKER,
+        &[Some(company), Some(&instruction_id)],
+    )
+    .await?
+    .is_some()
+    {
+        return Ok((false, currency));
+    }
+    Ok((true, currency))
+}
+
+async fn bank_candidate_survives(
+    c: &mut PgConnection,
+    actor: &RefundCommandActor,
+    owner_id: Option<&str>,
+    row: &Value,
+    pay_authority: &Result<(), Error>,
+    history_gate: &Result<&'static str, Error>,
+) -> Result<bool, Error> {
+    let Some(bank_id) = row_text(row, "id") else {
+        return Ok(false);
+    };
+    let bank_id = bank_id.to_owned();
+    match marked_instruction(c, actor, &bank_id).await? {
+        MarkedInstruction::Unmarked => Ok(true),
+        MarkedInstruction::Marked(None) => Ok(false),
+        MarkedInstruction::Marked(Some(instruction_id)) => {
+            let proof = source_proof(c, actor, &instruction_id).await?;
+            if row_text(&proof.owner, "id") != owner_id {
+                return Ok(false);
+            }
+            if !matches!(row_text(&proof.row, "status"), Some("exported" | "unknown")) {
+                return Ok(false);
+            }
+            if let Err(error) = history_gate {
+                return Err(clone_error(error));
+            }
+            pay_authority.as_ref().map_err(clone_error)?;
+            let retained = retained_proof(c, actor, &proof, &bank_id).await?;
+            Ok(retained.is_some_and(|proof| {
+                matches!(
+                    row_text(&proof.row, "match_status"),
+                    Some("unmatched" | "proposed")
+                )
+            }))
+        }
+    }
+}
+
+pub async fn refund_bank_scope_facts(
+    c: &mut PgConnection,
+    company: &str,
+    id: &str,
+    facts: &FinanceRefundReadFacts,
+    actor: &RefundCommandActor,
+    source_purchase: &Option<Value>,
+    scope: RefundBankScopeInput,
+) -> Result<RefundBankScopeFacts, Error> {
+    let RefundBankScopeInput {
+        settle_capability,
+        history_gate,
+        import_authority_ok,
+        pay_authority,
+    } = scope;
+    serializable(c).await?;
+    let Some(owner) = json_first(
+        c,
+        FINANCE_RD_REFUND_OBLIGATION_POINT_OBLIGATION,
+        &obligation_binds(facts, company, id),
+    )
+    .await?
+    else {
+        return Ok(RefundBankScopeFacts {
+            bank_importable: serde_json::json!({}),
+            bank_functional_currencies: serde_json::json!({}),
+            bank_candidate_ids: Vec::new(),
+        });
+    };
+    let instructions = json_rows(c, RD_REFUND_WORKSPACE_INSTRUCTIONS, &[Some(id)]).await?;
+    let gate = BankGateScope {
+        settle_capability,
+        import_authority_ok,
+    };
+    let mut importable = serde_json::Map::new();
+    let mut currencies = serde_json::Map::new();
+    for instruction in &instructions {
+        let (flag, currency) =
+            bank_can_import(c, company, actor, facts, &owner, instruction, &gate).await?;
+        if let Some(instruction_id) = row_text(instruction, "id") {
+            importable.insert(instruction_id.to_owned(), Value::Bool(flag));
+            if let Some(currency) = currency {
+                currencies.insert(instruction_id.to_owned(), Value::String(currency));
+            }
+        }
+    }
+    let holder = FinanceRefundWorkspaceFacts {
+        source_purchase: source_purchase.clone(),
+        bank_importable: Value::Null,
+        bank_functional_currencies: Value::Null,
+        bank_candidate_ids: Vec::new(),
+    };
+    let (history_only, source_only) = presentation(&holder)?;
+    let mut candidate_ids = Vec::new();
+    let bank_access = facts.has_pay && facts.branch_id.is_none() && facts.department_id.is_none();
+    if bank_access && !history_only {
+        let pool = if source_only {
+            let accounts = refund_cash_accounts(c, company, &owner).await?;
+            if accounts.is_empty() {
+                Vec::new()
+            } else {
+                let cash_ids = accounts
+                    .iter()
+                    .map(|account| text_field(account, "id").map(str::to_owned))
+                    .collect::<Result<Vec<String>, Error>>()?
+                    .join(",");
+                let sign = if text_field(&owner, "direction")? == "outgoing" {
+                    -1
+                } else {
+                    1
+                };
+                relevant_bank_rows(
+                    c,
+                    company,
+                    text_field(&owner, "currency")?,
+                    &cash_ids,
+                    sign,
+                    number_field(&owner, "outstanding_minor")?,
+                )
+                .await?
+            }
+        } else {
+            json_rows(
+                c,
+                FINANCE_RD_REFUND_BANK_PLAIN,
+                &[Some(company), Some(text_field(&owner, "currency")?)],
+            )
+            .await?
+        };
+        let owner_id = row_text(&owner, "id").map(str::to_owned);
+        for row in &pool {
+            if bank_candidate_survives(
+                c,
+                actor,
+                owner_id.as_deref(),
+                row,
+                &pay_authority,
+                &history_gate,
+            )
+            .await?
+                && let Some(bank_id) = row_text(row, "id")
+            {
+                candidate_ids.push(bank_id.to_owned());
+            }
+        }
+    }
+    Ok(RefundBankScopeFacts {
+        bank_importable: Value::Object(importable),
+        bank_functional_currencies: Value::Object(currencies),
+        bank_candidate_ids: candidate_ids,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -714,5 +999,73 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[test]
+    fn importable_precheck_matches_ts_statuses() {
+        assert!(importable_precheck(Some("approved"), Some("exported")));
+        assert!(importable_precheck(Some("approved"), Some("unknown")));
+        assert!(!importable_precheck(Some("approved"), Some("draft")));
+        assert!(!importable_precheck(Some("pending"), Some("exported")));
+        assert!(!importable_precheck(None, Some("exported")));
+        assert!(!importable_precheck(Some("approved"), None));
+    }
+
+    #[test]
+    fn safe_positive_minor_uses_safe_integer_bounds() {
+        assert!(safe_positive_minor(Some(1)));
+        assert!(safe_positive_minor(Some(9_007_199_254_740_991)));
+        assert!(!safe_positive_minor(Some(0)));
+        assert!(!safe_positive_minor(Some(-5)));
+        assert!(!safe_positive_minor(Some(9_007_199_254_740_992)));
+        assert!(!safe_positive_minor(None));
+    }
+
+    #[test]
+    fn row_number_reads_numbers_and_numeric_text() {
+        assert_eq!(
+            row_number(&serde_json::json!({"version": 3}), "version"),
+            Some(3)
+        );
+        assert_eq!(
+            row_number(&serde_json::json!({"version": "4"}), "version"),
+            Some(4)
+        );
+        assert_eq!(
+            row_number(&serde_json::json!({"version": "x"}), "version"),
+            None
+        );
+        assert_eq!(row_number(&serde_json::json!({}), "version"), None);
+    }
+
+    #[test]
+    fn scope_denied_matches_ts_catch_subset() {
+        let business = |kind, code| {
+            PgTransactionError::<BusinessError>::Business(BusinessError::new(kind, code, "x"))
+        };
+        assert!(scope_denied(&business(
+            FailureKind::Forbidden,
+            "PERMISSION_REQUIRED"
+        )));
+        assert!(scope_denied(&business(
+            FailureKind::NotFound,
+            "REFUND_INSTRUCTION_NOT_FOUND"
+        )));
+        assert!(scope_denied(&business(
+            FailureKind::Conflict,
+            "REFUND_BANK_EVIDENCE_SOURCE_CHANGED"
+        )));
+        assert!(scope_denied(&business(
+            FailureKind::Conflict,
+            "FEATURE_COMING_SOON"
+        )));
+        assert!(!scope_denied(&business(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT"
+        )));
+        assert!(!scope_denied(&business(
+            FailureKind::Unavailable,
+            "FINANCE_REFUND_WORKSPACE_UNAVAILABLE"
+        )));
     }
 }

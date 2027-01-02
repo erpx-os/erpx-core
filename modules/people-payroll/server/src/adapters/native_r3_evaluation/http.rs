@@ -4,13 +4,12 @@
 //! with SQLx in `postgres`, workspace/AI/commands are composition ports.
 
 use super::application::{
-    EvaluationAiPort, EvaluationCommandPort, EvaluationFuture, EvaluationRead,
-    EvaluationWorkspacePort,
+    EvaluationAiPort, EvaluationCommandPort, EvaluationRead, EvaluationWorkspacePort,
 };
 use super::domain::{
     EvaluationActor, EvaluationCommandKind, EvaluationTarget, MAX_BODY, MAX_KEY,
     assessment_not_found, command_not_found, configuration_invalid, endpoint_not_found,
-    evidence_not_found, invalid, not_found, origin_forbidden, unavailable, valid_id, valid_origin,
+    evidence_not_found, invalid, not_found, origin_forbidden, valid_id, valid_origin,
     valid_slug,
 };
 use super::postgres::PgEvaluationRead;
@@ -55,8 +54,10 @@ impl EvaluationPorts {
     }
 }
 
+type EvaluationTargets = BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>,
+    targets: EvaluationTargets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -119,7 +120,7 @@ fn actor(headers: &HeaderMap) -> Result<EvaluationActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (EvaluationTarget, Arc<EvaluationPorts>)>,
-) -> Result<BTreeMap<(String, String), (EvaluationTarget, Arc<EvaluationPorts>)>, BusinessError> {
+) -> Result<EvaluationTargets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -345,10 +346,8 @@ async fn run_command(
     request: Request,
 ) -> Result<Value, BusinessError> {
     let (target, ports) = ports_for(state, headers, slug)?;
-    if let Some(origin) = unique(headers, ORIGIN_HEADER)? {
-        if origin != target.origin {
-            return Err(origin_forbidden());
-        }
+    if let Some(origin) = unique(headers, ORIGIN_HEADER)? && origin != target.origin {
+        return Err(origin_forbidden());
     }
     let key = unique(headers, KEY_HEADER)?
         .filter(|key| !key.is_empty() && key.len() <= MAX_KEY)
@@ -405,6 +404,8 @@ async fn command_root(
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::EvaluationFuture;
+    use super::super::domain::unavailable;
     use super::*;
 
     struct FakeRead {

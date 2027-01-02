@@ -173,6 +173,7 @@ fn router(backend: Arc<Backend>) -> Router {
     quality_router(vec![QualityHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
+        company_id: "company".into(),
         origin: "https://acme.example.test".into(),
         backend,
     }])
@@ -346,5 +347,114 @@ async fn forwards_one_canonical_acknowledgement_and_preserves_owner_errors() {
     .await;
     assert_eq!(status, 409);
     assert_eq!(value["error"]["code"], "QUALITY_ALERT_ACKNOWLEDGED");
+    task.abort();
+}
+
+#[tokio::test]
+async fn company_keyed_targets_select_exact_backend_and_deny_ambiguity() {
+    let acme = Arc::new(Backend::new());
+    let beacon = Arc::new(Backend::new());
+    let app = quality_router(vec![
+        QualityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "company".into(),
+            origin: "https://acme.example.test".into(),
+            backend: acme.clone(),
+        },
+        QualityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: "beacon-co".into(),
+            origin: "https://beacon.example.test".into(),
+            backend: beacon.clone(),
+        },
+    ])
+    .unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        serve(listener, app).await.unwrap();
+    });
+    let path = "/api/v1/holdings/acme/quality/quality-alert-due-soon-hold-a/acknowledge";
+    let body = json!({
+        "expectedVersion": 1,
+        "reason": "Independent review completed"
+    });
+
+    let (status, value) = call(
+        address,
+        path,
+        &[
+            ("Origin", "https://beacon.example.test"),
+            ("Idempotency-Key", "quality-alert-beacon"),
+            ("x-erpx-context-company", "beacon-co"),
+        ],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(beacon.acknowledgements.load(Ordering::SeqCst), 1);
+    assert_eq!(acme.acknowledgements.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        *beacon.seen_id.lock().unwrap(),
+        "quality-alert-due-soon-hold-a"
+    );
+
+    let (status, value) = call(
+        address,
+        path,
+        &[
+            ("Origin", "https://acme.example.test"),
+            ("Idempotency-Key", "quality-alert-acme"),
+            ("x-erpx-context-company", "company"),
+        ],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(acme.acknowledgements.load(Ordering::SeqCst), 1);
+    assert_eq!(beacon.acknowledgements.load(Ordering::SeqCst), 1);
+
+    let (status, value) = call(
+        address,
+        path,
+        &[
+            ("Origin", "https://acme.example.test"),
+            ("Idempotency-Key", "quality-alert-unselected"),
+        ],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(value["error"]["code"], "WORK_COMPANY_REQUIRED");
+    let (status, value) = call(
+        address,
+        path,
+        &[
+            ("Origin", "https://acme.example.test"),
+            ("Idempotency-Key", "quality-alert-changed"),
+            ("x-erpx-context-company", "unknown-co"),
+        ],
+        body.clone(),
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(value["error"]["code"], "WORK_CONTEXT_CHANGED");
+    let (status, value) = call(
+        address,
+        path,
+        &[
+            ("Origin", "https://acme.example.test"),
+            ("Idempotency-Key", "quality-alert-wrong-origin"),
+            ("x-erpx-context-company", "beacon-co"),
+        ],
+        body,
+    )
+    .await;
+    assert_eq!(status, 403);
+    assert_eq!(value["error"]["code"], "ORIGIN_FORBIDDEN");
+    assert_eq!(acme.acknowledgements.load(Ordering::SeqCst), 1);
+    assert_eq!(beacon.acknowledgements.load(Ordering::SeqCst), 1);
     task.abort();
 }

@@ -11,7 +11,9 @@
 //! [`AttachmentLinkAuthority`]; this adapter never opens, commits or
 //! retries a transaction and refuses to run outside the caller's
 //! serializable unit.
-use crate::adapters::attachment_link_use_cases::{AttachmentLinkPorts, InsertLinkFacts};
+use crate::adapters::attachment_link_use_cases::{
+    AttachmentLinkPorts, InsertLinkFacts, ReuseEvent,
+};
 use crate::domain::attachment_link::{LinkTargetSetRow, PriorLinkRow, SourceLinkRow};
 use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};
 use erpx_platform_runtime_server::public::postgres::{
@@ -303,6 +305,41 @@ impl<A: AttachmentLinkAuthority> AttachmentLinkPorts<PgConnection> for PostgresA
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             serializable_unit(c).await?;
+            let pair: Option<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT s.company_id,s.state,a.company_id FROM attachment_sets s \
+                 JOIN attachments a ON a.id=$2 WHERE s.id=$1",
+            )
+            .bind(facts.set_id)
+            .bind(facts.attachment_id)
+            .fetch_optional(&mut *c)
+            .await?;
+            let (set_company, set_state, attachment_company) = match pair {
+                Some(pair) => pair,
+                None => {
+                    return Err(BusinessError::new(
+                        erpx_platform_shared_server::public::FailureKind::Conflict,
+                        "ATTACHMENT_SET_LOCKED",
+                        "The target file set changed while it was being reviewed.",
+                    )
+                    .into());
+                }
+            };
+            if attachment_company.as_deref() != Some(set_company.as_str()) {
+                return Err(BusinessError::new(
+                    erpx_platform_shared_server::public::FailureKind::Forbidden,
+                    "ATTACHMENT_CROSS_COMPANY",
+                    "Files cannot cross Companies.",
+                )
+                .into());
+            }
+            if set_state != "draft" {
+                return Err(BusinessError::new(
+                    erpx_platform_shared_server::public::FailureKind::Conflict,
+                    "ATTACHMENT_SET_LOCKED",
+                    "The target file set is closed.",
+                )
+                .into());
+            }
             // SR_018
             let written = sqlx::query(
                 "INSERT INTO attachment_links(id,set_id,attachment_id,caption,state,created_by,created_at,expires_at) \
@@ -332,15 +369,18 @@ impl<A: AttachmentLinkAuthority> AttachmentLinkPorts<PgConnection> for PostgresA
     fn insert_reuse_event<'a>(
         &'a self,
         c: &'a mut PgConnection,
-        event_id: &'a str,
-        company_id: &'a str,
-        attachment_id: &'a str,
-        link_id: &'a str,
-        set_id: &'a str,
-        user_id: &'a str,
-        details_json: &'a str,
-        now: i64,
+        call: ReuseEvent<'a>,
     ) -> PgWorkFuture<'a, (), BusinessError> {
+        let ReuseEvent {
+            event_id,
+            company_id,
+            attachment_id,
+            link_id,
+            set_id,
+            user_id,
+            details_json,
+            now,
+        } = call;
         Box::pin(async move {
             serializable_unit(c).await?;
             // SR_019
@@ -369,5 +409,147 @@ impl<A: AttachmentLinkAuthority> AttachmentLinkPorts<PgConnection> for PostgresA
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::attachment_link_use_cases::InsertLinkFacts;
+
+    struct Deny;
+
+    fn denied<T: Send + 'static>() -> PgWorkFuture<'static, T, BusinessError> {
+        Box::pin(async {
+            Err(PgTransactionError::Business(BusinessError::new(
+                erpx_platform_shared_server::public::FailureKind::Unavailable,
+                "ATTACHMENT_OWNER_UNAVAILABLE",
+                "File evidence ownership is unavailable.",
+            )))
+        })
+    }
+
+    impl AttachmentLinkAuthority for Deny {
+        fn authorize_read<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _reader: &'a AttachmentReader,
+            _target: &'a AttachmentTarget<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            denied()
+        }
+
+        fn authorize_write<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _reader: &'a AttachmentReader,
+            _target: &'a AttachmentTarget<'a>,
+        ) -> PgWorkFuture<'a, AttachmentTargetScope, BusinessError> {
+            denied()
+        }
+
+        fn lock_leave_mutation<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _reader: &'a AttachmentReader,
+            _target: &'a AttachmentTarget<'a>,
+            _expected_target_version: i64,
+        ) -> PgWorkFuture<'a, Option<AttachmentTargetScope>, BusinessError> {
+            denied()
+        }
+    }
+
+    fn facts<'a>(id: &'a str, attachment_id: &'a str) -> InsertLinkFacts<'a> {
+        InsertLinkFacts {
+            id,
+            set_id: "set-1",
+            attachment_id,
+            caption: None,
+            user_id: "user-1",
+            now: 10,
+            expires_at: 20,
+        }
+    }
+
+    fn set_facts<'a>(id: &'a str, set_id: &'a str, attachment_id: &'a str) -> InsertLinkFacts<'a> {
+        InsertLinkFacts {
+            set_id,
+            ..facts(id, attachment_id)
+        }
+    }
+
+    #[tokio::test]
+    async fn insert_link_rejects_cross_company_attachment() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        fixture::with_database(1, |pool| async move {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(
+                "CREATE TABLE attachment_sets(id text PRIMARY KEY,company_id text,state text);\
+                 CREATE TABLE attachments(id text PRIMARY KEY,company_id text);\
+                 CREATE TABLE attachment_links(id text PRIMARY KEY,set_id text,attachment_id text,caption text,state text,created_by text,created_at bigint,expires_at bigint);\
+                 INSERT INTO attachment_sets VALUES('set-1','company-1','draft');\
+                 INSERT INTO attachment_sets VALUES('set-2','company-1','bound');\
+                 INSERT INTO attachments VALUES('att-1','company-2');\
+                 INSERT INTO attachments VALUES('att-2','company-1')",
+            ))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            let ports = PostgresAttachmentLink::new(Deny);
+            let mut tx = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let error = ports
+                .insert_link(&mut *tx, &facts("link-x", "att-1"))
+                .await
+                .unwrap_err();
+            let PgTransactionError::Business(error) = error else {
+                panic!("business refusal expected");
+            };
+            assert_eq!(error.code, "ATTACHMENT_CROSS_COMPANY");
+            tx.rollback().await.unwrap();
+            let mut tx = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let error = ports
+                .insert_link(&mut *tx, &set_facts("link-bound", "set-2", "att-2"))
+                .await
+                .unwrap_err();
+            let PgTransactionError::Business(error) = error else {
+                panic!("business refusal expected");
+            };
+            assert_eq!(error.code, "ATTACHMENT_SET_LOCKED");
+            tx.rollback().await.unwrap();
+            let mut tx = connection
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            ports
+                .insert_link(&mut *tx, &facts("link-ok", "att-2"))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM attachment_links WHERE id='link-ok'")
+                    .fetch_one(&mut *connection)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 1);
+            let count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM attachment_links WHERE id='link-x'")
+                    .fetch_one(&mut *connection)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0);
+        })
+        .await;
     }
 }

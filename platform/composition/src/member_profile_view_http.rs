@@ -589,6 +589,16 @@ impl MemberProfileViewPorts for PgMemberProfileViewPorts<'_> {
     }
 }
 
+pub struct MemberProfileViewInput<'a> {
+    pub host: &'a str,
+    pub proof: DeviceProof,
+    pub input: HoldingWorkspaceRequest,
+    pub holding_slug: String,
+    pub user_id: String,
+    pub before: Option<i64>,
+    pub before_id: Option<String>,
+}
+
 pub struct MemberProfileViewService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: MemberProfileViewConfiguration,
@@ -645,14 +655,17 @@ impl<C: Clock + Send + Sync + 'static> MemberProfileViewService<C> {
 
     pub async fn view(
         &self,
-        host: &str,
-        proof: DeviceProof,
-        input: HoldingWorkspaceRequest,
-        holding_slug: String,
-        user_id: String,
-        before: Option<i64>,
-        before_id: Option<String>,
+        request: MemberProfileViewInput<'_>,
     ) -> Result<Value, Error> {
+        let MemberProfileViewInput {
+            host,
+            proof,
+            input,
+            holding_slug,
+            user_id,
+            before,
+            before_id,
+        } = request;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -773,15 +786,15 @@ impl<C: Clock + Send + Sync + 'static> MemberProfileViewHttpBackend
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
             self.service
-                .view(
-                    request.host,
+                .view(MemberProfileViewInput {
+                    host: request.host,
                     proof,
-                    selection,
-                    request.holding_slug.to_owned(),
-                    request.user_id.to_owned(),
-                    request.before,
-                    request.before_id.map(str::to_owned),
-                )
+                    input: selection,
+                    holding_slug: request.holding_slug.to_owned(),
+                    user_id: request.user_id.to_owned(),
+                    before: request.before,
+                    before_id: request.before_id.map(str::to_owned),
+                })
                 .await
                 .map_err(business)
         })

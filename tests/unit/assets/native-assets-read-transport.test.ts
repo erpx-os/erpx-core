@@ -58,7 +58,7 @@ describe('native Assets read-plan transport', () => {
       return ok({ data: { kind: ASSETS_RD_FS_ASSET_ATTACHMENT_IMAGE, caller: 'field_service.attachment-source', statement } });
     }));
     const planned = await nativeAssetsPlan(ASSETS_RD_FS_ASSET_ATTACHMENT_IMAGE, {
-      assetId: 'asset-1', companyId: 'company-1',
+      assetId: 'asset-1',
     });
     expect(planned.sql).toBe(statement.sql);
     expect(planned.values).toEqual(['asset-1', 'company-1']);
@@ -68,11 +68,11 @@ describe('native Assets read-plan transport', () => {
     expect((init?.headers as Headers).get('origin')).toBe('https://acme.example.com');
     expect(JSON.parse(String(init?.body))).toEqual({
       kind: ASSETS_RD_FS_ASSET_ATTACHMENT_IMAGE,
-      scope: { assetId: 'asset-1', companyId: 'company-1' },
+      scope: { assetId: 'asset-1' },
     });
   });
 
-  it('executes the owner statement on the caller unit, not on the transport', async () => {
+  it('returns owner-executed rows without touching the caller unit', async () => {
     const prepares: string[] = [];
     const binds: unknown[][] = [];
     const db = {
@@ -85,24 +85,24 @@ describe('native Assets read-plan transport', () => {
           },
         };
       },
-      batch: async () => [{ results: [{ id: 'asset-1' }], success: true }],
+      batch: async () => [{ results: [{ id: 'decoy' }], success: true }],
     } as never;
     vi.stubGlobal('fetch', vi.fn(async () => ok({
-      data: { kind: ASSETS_RD_OBLIGATIONS_BASE, caller: 'assets.package-obligations', statement: cteStatement },
+      data: { kind: ASSETS_RD_OBLIGATIONS_BASE, caller: 'assets.package-obligations', rows: [{ id: 'asset-1' }] },
     })));
     const result = await nativeAssetsReadAll<{ id: string }>(ASSETS_RD_OBLIGATIONS_BASE, {
-      companyId: 'company-1', isBase: true,
+      isBase: true,
     }, db);
-    expect(result.results).toEqual([{ id: 'asset-1' }]);
-    expect(prepares).toEqual([cteStatement.sql]);
-    expect(binds).toEqual([['company-1', 'true']]);
+    expect(result).toEqual({ results: [{ id: 'asset-1' }], success: true, meta: { changes: 0, duration: 0 } });
+    expect(prepares).toEqual([]);
+    expect(binds).toEqual([]);
   });
 
   it('accepts a CTE-led owner statement', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ok({
       data: { kind: ASSETS_RD_OBLIGATIONS_BASE, caller: 'assets.package-obligations', statement: cteStatement },
     })));
-    const planned = await nativeAssetsPlan(ASSETS_RD_OBLIGATIONS_BASE, { companyId: 'company-1', isBase: true });
+    const planned = await nativeAssetsPlan(ASSETS_RD_OBLIGATIONS_BASE, { isBase: true });
     expect(planned.sql).toBe(cteStatement.sql);
     expect(planned.values).toEqual(['company-1', 'true']);
   });
@@ -146,7 +146,7 @@ describe('native Assets read-plan transport', () => {
       return ok({ data: { kind, caller: 'assets.test', statement: kind === ASSETS_GD_OWNER_SOURCE ? guard : lock } });
     }));
     const guardPlan = await nativeAssetsGuard(ASSETS_GD_OWNER_SOURCE, {
-      targetId: 'asset-1', companyId: 'company-1', branchId: null, departmentId: 'department-1', witness: 'w',
+      targetId: 'asset-1', witness: 'w',
     });
     expect(guardPlan.sql).toBe(guard.sql);
     expect(guardPlan.values).toEqual(guard.values);
@@ -378,23 +378,29 @@ describe('Assets read-tail r16 native retirement',()=>{
     expect(text).not.toContain('LOCK TABLE');
   });
 
-  it('runs the closed record-source reads on the caller unit with unchanged bind order',async()=>{
+  it('returns closed record-source rows from the owner with unchanged scope and bind arity',async()=>{
     const {nativeAssetsReadFirst}=await import('../../../modules/assets/server/src/adapters/native-assets-read');
     const {assignmentReadSql}=await import('@erpx/identity-access-server/adapters/record-source-authority');
-    const sql=`SELECT 1 FROM operational_assets asset_record_source WHERE id=? AND asset_record_source.company_id=? AND (?::text IS NULL OR asset_record_source.branch_id=?) AND (?::text IS NULL OR asset_record_source.department_id=?) AND ${assignmentReadSql('asset_record_source','records.read')} AND TRUE`;
+    const {setIdentityControlReadForTest}=await import('../../../modules/identity-access/server/src/adapters/native-control-read-plan');
+    const guardHead=readFileSync(resolve(__dirname,'../../../modules/identity-access/server/src/adapters/control_read_plan.rs'),'utf8').match(/pub const SQL_GUARD_ASSIGNMENT_READ_HEAD: &str =\s*"((?:[^"\\]|\\.)*)";/)?.[1]?.replace(/\\"/g,'"')??'';
+    expect(guardHead).not.toBe('');
+    setIdentityControlReadForTest(async kind=>({sql:kind==='pc_guard_assignment_read_head'?guardHead:'',values:[]}));
+    const sql=`SELECT 1 FROM operational_assets asset_record_source WHERE id=? AND asset_record_source.company_id=? AND (?::text IS NULL OR asset_record_source.branch_id=?) AND (?::text IS NULL OR asset_record_source.department_id=?) AND ${await assignmentReadSql('asset_record_source','records.read')} AND TRUE`;
+    expect(sql.split('?')).toHaveLength(10);
     const key='ERPX_NATIVE_ASSETS_READ_CONFIG',original=process.env[key];
     process.env[key]=JSON.stringify({privateBaseUrl:'http://127.0.0.1:44993',timeoutMs:1000,holdings:[{origin:'https://acme.example.com',holdingSlug:'acme'}]});
-    vi.stubGlobal('fetch',vi.fn(async()=>ok({data:{kind:ASSETS_RD_RECORD_ASSET_SOURCE,caller:'records.asset-record-source',statement:{sql,values:['target','company',null,null,null,null,'assignment','user','role']}}})));
+    vi.stubGlobal('fetch',vi.fn(async()=>ok({data:{kind:ASSETS_RD_RECORD_ASSET_SOURCE,caller:'records.asset-record-source',rows:[{id:'target'}]}})));
     const {db,prepares,binds}=recordedDb();
     try{
-      expect(await nativeAssetsReadFirst(ASSETS_RD_RECORD_ASSET_SOURCE,{targetId:'target',companyId:'company',branchId:null,departmentId:null,assignmentId:'assignment',userId:'user',role:'role'},db))
+      expect(await nativeAssetsReadFirst(ASSETS_RD_RECORD_ASSET_SOURCE,{targetId:'target'},db))
         .toEqual({id:'target'});
       const [url,init]=(vi.mocked(globalThis.fetch).mock.calls[0]??[]) as unknown as [URL,RequestInit];
       expect(String(url)).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/assets/read-plan');
-      expect(JSON.parse(String(init.body))).toEqual({kind:ASSETS_RD_RECORD_ASSET_SOURCE,scope:{targetId:'target',companyId:'company',branchId:null,departmentId:null,assignmentId:'assignment',userId:'user',role:'role'}});
-      expect(prepares).toEqual([sql]);
-      expect(binds).toEqual([['target','company',null,null,null,null,'assignment','user','role']]);
+      expect(JSON.parse(String(init.body))).toEqual({kind:ASSETS_RD_RECORD_ASSET_SOURCE,scope:{targetId:'target'}});
+      expect(prepares).toEqual([]);
+      expect(binds).toEqual([]);
     }finally{
+      setIdentityControlReadForTest(undefined);
       if(original===undefined)delete process.env[key];
       else process.env[key]=original;
       vi.unstubAllGlobals();
@@ -435,12 +441,12 @@ describe('Assets read-tail r18 Work/Plan purchase owner source',()=>{
       urls.push(String(u));
       const body=JSON.parse(String(i.body)) as {kind:string;scope:Record<string,unknown>};
       bodies.push(body);
-      return ok({data:{kind:body.kind,caller:'assets.test',statement:{sql:'SELECT to_jsonb(r)::text image FROM t r WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)',values:['t','company','branch','branch','department','department']}}});
+      return ok({data:{kind:body.kind,caller:'assets.test',rows:[{image:'owner-image'}]}});
     }));
     const prepares:string[]=[],binds:unknown[][]=[];
     const db={
       prepare(sql:string){prepares.push(sql);return {bind(...values:unknown[]){binds.push(values);return {sql,values};}};},
-      batch:async()=>[{results:[{image:'owner-image'}],success:true,meta:{changes:0,duration:0}}],
+      batch:async()=>[{results:[{image:'decoy-image'}],success:true,meta:{changes:0,duration:0}}],
     } as never;
     try{
       const {assetOwnerSourceImage}=await import('../../../modules/assets/server/src/adapters/purchases');
@@ -455,10 +461,11 @@ describe('Assets read-tail r18 Work/Plan purchase owner source',()=>{
         expect(await assetOwnerSourceImage(db,actor,target,file)).toBe('owner-image');
         const seen=bodies[bodies.length-1]!;
         expect(seen.kind).toBe(kind);
-        expect(seen.scope).toEqual({targetId:target.id,companyId:'company',branchId:'branch',departmentId:'department'});
+        expect(seen.scope).toEqual({targetId:target.id});
       }
       expect(urls.every(url=>url.endsWith('/assets/read-plan'))).toBe(true);
-      expect(prepares.length).toBeGreaterThan(0);
+      expect(prepares).toEqual([]);
+      expect(binds).toEqual([]);
     }finally{
       if(original===undefined)delete process.env[key];
       else process.env[key]=original;

@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import { PostgresDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import { migrateDatabase } from "@erpx/platform-runtime-server/adapters/runtime/migrations";
 import type { DatabaseManifest } from "@erpx/platform-runtime-server/adapters/runtime/env";
+import { holdingGrantRestrictions } from './holding-grant-restrictions';
 
 const quote = (name: string) => {
   if (!/^[a-z][a-z0-9_]{2,55}$/.test(name)) throw new Error('INVALID_DATABASE_IDENTIFIER');
@@ -114,7 +115,28 @@ async function setMigrationDefaults(db: PostgresDatabase, migrationRole: string,
   await db.pool.query(`ALTER DEFAULT PRIVILEGES FOR ROLE ${migration} IN SCHEMA public GRANT USAGE,SELECT ON SEQUENCES TO ${jobs}`);
 }
 
-export async function provision(options: { adminUrl: string; dataDir: string; prefix: string; beta: boolean }) {
+async function grantTables(db: PostgresDatabase, role: string, readOnly: boolean, kind: 'app' | 'jobs' | null) {
+  const client = await db.pool.connect();
+  let discard = false;
+  try {
+    await client.query('BEGIN');
+    await client.query(`GRANT USAGE ON SCHEMA public TO ${quote(role)}`);
+    await client.query(`GRANT ${readOnly ? 'SELECT' : 'SELECT,INSERT,UPDATE,DELETE'} ON ALL TABLES IN SCHEMA public TO ${quote(role)}`);
+    if (!readOnly) await client.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quote(role)}`);
+    await client.query(`REVOKE ALL ON erpx_migrations FROM ${quote(role)}`);
+    if (kind) {
+      for (const statement of holdingGrantRestrictions(role, kind)) await client.query(statement);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { discard = true; }
+    throw error;
+  } finally {
+    client.release(discard);
+  }
+}
+
+export async function provision(options: { adminUrl: string; dataDir: string; prefix: string; beta: boolean; slots?: string[] }) {
   if (!/^erpx(?:_[a-z0-9]+)*$/.test(options.prefix)) throw new Error('ERPX_DATABASE_PREFIX_REQUIRED');
   const root = resolve(options.dataDir), config = join(root, 'config');
   await mkdir(config, { recursive: true, mode: 0o700 });
@@ -131,11 +153,13 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
     const n = String(index + 1).padStart(3, '0'), id = options.beta ? `beta${n}` : `h${n}`;
     return { id, write: `${options.beta ? 'B' : 'H'}${n}_DB`, read: `${options.beta ? 'B' : 'H'}${n}_READ_DB`, files: `${options.beta ? 'B' : 'H'}${n}_FILES`, ...(options.beta ? { beta: true } : {}) };
   });
-  const slots = [
+  const all = [
     ...customerSlots,
     { id: 'h003', write: 'H003_DB', read: 'H003_READ_DB', files: 'H003_FILES', internal: true },
     ...(options.beta ? [] : [{ id: 'h004', write: 'H004_DB', read: 'H004_READ_DB', files: 'H004_FILES' }]),
   ];
+  if (options.slots?.some(id => !all.some(slot => slot.id === id))) throw new Error('INVALID_PROVISION_SLOTS');
+  const slots = options.slots ? all.filter(slot => options.slots!.includes(slot.id)) : all;
   const entries = [
     { binding: 'CONTROL_DB', name: `${options.prefix}_control`, track: 'control' },
     { binding: 'CONTROL_READ_DB', name: `${options.prefix}_control_read`, track: 'control-read' },
@@ -202,11 +226,8 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
         for (const [processRole, password] of [['app', appPassword], ['jobs', jobsPassword]] as const) {
           const role = processRole === 'app' ? appRole : jobsRole;
           await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(role)}`);
-          await adminDb.pool.query(`GRANT USAGE ON SCHEMA public TO ${quote(role)}`);
           const readOnly = entry.track.endsWith('-read') && processRole === 'app';
-          await adminDb.pool.query(`GRANT ${readOnly ? 'SELECT' : 'SELECT,INSERT,UPDATE,DELETE'} ON ALL TABLES IN SCHEMA public TO ${quote(role)}`);
-          if (!readOnly) await adminDb.pool.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quote(role)}`);
-          await adminDb.pool.query(`REVOKE ALL ON erpx_migrations FROM ${quote(role)}`);
+          await grantTables(adminDb, role, readOnly, entry.track === 'holding-write' ? processRole : null);
           const url = new URL(adminUrl);
           url.username = role;
           url.password = password;
@@ -219,23 +240,24 @@ export async function provision(options: { adminUrl: string; dataDir: string; pr
         migrations.databases[entry.binding] = migrationManifestUrl.href;
 
         if (entry.binding === 'CONTROL_DB') {
+          const sel = customerSlots.filter(slot => slots.some(picked => picked.id === slot.id));
           if (options.beta) {
-            for (const slot of customerSlots) {
+            for (const slot of sel) {
               await adminDb.prepare('INSERT INTO beta_slots(holding_id,created_at,updated_at) VALUES(?,?,?) ON CONFLICT DO NOTHING')
                 .bind(slot.id, Date.now(), Date.now()).run();
             }
           } else {
-            for (const [index, slot] of customerSlots.entries()) {
+            for (const slot of sel) {
               await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT DO NOTHING")
-                .bind(slot.id, index === 0 ? 'acme' : 'northstar', index === 0 ? 'Acme Group' : 'Northstar Supply', slot.write, slot.read, slot.files).run();
+                .bind(slot.id, slot.id === 'h001' ? 'acme' : 'northstar', slot.id === 'h001' ? 'Acme Group' : 'Northstar Supply', slot.write, slot.read, slot.files).run();
             }
           }
-          const erpx = slots.find(slot => slot.id === 'h003')!;
-          await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT(holding_id) DO NOTHING")
+          const erpx = slots.find(slot => slot.id === 'h003');
+          if (erpx) await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT(holding_id) DO NOTHING")
             .bind(erpx.id, 'erpx', 'ERPX', erpx.write, erpx.read, erpx.files).run();
           if (!options.beta) {
-            const ezze = slots.find(slot => slot.id === 'h004')!;
-            await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT(holding_id) DO NOTHING")
+            const ezze = slots.find(slot => slot.id === 'h004');
+            if (ezze) await adminDb.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES(?,?,?,?,?,?,'active') ON CONFLICT(holding_id) DO NOTHING")
               .bind(ezze.id, 'ezze', 'Ezze Sushi', ezze.write, ezze.read, ezze.files).run();
           }
         }
@@ -344,11 +366,8 @@ export async function provisionHolding(options: {
         for (const [processRole, password] of [['app', appPassword], ['jobs', jobsPassword]] as const) {
           const role = processRole === 'app' ? appRole : jobsRole;
           await admin.query(`GRANT CONNECT ON DATABASE ${quote(entry.name)} TO ${quote(role)}`);
-          await adminDb.pool.query(`GRANT USAGE ON SCHEMA public TO ${quote(role)}`);
           const readOnly = entry.track.endsWith('-read') && processRole === 'app';
-          await adminDb.pool.query(`GRANT ${readOnly ? 'SELECT' : 'SELECT,INSERT,UPDATE,DELETE'} ON ALL TABLES IN SCHEMA public TO ${quote(role)}`);
-          if (!readOnly) await adminDb.pool.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${quote(role)}`);
-          await adminDb.pool.query(`REVOKE ALL ON erpx_migrations FROM ${quote(role)}`);
+          await grantTables(adminDb, role, readOnly, entry.track === 'holding-write' ? processRole : null);
           const url = new URL(adminUrl);
           url.username = role;
           url.password = password;

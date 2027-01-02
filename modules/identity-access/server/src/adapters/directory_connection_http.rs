@@ -117,7 +117,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -126,7 +126,7 @@ fn valid_origin(origin: &str) -> bool {
 
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -277,7 +277,7 @@ async fn handle(state: Arc<StateValue>, request: Request) -> Response {
         request.headers(),
         HeaderName::from_static("idempotency-key"),
     ) {
-        Ok(Some(key)) if !key.is_empty() && key.len() <= 256 => key.to_owned(),
+        Ok(Some(key)) if !key.is_empty() && key.chars().count() <= 256 => key.to_owned(),
         _ => {
             return bounded_error(BusinessError::invalid(
                 "IDEMPOTENCY_KEY_REQUIRED",

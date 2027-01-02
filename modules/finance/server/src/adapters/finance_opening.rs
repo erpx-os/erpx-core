@@ -177,7 +177,7 @@ pub async fn lock_finance_opening_sources(c: &mut PgConnection) -> Result<(), Er
 }
 
 fn valid_date(value: &str) -> bool {
-    if value.len() != 10
+    if value.chars().count() != 10
         || value.as_bytes()[4] != b'-'
         || value.as_bytes()[7] != b'-'
         || !value
@@ -212,7 +212,7 @@ fn valid_date(value: &str) -> bool {
 }
 
 fn decimal_units(value: &str) -> Result<i128, Error> {
-    if value.is_empty() || value.len() > 32 {
+    if value.is_empty() || value.chars().count() > 32 {
         return Err(invalid(
             "INVALID_OPENING_LINE",
             "Use a positive debit or credit.",
@@ -222,7 +222,7 @@ fn decimal_units(value: &str) -> Result<i128, Error> {
     if whole.is_empty()
         || !whole.bytes().all(|byte| byte.is_ascii_digit())
         || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 2
+        || fraction.chars().count() > 2
     {
         return Err(invalid(
             "INVALID_OPENING_LINE",
@@ -267,13 +267,13 @@ pub async fn read_opening_preview(
 ) -> Result<OpeningPreview, Error> {
     serializable(c).await?;
     if company.is_empty()
-        || company.len() > 200
+        || company.chars().count() > 200
         || input.chart_id.is_empty()
-        || input.chart_id.len() > 200
+        || input.chart_id.chars().count() > 200
         || input.period_id.is_empty()
-        || input.period_id.len() > 200
+        || input.period_id.chars().count() > 200
         || !valid_date(&input.entry_date)
-        || input.currency.len() != 3
+        || input.currency.chars().count() != 3
         || !input.currency.bytes().all(|byte| byte.is_ascii_uppercase())
         || input.lines.len() < 2
         || input.lines.len() > 500
@@ -487,7 +487,7 @@ pub async fn read_opening_preview(
         if !matches!(item.kind.as_str(), "receivable" | "payable")
             || !valid_date(&item.due_date)
             || item.reference.trim().is_empty()
-            || item.reference.trim().len() > 120
+            || item.reference.trim().chars().count() > 120
         {
             return Err(invalid(
                 "INVALID_OPENING_SUBLEDGER",

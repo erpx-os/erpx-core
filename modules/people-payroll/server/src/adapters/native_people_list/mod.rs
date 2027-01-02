@@ -13,6 +13,15 @@ mod http;
 mod postgres;
 
 pub use application::{ListFuture, ListPeopleQuery, PeopleListRead, list_people};
-pub use domain::{MAX_ROWS, PersonListRow, filter, invalid, missing, unavailable, valid_id};
-pub use http::{PeopleListTarget, router_for_holdings, router_with_reader};
-pub use postgres::{PgPeopleListRead, SQL_ORACLE_SHA256, SQL_PEOPLE_LIST};
+pub use domain::{
+    MAX_ROWS, PersonListRow, conflict, filter, forbidden, invalid, missing, unauthenticated,
+    unavailable, valid_id,
+};
+pub use http::{
+    PeopleListHttpBackend, PeopleListHttpRequest, PeopleListScope, PeopleListTarget,
+    composed_people_list_router,
+};
+pub use postgres::{
+    PgPeopleListPurchase, PgPeopleListRead, SQL_ORACLE_SHA256, SQL_PEOPLE_LIST,
+    read_authorized_on_connection,
+};

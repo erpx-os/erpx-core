@@ -41,11 +41,6 @@ describe('Support read-tail r33 verify-at-HEAD proof', () => {
         expect(count(/SELECT/g)).toBe(0);
         expect(count(/\bSELECT\b/g)).toBe(0);
         expect(count(/SELECT /g)).toBe(0);
-        const bridge = src('adapters/native-support-read.ts');
-        // R8W471: the doc-comment word became "row query" and the
-        // event-history error code is SUPPORT_EVENT_HISTORY_RECORD_INVALID.
-        expect(bridge).toContain('`support_incident_events` row query and returns');
-        expect(bridge).toContain("'SUPPORT_EVENT_HISTORY_RECORD_INVALID'");
         const withSelect = files.filter((f, i) => /SELECT/.test(texts[i]!));
         expect(withSelect.map((f) => f.slice(srcRoot.length + 1))).toEqual([]);
     });

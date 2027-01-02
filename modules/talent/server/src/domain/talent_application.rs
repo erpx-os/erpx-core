@@ -103,6 +103,21 @@ pub fn application_idempotency_conflict() -> BusinessError {
 pub fn proposal_idempotency_conflict() -> BusinessError {
     idempotency_conflict("TALENT_PROPOSAL_IDEMPOTENCY_CONFLICT")
 }
+pub fn interview_conflict() -> BusinessError {
+    conflict(
+        "TALENT_INTERVIEW_CONFLICT",
+        "The candidate already has an interview at this time. Choose another time.",
+    )
+}
+pub fn interview_in_past() -> BusinessError {
+    BusinessError::invalid(
+        "TALENT_INTERVIEW_IN_PAST",
+        "Choose an interview time in the future.",
+    )
+}
+pub fn windows_overlap(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> bool {
+    a_start < b_end && b_start < a_end
+}
 pub fn application_readback_invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -228,6 +243,7 @@ pub enum ApplicationAction {
     Reject,
     Withdraw,
     Reassign,
+    Reschedule,
 }
 
 impl ApplicationAction {
@@ -238,6 +254,7 @@ impl ApplicationAction {
             Self::Reject => "reject",
             Self::Withdraw => "withdraw",
             Self::Reassign => "reassign",
+            Self::Reschedule => "reschedule",
         }
     }
     pub fn operation(self) -> String {
@@ -250,6 +267,7 @@ impl ApplicationAction {
             Self::Reject => "rejected",
             Self::Withdraw => "withdrawn",
             Self::Reassign => "",
+            Self::Reschedule => "interview",
         }
     }
     /// Target status for a legal current status; `None` means the transition is
@@ -264,7 +282,11 @@ impl ApplicationAction {
                 matches!(current, "applied" | "interview" | "selected").then_some("withdrawn")
             }
             Self::Reassign => None,
+            Self::Reschedule => (current == "interview").then_some("interview"),
         }
+    }
+    pub fn requires_window(self) -> bool {
+        matches!(self, Self::Interview | Self::Reschedule)
     }
     pub fn requires_current_candidate(self) -> bool {
         !matches!(self, Self::Withdraw | Self::Reject)
@@ -278,6 +300,10 @@ pub struct ApplicationChange {
     pub expected_version: i64,
     pub reason: String,
     pub owner_id: Option<String>,
+    #[serde(default)]
+    pub interview_starts_at: Option<i64>,
+    #[serde(default)]
+    pub interview_ends_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -286,6 +312,8 @@ pub struct ValidatedApplicationChange {
     pub expected_version: i64,
     pub reason: String,
     pub owner_id: Option<String>,
+    pub interview_starts_at: Option<i64>,
+    pub interview_ends_at: Option<i64>,
 }
 
 impl ApplicationChange {
@@ -301,11 +329,21 @@ impl ApplicationChange {
         } else if self.owner_id.is_some() {
             return Err(request_invalid());
         }
+        let window = match (self.interview_starts_at, self.interview_ends_at) {
+            (Some(starts), Some(ends)) if starts > 0 && ends > starts => Some((starts, ends)),
+            (None, None) => None,
+            _ => return Err(request_invalid()),
+        };
+        if self.action.requires_window() != window.is_some() {
+            return Err(request_invalid());
+        }
         Ok(ValidatedApplicationChange {
             action: self.action,
             expected_version: self.expected_version,
             reason: normalize_text(&self.reason, 3, MAX_REASON).map_err(|_| request_invalid())?,
             owner_id: self.owner_id.clone(),
+            interview_starts_at: window.map(|seen| seen.0),
+            interview_ends_at: window.map(|seen| seen.1),
         })
     }
 }
@@ -476,10 +514,17 @@ pub struct ApplicationRow {
     pub candidate_status: String,
     pub candidate_version: i64,
     pub retention_until: String,
+    pub interview_starts_at: Option<i64>,
+    pub interview_ends_at: Option<i64>,
 }
 
 impl ApplicationRow {
     pub fn validate_source(&self) -> Result<(), BusinessError> {
+        let window_ok = match (self.interview_starts_at, self.interview_ends_at) {
+            (None, None) => true,
+            (Some(starts), Some(ends)) => starts > 0 && ends > starts,
+            _ => false,
+        };
         if self.id.is_empty()
             || self.company_id.is_empty()
             || self.requisition_id.is_empty()
@@ -500,6 +545,7 @@ impl ApplicationRow {
                     | "withdrawn"
             )
             || !valid_date(&self.retention_until)
+            || !window_ok
         {
             return Err(source_invalid());
         }
@@ -608,6 +654,8 @@ pub struct ApplicationChangePlan {
     pub expected_status: String,
     pub status: String,
     pub owner_id: String,
+    pub interview_starts_at: Option<i64>,
+    pub interview_ends_at: Option<i64>,
     pub reason: String,
     pub action: ApplicationAction,
     pub event_id: String,
@@ -738,6 +786,8 @@ pub fn application_change_identity(
             "expectedVersion": input.expected_version,
             "reason": input.reason,
             "ownerId": input.owner_id,
+            "interviewStartsAt": input.interview_starts_at,
+            "interviewEndsAt": input.interview_ends_at,
         },
     })
     .to_string()
@@ -807,10 +857,25 @@ pub fn application_change_plan(
     key: &str,
     now: i64,
 ) -> Result<ApplicationChangePlan, BusinessError> {
+    application_change_with_owner(row, input, key, now, None)
+}
+
+pub(crate) fn application_change_with_owner(
+    row: &ApplicationRow,
+    input: &ValidatedApplicationChange,
+    key: &str,
+    now: i64,
+    current_owner_eligible: Option<bool>,
+) -> Result<ApplicationChangePlan, BusinessError> {
     if input.expected_version != row.version {
         return Err(application_changed());
     }
     let status = if input.action == ApplicationAction::Reassign {
+        match row.status.as_str() {
+            "applied" | "interview" | "selected" | "offered" => {}
+            "accepted" | "rejected" | "withdrawn" if current_owner_eligible == Some(false) => {}
+            _ => return Err(application_changed()),
+        }
         row.status.clone()
     } else {
         input
@@ -818,6 +883,11 @@ pub fn application_change_plan(
             .target_status(&row.status)
             .ok_or_else(application_changed)?
             .to_owned()
+    };
+    let (interview_starts_at, interview_ends_at) = if input.action.requires_window() {
+        (input.interview_starts_at, input.interview_ends_at)
+    } else {
+        (row.interview_starts_at, row.interview_ends_at)
     };
     Ok(ApplicationChangePlan {
         id: row.id.clone(),
@@ -830,6 +900,8 @@ pub fn application_change_plan(
             .owner_id
             .clone()
             .unwrap_or_else(|| row.owner_id.clone()),
+        interview_starts_at,
+        interview_ends_at,
         reason: input.reason.clone(),
         action: input.action,
         event_id: format!("talent-app-event-{key}"),
@@ -863,4 +935,110 @@ pub fn proposal_change_plan(
         event_id: format!("talent-proposal-event-{key}"),
         now,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(
+        action: ApplicationAction,
+        starts: Option<i64>,
+        ends: Option<i64>,
+    ) -> ApplicationChange {
+        ApplicationChange {
+            action,
+            expected_version: 2,
+            reason: "Documented recruitment decision".into(),
+            owner_id: None,
+            interview_starts_at: starts,
+            interview_ends_at: ends,
+        }
+    }
+
+    #[test]
+    fn interview_and_reschedule_require_a_valid_window() {
+        assert!(change(ApplicationAction::Interview, Some(10), Some(20))
+            .validate()
+            .is_ok());
+        assert!(change(ApplicationAction::Interview, None, None)
+            .validate()
+            .is_err());
+        assert!(change(ApplicationAction::Interview, Some(20), Some(10))
+            .validate()
+            .is_err());
+        assert!(change(ApplicationAction::Reschedule, Some(10), Some(20))
+            .validate()
+            .is_ok());
+        assert!(change(ApplicationAction::Reschedule, None, None)
+            .validate()
+            .is_err());
+        assert!(change(ApplicationAction::Select, Some(10), Some(20))
+            .validate()
+            .is_err());
+        assert!(change(ApplicationAction::Select, None, None)
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn reschedule_only_from_interview_and_stays_in_interview() {
+        assert_eq!(
+            ApplicationAction::Reschedule.target_status("interview"),
+            Some("interview")
+        );
+        assert_eq!(ApplicationAction::Reschedule.target_status("applied"), None);
+        assert_eq!(ApplicationAction::Reschedule.status(), "interview");
+        assert!(ApplicationAction::Reschedule.requires_window());
+        assert!(ApplicationAction::Reschedule.requires_current_candidate());
+    }
+
+    #[test]
+    fn windows_overlap_is_half_open() {
+        assert!(windows_overlap(10, 20, 15, 25));
+        assert!(windows_overlap(15, 25, 10, 20));
+        assert!(!windows_overlap(10, 20, 20, 30));
+        assert!(!windows_overlap(20, 30, 10, 20));
+        assert!(!windows_overlap(10, 20, 30, 40));
+    }
+
+    fn row(status: &str, starts: Option<i64>, ends: Option<i64>) -> ApplicationRow {
+        ApplicationRow {
+            id: "app-1".into(),
+            company_id: "company".into(),
+            requisition_id: "req-1".into(),
+            requisition_version: 1,
+            candidate_id: "cand-1".into(),
+            status: status.into(),
+            owner_id: "owner".into(),
+            created_by: "creator".into(),
+            version: 2,
+            created_at: 1,
+            updated_at: 2,
+            candidate_status: "active".into(),
+            candidate_version: 1,
+            retention_until: "2027-01-01".into(),
+            interview_starts_at: starts,
+            interview_ends_at: ends,
+        }
+    }
+
+    #[test]
+    fn plan_preserves_window_for_non_scheduling_changes() {
+        let current = row("interview", Some(10), Some(20));
+        let validated = change(ApplicationAction::Withdraw, None, None)
+            .validate()
+            .unwrap();
+        let plan = application_change_plan(&current, &validated, "key-1", 30).unwrap();
+        assert_eq!(plan.status, "withdrawn");
+        assert_eq!(plan.interview_starts_at, Some(10));
+        assert_eq!(plan.interview_ends_at, Some(20));
+        assert!(row("interview", Some(20), Some(10))
+            .validate_source()
+            .is_err());
+        assert!(row("interview", Some(10), None).validate_source().is_err());
+        assert!(row("interview", Some(10), Some(20))
+            .validate_source()
+            .is_ok());
+    }
 }

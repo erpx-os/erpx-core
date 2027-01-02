@@ -146,6 +146,24 @@ fn exact_choice(
         g.assignment.scope_kind == kind && g.assignment.scope_node_id.as_ref() == Some(node_id)
     })
 }
+fn selectable_choice<'a>(
+    roles: &'a CurrentAccountWorkRoles,
+    id: &AssignmentId,
+    version: i64,
+) -> Option<&'a AccountWorkRoleChoice> {
+    roles
+        .eligible()
+        .find(|a| &a.assignment.id == id && a.assignment.version == version)
+}
+fn saved_choice<'a>(
+    roles: &'a CurrentAccountWorkRoles,
+    id: &AssignmentId,
+    version: i64,
+) -> Option<&'a AccountWorkRoleChoice> {
+    roles
+        .choices()
+        .find(|a| &a.assignment.id == id && a.assignment.version == version)
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct HierarchyImage(
     OrganizationNode,
@@ -623,16 +641,43 @@ impl CurrentAccountWorkRoles {
         revision: i64,
         now: i64,
     ) -> Result<RetainedAccountWorkSelection, Error> {
+        self.select_inner(c, scope, id, version, revision, now, false)
+            .await
+    }
+    pub async fn select_restoring(
+        self,
+        c: &mut PgConnection,
+        scope: &HoldingAccountWorkScope,
+        id: &AssignmentId,
+        version: i64,
+        revision: i64,
+        now: i64,
+    ) -> Result<RetainedAccountWorkSelection, Error> {
+        self.select_inner(c, scope, id, version, revision, now, true)
+            .await
+    }
+    async fn select_inner(
+        self,
+        c: &mut PgConnection,
+        scope: &HoldingAccountWorkScope,
+        id: &AssignmentId,
+        version: i64,
+        revision: i64,
+        now: i64,
+        restoring: bool,
+    ) -> Result<RetainedAccountWorkSelection, Error> {
         self.require_current(c, scope, now).await?;
         let request = scope.request();
         if revision != self.selection().map_or(0, |s| s.revision) || revision >= MAX_SAFE_INTEGER {
             return Err(changed());
         }
-        let choice = self
-            .choices()
-            .find(|a| &a.assignment.id == id && a.assignment.version == version)
-            .cloned()
-            .ok_or_else(changed)?;
+        let choice = if restoring {
+            saved_choice(&self, id, version)
+        } else {
+            selectable_choice(&self, id, version)
+        }
+        .cloned()
+        .ok_or_else(changed)?;
         if retained_selection(self.selection(), id, version, revision, now) {
             return Ok(RetainedAccountWorkSelection {
                 current: self,
@@ -720,7 +765,9 @@ mod tests {
         AccountWorkRoleChoice, AccountWorkSelection, Assignment, Captured, CurrentAccountWorkRoles,
         Image, MAX_SAFE_INTEGER, RetainedAccountWorkSelection, Role, changed, choice_label,
         exact_choice, holding_workspace_choice, parse_work_selection, retained_selection,
-        role_matches_assignment, role_usable_at_scope, unavailable, work_scope_kind,
+        role_matches_assignment, role_usable_at_scope, saved_choice, selectable_choice,
+        unavailable,
+        work_scope_kind,
     };
     use crate::domain::work_context::{WorkAssignmentFact, WorkScopeKind, WorkspaceLineageFact};
     use erpx_platform_shared_server::public::{
@@ -1109,6 +1156,68 @@ mod tests {
                 Some("ops")
             )),
             ["a-hold", "a-br2"]
+        );
+    }
+
+    #[test]
+    fn account_work_selectable_choice_requires_current_company_and_workspace() {
+        let choices = vec![
+            choice(fact("a-hold", WorkScopeKind::Holding, None)),
+            choice(fact("a-br1", WorkScopeKind::Branch, Some("b-1"))),
+            choice(fact("a-br2", WorkScopeKind::Branch, Some("b-2"))),
+            choice(fact("a-dep1", WorkScopeKind::Department, Some("d-1"))),
+            choice(fact_in("a-other", WorkScopeKind::Holding, None, "co-2", 3)),
+        ];
+        let selectable = |workspace, id: &str, version: i64| {
+            selectable_choice(
+                &current(choices.clone(), workspace, None),
+                &AssignmentId::new(id).unwrap(),
+                version,
+            )
+            .map(|c| c.assignment().id.as_str().to_owned())
+        };
+        let branch = workspace(Some("b-1"), Some("west"), None, None);
+        assert_eq!(selectable(branch.clone(), "a-hold", 1).as_deref(), Some("a-hold"));
+        assert_eq!(selectable(branch.clone(), "a-br1", 1).as_deref(), Some("a-br1"));
+        assert_eq!(selectable(branch.clone(), "a-br2", 1), None);
+        assert_eq!(selectable(branch.clone(), "a-dep1", 1), None);
+        assert_eq!(selectable(branch, "a-other", 3), None);
+        let holding = workspace(None, None, None, None);
+        assert_eq!(
+            selectable(holding.clone(), "a-hold", 1).as_deref(),
+            Some("a-hold")
+        );
+        assert_eq!(selectable(holding, "a-br1", 1), None);
+        let department = workspace(Some("b-1"), Some("west"), Some("d-1"), Some("labs"));
+        assert_eq!(
+            selectable(department.clone(), "a-dep1", 1).as_deref(),
+            Some("a-dep1")
+        );
+        assert_eq!(selectable(department, "a-br1", 2), None);
+    }
+
+    #[test]
+    fn account_work_saved_choice_preserves_restore_pick() {
+        let roles = current(
+            vec![
+                choice(fact("a-br1", WorkScopeKind::Branch, Some("b-1"))),
+                choice(fact("a-br2", WorkScopeKind::Branch, Some("b-2"))),
+            ],
+            workspace(Some("b-1"), Some("west"), None, None),
+            None,
+        );
+        let saved = |id: &str, version: i64| {
+            saved_choice(&roles, &AssignmentId::new(id).unwrap(), version)
+                .map(|c| c.assignment().id.as_str().to_owned())
+        };
+        assert_eq!(saved("a-br2", 1).as_deref(), Some("a-br2"));
+        assert_eq!(saved("a-br1", 1).as_deref(), Some("a-br1"));
+        assert_eq!(saved("a-br2", 2), None);
+        assert_eq!(saved("a-gone", 1), None);
+        assert_eq!(
+            selectable_choice(&roles, &AssignmentId::new("a-br2").unwrap(), 1)
+                .map(|c| c.assignment().id.as_str()),
+            None
         );
     }
 

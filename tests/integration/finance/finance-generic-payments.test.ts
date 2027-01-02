@@ -237,6 +237,28 @@ describe("generic controlled payments",()=>{
   for(const table of ["command_receipts","audit_events","decision_evidence","outbox_events"])expect(Number(await db.prepare(`SELECT count(*) n FROM ${table} WHERE command_id=?`).bind(command).first("n"))).toBe(1);
   expect(Number(await db.prepare("SELECT count(*) n FROM finance_allocations WHERE payment_id=?").bind(payment.id).first("n"))).toBe(1);
  });
+it("rolls back journal, posted snapshot, claim, receipt and audit when the invoice-post outbox fails before retry and replay",async()=>{
+ const supplier=await createParty(f.reviewer,{kind:"supplier",code:`POST-${key()}`,name:"Controlled invoice post supplier",currency:"THB",paymentTermsDays:30,creditLimit:"0"},key());
+ const invoice=await createInvoice(f.reviewer,{partyId:String(supplier.id),kind:"payable",invoiceNumber:`POST-BILL-${key()}`,invoiceDate:"2026-09-10",dueDate:"2026-10-10",currency:"THB",subtotal:"100",tax:"0",debitAccountId:f.accounts.expense,creditAccountId:f.accounts.payable},key()),flow=await resolveFlow(db,f.owner,"invoice",String(invoice.id));
+ await assignFlowPrimary(db,f.owner,"invoice",String(invoice.id),{stepKey:"draft",userId:f.manager.userId,reason:"Independent invoice post reviewer",saveDefault:false,expectedVersion:flow.version,recordVersion:flow.recordVersion},key());
+ const before=await financialRows(),command=key(),input={periodId:f.period,entryDate:"2026-09-10",expectedVersion:1},fault=`finance_post_fault_${crypto.randomUUID().replaceAll("-","")}`;
+ await db.exec(`CREATE FUNCTION ${fault}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'FINANCE_POST_LATE_OUTBOX' USING ERRCODE='23514';END;$$;CREATE TRIGGER ${fault} AFTER INSERT ON outbox_events FOR EACH ROW WHEN (NEW.event_type='finance.invoice.post') EXECUTE FUNCTION ${fault}();`);
+ try{
+  await expect(postInvoice(f.manager,String(invoice.id),input,command)).rejects.toThrow("FINANCE_POST_LATE_OUTBOX");
+  expect(await financialRows()).toEqual(before);
+  expect(await db.prepare("SELECT status,version,journal_id FROM finance_invoices WHERE id=?").bind(invoice.id).first()).toMatchObject({status:"draft",version:1,journal_id:null});
+  expect(Number(await db.prepare("SELECT count(*) n FROM finance_journals WHERE id=?").bind(`journal-${command}`).first("n"))).toBe(0);
+  expect(Number(await db.prepare("SELECT count(*) n FROM money_transaction_snapshots WHERE source_type='finance_invoice' AND source_id=? AND amount_kind='total'").bind(invoice.id).first("n"))).toBe(0);
+  for(const table of ["command_receipts","audit_events","outbox_events"])expect(Number(await db.prepare(`SELECT count(*) n FROM ${table} WHERE command_id=?`).bind(command).first("n"))).toBe(0);
+ }finally{await db.exec(`DROP TRIGGER ${fault} ON outbox_events;DROP FUNCTION ${fault}();`);}
+ const result=await postInvoice(f.manager,String(invoice.id),input,command);
+ expect(result).toMatchObject({id:String(invoice.id),status:"posted",journalId:`journal-${command}`});
+ expect(await postInvoice(f.manager,String(invoice.id),input,command)).toEqual(result);
+ expect(await db.prepare("SELECT status,version,journal_id FROM finance_invoices WHERE id=?").bind(invoice.id).first()).toMatchObject({status:"posted",version:2,journal_id:`journal-${command}`});
+ for(const table of ["command_receipts","audit_events","outbox_events"])expect(Number(await db.prepare(`SELECT count(*) n FROM ${table} WHERE command_id=?`).bind(command).first("n"))).toBe(1);
+ expect(Number(await db.prepare("SELECT count(*) n FROM finance_journals WHERE id=?").bind(`journal-${command}`).first("n"))).toBe(1);
+ expect(Number(await db.prepare("SELECT count(*) n FROM money_transaction_snapshots WHERE source_type='finance_invoice' AND source_id=? AND amount_kind='total'").bind(invoice.id).first("n"))).toBe(1);
+});
 
 });
 

@@ -28,7 +28,17 @@ const KINDS = new Set<string>([
   LANE40_FORM_CONTENT_ROW,
 ]);
 
-type Lane40Actor = Pick<WorkContext, 'holdingId' | 'holdingSlug' | 'companyId'>;
+type Lane40Actor = Pick<
+  WorkContext,
+  'holdingId' | 'holdingSlug' | 'companyId' | 'userId' | 'assignmentId' | 'branchId' | 'departmentId'
+> & { iam?: { permissions?: readonly string[] } };
+type Lane40ActorHeaders = Readonly<{
+  userId?: string;
+  assignmentId?: string;
+  branchId?: string | null;
+  departmentId?: string | null;
+  permissions?: readonly string[];
+}>;
 type Lane40Scope = Readonly<{
   branchId?: string | null;
   departmentId?: string | null;
@@ -124,7 +134,7 @@ function configuration(): Settings {
       holdingSlug: String(item.holdingSlug),
       ...(item.companyId === undefined ? {} : { companyId: String(item.companyId) }),
     };
-    const key = `${holding.holdingId}\u0000${holding.holdingSlug}`;
+    const key = `${holding.holdingId}\u0000${holding.holdingSlug}\u0000${holding.companyId ?? ''}`;
     if (seen.has(key)) return invalid();
     seen.add(key);
     if (holding.companyId !== undefined) {
@@ -143,10 +153,11 @@ function target(config: Settings, actor: Lane40Actor): Holding {
   if (!id(actor.holdingId) || !id(actor.holdingSlug)) {
     throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'The selected Holding is not registered.');
   }
-  const match = config.holdings.find(
+  const candidates = config.holdings.filter(
     (holding) =>
       holding.holdingId === actor.holdingId && holding.holdingSlug === actor.holdingSlug,
   );
+  const match = candidates.find((holding) => holding.companyId === actor.companyId) ?? candidates[0];
   if (!match) throw new ApiError(409, 'WORK_CONTEXT_CHANGED', 'The selected Holding is not registered.');
   return match;
 }
@@ -213,6 +224,7 @@ async function execute(
   config: Settings,
   targetHolding: Holding,
   scope: Lane40Scope,
+  actorHeaders: Lane40ActorHeaders = {},
 ): Promise<Row[]> {
   const body = JSON.stringify({
     kind,
@@ -236,6 +248,11 @@ async function execute(
     'idempotency-key': key,
     'x-erpx-context-company': companyId,
   });
+  if (actorHeaders.userId) headers.set('x-erpx-context-user', actorHeaders.userId);
+  if (actorHeaders.assignmentId) headers.set('x-erpx-context-assignment', actorHeaders.assignmentId);
+  if (actorHeaders.branchId) headers.set('x-erpx-workspace-branch', actorHeaders.branchId);
+  if (actorHeaders.departmentId) headers.set('x-erpx-workspace-department', actorHeaders.departmentId);
+  if (actorHeaders.permissions?.length) headers.set('x-erpx-context-permissions', actorHeaders.permissions.join(','));
   let response: Response;
   try {
     response = await fetch(url, {
@@ -275,7 +292,13 @@ export async function readMarketingLane40(
 ): Promise<Row[]> {
   validateScope(kind, actor.companyId, scope);
   const config = configuration();
-  return execute(kind, actor.companyId, config, target(config, actor), scope);
+  return execute(kind, actor.companyId, config, target(config, actor), scope, {
+    userId: actor.userId,
+    assignmentId: actor.assignmentId,
+    branchId: actor.branchId,
+    departmentId: actor.departmentId,
+    permissions: actor.iam?.permissions,
+  });
 }
 
 /** Anonymous owner reads (public form content) select their Holding by the

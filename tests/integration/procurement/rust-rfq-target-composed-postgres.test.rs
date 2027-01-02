@@ -1,26 +1,38 @@
 #[path = "../../../platform/composition/src/procurement_rfq_target.rs"]
 mod binding;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_decision.rs"]
 mod decision;
 #[path = "../../../platform/composition/src/procurement_rfq_approval.rs"]
 mod procurement_rfq_approval;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_quantity.rs"]
 mod procurement_rfq_quantity;
 #[path = "../../../platform/composition/src/procurement_rfq_access.rs"]
 mod request_access;
+#[path = "../../support/procurement/rfq-request-access.rs"]
+mod rfq_request_access_support;
+mod procurement_rfq_access {
+    pub(crate) use crate::request_access::*;
+    pub(crate) use crate::rfq_request_access_support::*;
+}
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_detail.rs"]
 mod request_detail;
-use request_access as procurement_rfq_access;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_assertions.rs"]
 mod procurement_rfq_assertions;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_request.rs"]
 mod procurement_rfq_request;
 use procurement_rfq_assertions as rfq_assertions;
 #[path = "../../../platform/composition/src/procurement_rfq_materialization.rs"]
 mod procurement_rfq_materialization;
+#[allow(dead_code)]
 #[path = "../../../platform/composition/src/procurement_rfq_receipt.rs"]
 mod rfq_receipt;
 use procurement_rfq_materialization as rfq_materialization;
+#[allow(dead_code)]
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
 use erpx_identity_access_server::public::effective_authority::{
@@ -137,7 +149,7 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             sqlx::query("UPDATE employee_requests SET state='queued',evidence_version=9007199254740992 WHERE id='request'").execute(&mut *c).await?;
             assert_eq!(rfq_materialization::rfq_records_materialization(c,"request","company",false).await?,Some(Materialization::NumberOutOfRange));
             assert!(matches!(rfq_materialization::rfq_enabled_detail_then_source_state(c,"rfq",Some("request"),"company").await,rfq_materialization::RfqDetailAndSourceProbe::Source(Some(Materialization::NumberOutOfRange))));
-            assert!(matches!(procurement_rfq_request::rfq_source_after_enabled_detail(c,&current.selection().workspace().company_id,"rfq",Some("request"),"collecting",Some(1),Some("[]"),None).await,procurement_rfq_request::RfqSourceAfterDetail::SourceNumberOutOfRange));
+            assert!(matches!(procurement_rfq_request::rfq_source_after_enabled_detail(c,&procurement_rfq_request::RfqSourceAfterDetailInput{company:&current.selection().workspace().company_id,rfq_id:"rfq",request_id:Some("request"),status:"collecting",evidence_version:Some(1),items:Some("[]"),source:None}).await,procurement_rfq_request::RfqSourceAfterDetail::SourceNumberOutOfRange));
             sqlx::query("ROLLBACK TO SAVEPOINT records_number_range").execute(&mut *c).await?;
             sqlx::query("SAVEPOINT mixed_detail_failure").execute(&mut *c).await?;
             sqlx::query("INSERT INTO procurement_rfq_lines(id,rfq_id,product_id,description,unit,quantity_milli,ordinal) VALUES('mixed-range-line','other-rfq','product3','Product 3','each',9007199254740992,2)").execute(&mut *c).await?;
@@ -154,13 +166,13 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             sqlx::query("ROLLBACK TO SAVEPOINT sql_detail_failure").execute(&mut *c).await?;
             sqlx::query("SAVEPOINT event_number_range").execute(&mut *c).await?;
             sqlx::query("INSERT INTO employee_request_events(id,company_id,request_id,request_version,action,actor_id,created_at) VALUES('range-request-event','company','request',1,'edit','fixture-a',9007199254740992)").execute(&mut *c).await?;
-            let event_error=request_access::rfq_request_detail_events(c,"company","request").await.err().expect("unsafe event time must fail");
+            let event_error=request_access::rfq_request_detail_events(c,"company","request").await.expect_err("unsafe event time must fail");
             assert!(matches!(event_error,PgTransactionError::Persistence(e) if e.code=="DATABASE_NUMBER_OUT_OF_RANGE"));
             sqlx::query("ROLLBACK TO SAVEPOINT event_number_range").execute(&mut *c).await?;
             sqlx::query("SAVEPOINT attachment_number_range").execute(&mut *c).await?;
             sqlx::query("INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) VALUES('range-upload','employee_request','request','request_evidence','file','text/plain',1,'range-staging','ready','fixture-a',100,0,0)").execute(&mut *c).await?;
             sqlx::query("INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at) VALUES('range-attachment','range-upload','employee_request','request','request_evidence','range-object',1,'file','text/plain',9007199254740992,'checksum','fixture-a',0)").execute(&mut *c).await?;
-            let file_error=erpx_files_server::public::rfq_request_attachments::read_rfq_request_attachments(c,"request").await.err().expect("unsafe attachment bytes must fail");
+            let file_error=erpx_files_server::public::rfq_request_attachments::read_rfq_request_attachments(c,"request").await.expect_err("unsafe attachment bytes must fail");
             assert!(matches!(file_error,PgTransactionError::Persistence(e) if e.code=="DATABASE_NUMBER_OUT_OF_RANGE"));
             sqlx::query("ROLLBACK TO SAVEPOINT attachment_number_range").execute(&mut *c).await?;
             let historical=rfq_assertions::prepare_rfq_assertion_witness(c,current,&linked,"linked-witness-key",&witness_input).await.unwrap();
@@ -172,7 +184,7 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             sqlx::query("ROLLBACK TO SAVEPOINT request_after_assertion").execute(&mut *c).await?;
             sqlx::query("DELETE FROM command_assertions WHERE command_id='linked-witness-key'").execute(&mut *c).await?;
             let source=observe_rfq_request(c,&current.selection().workspace().company_id,"request").await?;
-            assert!(matches!(procurement_rfq_request::rfq_source_after_enabled_detail(c,&current.selection().workspace().company_id,"rfq",Some("request"),"collecting",Some(1),Some("[]"),Some(&source)).await,procurement_rfq_request::RfqSourceAfterDetail::Blocked(Ok(false))));
+            assert!(matches!(procurement_rfq_request::rfq_source_after_enabled_detail(c,&procurement_rfq_request::RfqSourceAfterDetailInput{company:&current.selection().workspace().company_id,rfq_id:"rfq",request_id:Some("request"),status:"collecting",evidence_version:Some(1),items:Some("[]"),source:Some(&source)}).await,procurement_rfq_request::RfqSourceAfterDetail::Blocked(Ok(false))));
             let prepared=decision::prepare_rfq_decision(c,current,&linked,Some(&source),&submit,"2026-11-15").await?;
             assert!(matches!(prepared,decision::RfqDecisionPreparation::Decision(d) if d.status=="review"));
             sqlx::query("SAVEPOINT changed_request").execute(&mut *c).await?;
@@ -182,23 +194,23 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             let fresh=observe_rfq_request(c,&current.selection().workspace().company_id,"request").await?;
             assert!(matches!(decision::prepare_rfq_decision(c,current,&linked,Some(&fresh),&submit,"2026-11-15").await?,decision::RfqDecisionPreparation::Decision(_)));
             let quotation=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"request").await?;
-            assert!(matches!(request_access::initial_rfq_request_access(c,current,&quotation,now).await?,request_access::RfqInitialRequestAccess::NotFound));
-            request_access::validate_rfq_request_service_scope(c,current,&quotation).await?;
+            assert!(matches!(procurement_rfq_access::initial_rfq_request_access(c,current,&quotation,now).await?,procurement_rfq_access::RfqInitialRequestAccess::NotFound));
+            procurement_rfq_access::validate_rfq_request_service_scope(c,current,&quotation).await?;
             sqlx::query("SAVEPOINT invalid_request_branch").execute(&mut *c).await?;
             sqlx::query("UPDATE employee_requests SET branch_id='missing-branch' WHERE id='request'").execute(&mut *c).await?;
             let invalid_branch=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"request").await?;
-            let scope_error=request_access::validate_rfq_request_service_scope(c,current,&invalid_branch).await.err().expect("inactive branch must fail");
+            let scope_error=procurement_rfq_access::validate_rfq_request_service_scope(c,current,&invalid_branch).await.expect_err("inactive branch must fail");
             assert!(matches!(scope_error,PgTransactionError::Business(e) if e.kind==FailureKind::InvalidInput && e.code=="LOCATION_INVALID"));
             sqlx::query("ROLLBACK TO SAVEPOINT invalid_request_branch").execute(&mut *c).await?;
             sqlx::query("SAVEPOINT unavailable_request_company").execute(&mut *c).await?;
             sqlx::query("UPDATE organization_nodes SET status='suspended' WHERE id='company'").execute(&mut *c).await?;
-            let unavailable=request_access::validate_rfq_request_service_scope(c,current,&quotation).await.err().expect("inactive company must fail");
+            let unavailable=procurement_rfq_access::validate_rfq_request_service_scope(c,current,&quotation).await.expect_err("inactive company must fail");
             assert!(matches!(unavailable,PgTransactionError::Business(e) if e.kind==FailureKind::Conflict && e.code=="COMPANY_UNAVAILABLE"));
             sqlx::query("ROLLBACK TO SAVEPOINT unavailable_request_company").execute(&mut *c).await?;
             sqlx::query("SAVEPOINT quotation_policy").execute(&mut *c).await?;
             sqlx::query("UPDATE employee_requests SET approval_json=$1 WHERE id='request'").bind(r#"{"decision":"approved","decidedBy":"fixture-a"}"#).execute(&mut *c).await?;
             let reviewer_source=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"request").await?;
-            assert!(matches!(request_access::initial_rfq_request_access(c,current,&reviewer_source,now).await?,request_access::RfqInitialRequestAccess::DetailRequired { owner: false, handlers } if handlers.is_empty()));
+            assert!(matches!(procurement_rfq_access::initial_rfq_request_access(c,current,&reviewer_source,now).await?,procurement_rfq_access::RfqInitialRequestAccess::DetailRequired { owner: false, handlers } if handlers.is_empty()));
             let unrelated=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"other-request").await?;
             assert!(request_detail::prepare_rfq_request_detail_enabled(c,current,&linked,&unrelated,now).await.is_err());
             let detail=match request_detail::prepare_rfq_request_detail_enabled(c,current,&linked,&reviewer_source,now).await? {request_detail::RfqDetailPreparation::QuotationChecksRequired(f)=>f,_=>panic!("detail required")};
@@ -243,10 +255,10 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             sqlx::query("ROLLBACK TO SAVEPOINT invalid_items").execute(&mut *c).await?;
             sqlx::query("UPDATE employee_requests SET approval_json=$1 WHERE id='request'").bind(r#"{"route":{"steps":[{"userId":"fixture-a","snapshot":{"departmentPolicyVersion":3}}]}}"#).execute(&mut *c).await?;
             let policy_source=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"request").await?;
-            assert!(matches!(request_access::initial_rfq_request_access(c,current,&policy_source,now).await?,request_access::RfqInitialRequestAccess::DepartmentPolicyRequired));
+            assert!(matches!(procurement_rfq_access::initial_rfq_request_access(c,current,&policy_source,now).await?,procurement_rfq_access::RfqInitialRequestAccess::DepartmentPolicyRequired));
             sqlx::query("UPDATE employee_requests SET approval_json='null' WHERE id='request'").execute(&mut *c).await?;
             let null_source=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"request").await?;
-            assert!(matches!(request_access::initial_rfq_request_access(c,current,&null_source,now).await?,request_access::RfqInitialRequestAccess::PropertyTypeError));
+            assert!(matches!(procurement_rfq_access::initial_rfq_request_access(c,current,&null_source,now).await?,procurement_rfq_access::RfqInitialRequestAccess::PropertyTypeError));
             sqlx::query("ROLLBACK TO SAVEPOINT quotation_policy").execute(&mut *c).await?;
             sqlx::query("UPDATE procurement_rfqs SET status='approved',selected_offer_id='offer1' WHERE id='rfq'").execute(&mut *c).await?;
             let approved=observe_rfq_target(c,current,"rfq").await?.unwrap();
@@ -266,13 +278,13 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             sqlx::query("ROLLBACK TO SAVEPOINT linked_request").execute(&mut *c).await?;target.require_current(c).await?;
             let mut other=other_pool.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await?;
             use erpx_identity_access_server::public::rfq_target_authority::{require_rfq_target_permissions,RfqScopePermission};
-            let crossed=require_rfq_target_permissions(&mut other,current,"company",Some("company"),None,&[RfqScopePermission::Purchase],now).await.err().expect("another transaction cannot reuse the actor");
+            let crossed=require_rfq_target_permissions(&mut other,current,"company",Some("company"),None,&[RfqScopePermission::Purchase],now).await.expect_err("another transaction cannot reuse the actor");
             assert!(matches!(crossed,PgTransactionError::Business(e) if e.kind==FailureKind::Forbidden && e.code=="PROCUREMENT_ACCESS_CHANGED"));other.rollback().await?;
-            let denied=binding::require_enabled_rfq_target(c,current,&target,RfqTransitionAction::Approve,now).await.err().expect("approval permission must be checked");
+            let denied=binding::require_enabled_rfq_target(c,current,&target,RfqTransitionAction::Approve,now).await.expect_err("approval permission must be checked");
             assert!(matches!(denied,PgTransactionError::Business(e) if e.kind==FailureKind::Forbidden && e.code=="PROCUREMENT_ACCESS_CHANGED"));
             sqlx::query("SAVEPOINT revoked_assignment").execute(&mut *c).await?;
             sqlx::query("UPDATE assignments SET revoked_at=1 WHERE id='finance-fixture-a'").execute(&mut *c).await?;
-            let revoked=binding::require_enabled_rfq_target(c,current,&target,RfqTransitionAction::Submit,now).await.err().expect("revoked selected assignment must fail");
+            let revoked=binding::require_enabled_rfq_target(c,current,&target,RfqTransitionAction::Submit,now).await.expect_err("revoked selected assignment must fail");
             assert!(matches!(revoked,PgTransactionError::Business(e) if e.kind==FailureKind::Forbidden && e.code=="PROCUREMENT_ACCESS_CHANGED"));
             sqlx::query("ROLLBACK TO SAVEPOINT revoked_assignment").execute(&mut *c).await?;binding::require_enabled_rfq_target(c,current,&target,RfqTransitionAction::Submit,now).await?;
             sqlx::query("SAVEPOINT rfq_child").execute(&mut *c).await?;
@@ -310,11 +322,11 @@ async fn actual_procurement_actor_is_checked_against_full_rfq_target() {
             binding::require_enabled_rfq_target(c,current,&target,RfqTransitionAction::Submit,now).await?;
             assert!(observe_rfq_target(c,current,"other-branch").await?.is_none());
             use erpx_identity_access_server::public::rfq_target_authority::{require_rfq_target_permissions,RfqScopePermission};
-            let denied=require_rfq_target_permissions(c,current,"company",Some("branch2"),None,&[RfqScopePermission::Purchase],now).await.err().expect("wrong branch must be denied");
+            let denied=require_rfq_target_permissions(c,current,"company",Some("branch2"),None,&[RfqScopePermission::Purchase],now).await.expect_err("wrong branch must be denied");
             assert!(matches!(denied,PgTransactionError::Business(e) if e.kind==FailureKind::Forbidden && e.code=="PROCUREMENT_ACCESS_CHANGED"));
             let quotation=observe_rfq_quotation_row(c,&current.selection().workspace().company_id,"request").await?;
-            assert!(matches!(request_access::initial_rfq_request_access(c,current,&quotation,now).await?,request_access::RfqInitialRequestAccess::NotFound));
-            let outside=request_access::validate_rfq_request_service_scope(c,current,&quotation).await.err().expect("outside workspace must fail before node reads");
+            assert!(matches!(procurement_rfq_access::initial_rfq_request_access(c,current,&quotation,now).await?,procurement_rfq_access::RfqInitialRequestAccess::NotFound));
+            let outside=procurement_rfq_access::validate_rfq_request_service_scope(c,current,&quotation).await.expect_err("outside workspace must fail before node reads");
             assert!(matches!(outside,PgTransactionError::Business(e) if e.kind==FailureKind::Forbidden && e.code=="REQUEST_SCOPE_FORBIDDEN"));
             Ok(true)
         })).await.unwrap();assert!(scoped);

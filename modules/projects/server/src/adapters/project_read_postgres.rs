@@ -14,18 +14,18 @@ use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId};
 use sqlx::Row;
 
-const VISIBLE_PROJECT: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at \
+const VISIBLE_PROJECT: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at,iam_same_person(p.owner_user_id,$3,p.company_id) AS is_owner \
      FROM staff_projects p WHERE p.id=$1 AND p.company_id=$2 \
-       AND (p.owner_user_id=$3 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$4))";
+       AND (iam_same_person(p.owner_user_id,$3,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$4,p.company_id)))";
 
-const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at\
-     FROM staff_projects p WHERE p.company_id=$1\
-       AND (p.owner_user_id=$2 OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=$3))\
+const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.department_id,p.title,p.description,p.owner_user_id,p.lifecycle_status,p.version,p.updated_at,iam_same_person(p.owner_user_id,$2,p.company_id) AS is_owner \
+     FROM staff_projects p WHERE p.company_id=$1 \
+       AND (iam_same_person(p.owner_user_id,$2,p.company_id) OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND iam_same_person(m.user_id,$3,p.company_id))) \
      ORDER BY p.updated_at DESC";
 
 const MILESTONES: &str = "SELECT m.id,m.company_id,m.project_id,m.parent_milestone_id,\
      m.ordinal_position::bigint AS ordinal_position,m.title,m.description,m.due_at,\
-     m.owner_user_id,p.legal_name AS owner_name,m.state,\
+     m.owner_user_id,COALESCE(p.legal_name,m.owner_user_id) AS owner_name,m.state,\
      (m.state IN ('planned','in_progress') AND \
      m.due_at<floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AS is_overdue,\
      m.version,m.created_by,m.completed_at,m.created_at,\
@@ -73,6 +73,8 @@ fn project_row(row: &sqlx::postgres::PgRow) -> Result<ProjectRow, BusinessError>
         lifecycle_status: row.try_get("lifecycle_status").map_err(|_| unavailable())?,
         version: row.try_get("version").map_err(|_| unavailable())?,
         updated_at: row.try_get("updated_at").map_err(|_| unavailable())?,
+        is_owner: row.try_get("is_owner").map_err(|_| unavailable())?,
+        can_write: false,
     })
 }
 
@@ -179,12 +181,15 @@ mod tests {
     #[test]
     fn visible_statements_keep_owner_member_scope_and_bind_order() {
         assert!(VISIBLE_PROJECT.contains("p.id=$1 AND p.company_id=$2"));
-        assert!(VISIBLE_PROJECT.contains("p.owner_user_id=$3"));
-        assert!(VISIBLE_PROJECT.contains("m.user_id=$4"));
+        assert!(VISIBLE_PROJECT.contains("iam_same_person(p.owner_user_id,$3,p.company_id)"));
+        assert!(VISIBLE_PROJECT.contains("iam_same_person(m.user_id,$4,p.company_id)"));
+        assert!(VISIBLE_PROJECT.contains("AS is_owner"));
         assert!(!VISIBLE_PROJECT.contains("$5"));
         assert!(VISIBLE_PROJECTS.contains("p.company_id=$1"));
-        assert!(VISIBLE_PROJECTS.contains("p.owner_user_id=$2"));
-        assert!(VISIBLE_PROJECTS.contains("m.user_id=$3"));
+        assert!(VISIBLE_PROJECTS.contains("iam_same_person(p.owner_user_id,$2,p.company_id)"));
+        assert!(VISIBLE_PROJECTS.contains("iam_same_person(m.user_id,$3,p.company_id)"));
+        assert!(VISIBLE_PROJECTS.contains("AS is_owner"));
+        assert!(!VISIBLE_PROJECTS.contains("$4"));
         assert!(VISIBLE_PROJECTS.ends_with("ORDER BY p.updated_at DESC"));
     }
 

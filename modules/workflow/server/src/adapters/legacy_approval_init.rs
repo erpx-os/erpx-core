@@ -41,8 +41,8 @@
 use crate::domain::read_fragments::fragment;
 use crate::domain::workflow_wave3::{
     WF_INITIALIZELEGACYAPPROVAL, WF_INITIALIZELEGACYAPPROVAL2, WF_INITIALIZELEGACYAPPROVAL4,
-    WF_INITIALIZELEGACYAPPROVAL5, WF_INITIALIZELEGACYAPPROVAL6, WF_NATIVE_COMMAND_ASSERTIONS_3,
-    WorkflowWave3Statement, plan,
+    WF_INITIALIZELEGACYAPPROVAL5, WF_INITIALIZELEGACYAPPROVAL6, WorkflowWave3Statement,
+    assertion_statement, plan,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
@@ -140,20 +140,13 @@ fn optional(value: &Option<String>) -> Value {
     }
 }
 
-/// One `command_assertions` statement through the native planner,
-/// identical to `command_guards::assertion`.
 fn assertion(
     key: &str,
     step: String,
     condition: &str,
     args: Vec<Value>,
 ) -> Result<WorkflowWave3Statement, BusinessError> {
-    let mut values = Vec::with_capacity(args.len() + 3);
-    values.push(Value::String(key.to_owned()));
-    values.push(Value::String(step));
-    values.extend(args);
-    values.push(Value::String(condition.to_owned()));
-    plan(WF_NATIVE_COMMAND_ASSERTIONS_3, values)
+    assertion_statement(key, &step, condition, args)
 }
 
 /// `legacy-route` guard condition: `${approvalInstanceStatePrefix}blocked') AND ${noApprovalStepExistsPrefix} WHERE instance_id=?)`
@@ -449,10 +442,30 @@ async fn execute_statements(
         for value in &statement.values {
             query = match value {
                 Value::String(text) => query.bind(text.clone()),
-                Value::Number(number) => query.bind(number.as_i64().unwrap_or_default()),
+                Value::Number(number) => {
+                    let integer = number
+                        .as_i64()
+                        .or_else(|| {
+                            number
+                                .as_u64()
+                                .and_then(|unsigned| i64::try_from(unsigned).ok())
+                        })
+                        .ok_or_else(|| {
+                            Error::Business(BusinessError::invalid(
+                                "LEGACY_APPROVAL_INIT_INVALID",
+                                "Guard binds must be exact integers.",
+                            ))
+                        })?;
+                    query.bind(integer)
+                }
                 Value::Bool(flag) => query.bind(*flag),
                 Value::Null => query.bind(Option::<String>::None),
-                other => query.bind(other.to_string()),
+                Value::Array(_) | Value::Object(_) => {
+                    return Err(Error::Business(BusinessError::invalid(
+                        "LEGACY_APPROVAL_INIT_INVALID",
+                        "Guard binds must be scalars.",
+                    )));
+                }
             };
         }
         query.execute(&mut *connection).await?;
@@ -530,6 +543,15 @@ pub async fn initialize_legacy_approval(
     now: i64,
     notification_id: &str,
 ) -> Result<WorkflowLegacyApprovalInitOutcome, Error> {
+    if matches!(
+        request.record_type.as_str(),
+        "task" | "overtime" | "leave_cancellation" | "legal"
+    ) {
+        return Ok(WorkflowLegacyApprovalInitOutcome::AlreadyInitialized);
+    }
+    if reread_initialized(connection, &request.instance_id).await? {
+        return Ok(WorkflowLegacyApprovalInitOutcome::AlreadyInitialized);
+    }
     if let Some(blocked_reason) = &route.blocked_reason {
         return Ok(WorkflowLegacyApprovalInitOutcome::RouteBlocked {
             blocked_reason: blocked_reason.clone(),
@@ -569,10 +591,6 @@ pub async fn initialize_legacy_approval(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../../../../tests/support/rust-postgres.rs"]
-mod fixture;
 
 #[cfg(test)]
 mod tests {
@@ -745,7 +763,7 @@ mod tests {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;
         }
-        super::fixture::with_database(2, |pool| async move {
+        crate::pg_fixture::with_database(2, |pool| async move {
             setup(&pool).await;
             let mut connection = pool.raw().acquire().await.unwrap();
             let mut transaction = connection.begin().await.unwrap();
@@ -828,6 +846,97 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(assertions, 0);
+
+            // Second init after cutover (stale and fresh binds):
+            // already-pending instance returns AlreadyInitialized
+            // and keeps its state, version, steps, decision,
+            // notification, and record version untouched.
+            let outcome = initialize_legacy_approval(
+                &mut transaction,
+                &expense_request(),
+                &route(),
+                &conditions(),
+                now,
+                "notif-second",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                WorkflowLegacyApprovalInitOutcome::AlreadyInitialized
+            );
+            let mut fresh_request = expense_request();
+            fresh_request.instance_version = 4;
+            fresh_request.record_version = 8;
+            let outcome = initialize_legacy_approval(
+                &mut transaction,
+                &fresh_request,
+                &route(),
+                &conditions(),
+                now,
+                "notif-third",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                WorkflowLegacyApprovalInitOutcome::AlreadyInitialized
+            );
+            let second_row = sqlx::query(
+                "SELECT state,version FROM approval_instances WHERE id='inst-legacy'",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(second_row.try_get::<String, _>("state").unwrap(), "pending");
+            assert_eq!(second_row.try_get::<i64, _>("version").unwrap(), 4);
+            let steps_after: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM approval_steps WHERE instance_id='inst-legacy'",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(steps_after, 1);
+            let decisions_after: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM approval_decisions WHERE instance_id='inst-legacy' AND action='initialize'",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(decisions_after, 1);
+            let notifications_after: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM staff_notifications WHERE record_id='expense-legacy'",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(notifications_after, 1);
+            let record_after: i64 = sqlx::query_scalar(
+                "SELECT version FROM finance_expenses WHERE id='expense-legacy'",
+            )
+            .fetch_one(&mut *transaction)
+            .await
+            .unwrap();
+            assert_eq!(record_after, 8);
+
+            // Excluded record types never initialize.
+            let mut task_request = expense_request();
+            task_request.record_type = "task".into();
+            task_request.instance_id = "inst-missing".into();
+            let outcome = initialize_legacy_approval(
+                &mut transaction,
+                &task_request,
+                &route(),
+                &conditions(),
+                now,
+                "notif-task",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                WorkflowLegacyApprovalInitOutcome::AlreadyInitialized
+            );
 
             // Route-blocked: no writes at all.
             let mut blocked_route = route();

@@ -4,7 +4,7 @@ import {nativeFinancePurchaseControls} from './native-finance-presentation';
 import type {FinancePostingPreview} from '@erpx/finance-ui/public/contracts';
 import 'server-only';
 import {cache} from 'react';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import type {FinanceServiceInvoiceWorkspaceResponse} from '@erpx/platform-contracts/finance-journal-read';
 import type {NativeJournalPageContext} from './native-journal-page';
 import {createNativeFinanceWorkspaceRead,createNativeServiceInvoiceRuntimeRead,NativeFinanceReadError,type NativeFinanceReadTransport,type NativeJournalReadInput} from './native-journal-detail';
@@ -81,7 +81,7 @@ export function createNativeServiceInvoiceReader(raw:string,transport?:NativeFin
 }
 export const nativeServiceInvoiceWorkspace=cache(async(actor:NativeJournalPageContext,holdingSlug:string,id:string)=>{
  const raw=process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_CONFIG;if(raw===undefined)throw new NativeFinanceReadError('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
- return createNativeServiceInvoiceReader(raw)(actor,await headers(),holdingSlug,id);
+ return createNativeServiceInvoiceReader(raw)(actor,(await currentSession()).requestHeaders,holdingSlug,id);
 });
 
 /** Same native source proof for the retained REST detail shape. */

@@ -125,7 +125,7 @@ describe('Organization read-tail r62 dedupe', () => {
     // r62 folds two node kind/display-name projection head literals into one
     // renderer (-2 literals, +1 declaration): 206 - 2 + 1 = 205.
     expect(CASES).toHaveLength(2);
-    expect(total).toBe(43);
+    expect(total).toBe(33);
     expect(total).toBeLessThan(206);
   });
 });

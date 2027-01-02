@@ -5,14 +5,15 @@
 //! command callers that need one keep using the existing purchase witness /
 //! package command boundary. A read here is an observation, not authority.
 
+use crate::adapters::postgres_purchases::{read_only_transaction, require_purchase_read_locks};
 use crate::application::capability_decision::{
     CapabilityCheck, CapabilityDecisionObservation, CapabilityDecisionPort, CapabilityScope,
     MAX_GRANTS, MAX_HISTORY_RIGHTS, PurchasedAccess, check_purchased_capability,
-    decide_effective_capability, purchased_access, purchased_accesses,
+    decide_delegated_capability, decide_effective_capability, purchased_access, purchased_accesses,
     require_purchased_capability, validate_purchase_facts,
 };
 use crate::application::purchases::CompanyPurchaseFacts;
-use crate::domain::capability_decision::CapabilityGate;
+use crate::domain::capability_decision::{CapabilityGate, DelegationGate};
 use crate::domain::packages::{
     CapabilityPurpose, CommercialCatalogue, CompanyPackageGrant, CompanyPackageHistoryRight,
     PackageEnforcementMode,
@@ -72,6 +73,43 @@ impl<'c> PgCapabilityDecisionReader<'c> {
             release,
             authority,
             record,
+        )?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn decide_delegated(
+        &mut self,
+        actor_company_id: &CompanyId,
+        capability: &str,
+        purpose: CapabilityPurpose,
+        mode: PackageEnforcementMode,
+        now: TimestampMillis,
+        release: &CapabilityGate,
+        authority: &CapabilityGate,
+        record: &CapabilityGate,
+        delegation: &DelegationGate,
+    ) -> Result<CapabilityDecisionObservation, Error> {
+        if actor_company_id.as_str() == self.company_id.as_str() {
+            return self.decide(capability, purpose, now, release, authority, record).await;
+        }
+        read_only_transaction(self.connection).await?;
+        require_purchase_read_locks(self.connection).await?;
+        let facts = self.facts().await?;
+        let actor_facts = self.facts_for(actor_company_id.as_str()).await?;
+        Ok(decide_delegated_capability(
+            self.catalogue,
+            &facts,
+            actor_company_id,
+            &actor_facts,
+            self.company_id.as_str(),
+            capability,
+            purpose,
+            mode,
+            now,
+            release,
+            authority,
+            record,
+            delegation,
         )?)
     }
 
@@ -136,6 +174,8 @@ impl<'c> PgCapabilityDecisionReader<'c> {
                 now,
             )?);
         }
+        read_only_transaction(self.connection).await?;
+        require_purchase_read_locks(self.connection).await?;
         let facts = self.facts().await?;
         Ok(require_purchased_capability(
             self.catalogue,
@@ -212,7 +252,11 @@ impl<'c> PgCapabilityDecisionReader<'c> {
     /// Exact current grants and retained history for the selected Company.
     /// The query is bounded and fails closed on malformed or overflowed facts.
     pub async fn facts(&mut self) -> Result<CompanyPurchaseFacts, Error> {
-        let company = self.company_id.as_str();
+        let company = self.company_id.clone();
+        self.facts_for(company.as_str()).await
+    }
+
+    async fn facts_for(&mut self, company: &str) -> Result<CompanyPurchaseFacts, Error> {
         let rows = sqlx::query(
             "SELECT company_id,package_id,package_version::bigint AS package_version,state,starts_at,ends_at,version::bigint AS version,reason,evidence \
              FROM company_package_grants WHERE company_id=$1 ORDER BY package_id LIMIT $2",
@@ -284,6 +328,33 @@ impl CapabilityDecisionPort for PgCapabilityDecisionReader<'_> {
     ) -> Result<CapabilityDecisionObservation, Error> {
         PgCapabilityDecisionReader::decide(
             self, capability, purpose, now, release, authority, record,
+        )
+        .await
+    }
+
+    async fn decide_delegated(
+        &mut self,
+        actor_company_id: &CompanyId,
+        capability: &str,
+        purpose: CapabilityPurpose,
+        mode: PackageEnforcementMode,
+        now: TimestampMillis,
+        release: &CapabilityGate,
+        authority: &CapabilityGate,
+        record: &CapabilityGate,
+        delegation: &DelegationGate,
+    ) -> Result<CapabilityDecisionObservation, Error> {
+        PgCapabilityDecisionReader::decide_delegated(
+            self,
+            actor_company_id,
+            capability,
+            purpose,
+            mode,
+            now,
+            release,
+            authority,
+            record,
+            delegation,
         )
         .await
     }

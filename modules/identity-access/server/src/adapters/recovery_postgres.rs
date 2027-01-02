@@ -114,16 +114,29 @@ async fn store_receipt(
     Ok(())
 }
 
-async fn record_audit(
-    connection: &mut PgConnection,
-    target: &RecoveryTarget,
-    actor: &str,
-    session: &str,
-    operation: &str,
-    key: &str,
+struct RecordAudit<'a> {
+    target: &'a RecoveryTarget,
+    actor: &'a str,
+    session: &'a str,
+    operation: &'a str,
+    key: &'a str,
     detail: Value,
     now: i64,
+}
+
+async fn record_audit(
+    connection: &mut PgConnection,
+    request: RecordAudit<'_>,
 ) -> TxResult<()> {
+    let RecordAudit {
+        target,
+        actor,
+        session,
+        operation,
+        key,
+        detail,
+        now,
+    } = request;
     sqlx::query("INSERT INTO iam_audit VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(format!("emergency:{operation}:{key}"))
         .bind(&target.company_id)
@@ -277,13 +290,15 @@ impl RecoveryCommands for PgRecoveryCommands {
                             });
                             record_audit(
                                 connection,
-                                &target,
-                                &user_id,
-                                &session_id,
-                                "emergency.activated",
-                                &key,
-                                json!({"reason": input.reason, "expiresAt": expires}),
-                                now,
+                                RecordAudit {
+                                    target: &target,
+                                    actor: &user_id,
+                                    session: &session_id,
+                                    operation: "emergency.activated",
+                                    key: &key,
+                                    detail: json!({"reason": input.reason, "expiresAt": expires}),
+                                    now,
+                                },
                             )
                             .await?;
                             store_receipt(
@@ -374,13 +389,15 @@ impl RecoveryCommands for PgRecoveryCommands {
                             });
                             record_audit(
                                 connection,
-                                &target,
-                                &user_id,
-                                &session_id,
-                                "emergency.revoked",
-                                &key,
-                                json!({"reason": input.reason, "revoked": true}),
-                                now,
+                                RecordAudit {
+                                    target: &target,
+                                    actor: &user_id,
+                                    session: &session_id,
+                                    operation: "emergency.revoked",
+                                    key: &key,
+                                    detail: json!({"reason": input.reason, "revoked": true}),
+                                    now,
+                                },
                             )
                             .await?;
                             store_receipt(

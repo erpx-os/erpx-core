@@ -589,6 +589,14 @@ impl PosCommandRepository for Probe {
         self.calls.push("reject-refund");
         Box::pin(async move { Ok(self.reject) })
     }
+    fn sale_open_refunds<'a>(
+        &'a mut self,
+        _: &'a CompanyId,
+        _: &'a str,
+    ) -> PosFuture<'a, Vec<PosRefundDetail>> {
+        self.calls.push("open-refunds");
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     fn refund_detail<'a>(
         &'a mut self,

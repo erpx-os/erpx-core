@@ -183,7 +183,6 @@ pub(crate) struct DerivativeTransportRequest {
 pub(crate) struct DerivativeTransportResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
 }
 
 /// Executes one signed PUT/HEAD/DELETE. The production implementation is
@@ -234,12 +233,8 @@ impl DerivativeTransport for ReqwestDerivativeTransport {
                 let value = value.to_str().map_err(|_| unavailable())?;
                 headers.push((name.as_str().to_owned(), value.to_owned()));
             }
-            let body = response.bytes().await.map_err(|_| unavailable())?.to_vec();
-            Ok(DerivativeTransportResponse {
-                status,
-                headers,
-                body,
-            })
+            let _drained = response.bytes().await.map_err(|_| unavailable())?;
+            Ok(DerivativeTransportResponse { status, headers })
         })
     }
 }
@@ -275,6 +270,7 @@ impl MinioDerivativeByteStore {
         Self::build(config, environment, holding_id, None)
     }
 
+    #[cfg(test)]
     fn with_transport(
         config: MinioDerivativeConfig,
         environment: &str,
@@ -806,19 +802,16 @@ mod tests {
                     DerivativeTransportResponse {
                         status: self.put_status,
                         headers: Vec::new(),
-                        body: Vec::new(),
                     }
                 }
                 "HEAD" => match self.objects.lock().unwrap().get(request.url.path()) {
                     Some(headers) => DerivativeTransportResponse {
                         status: 200,
                         headers: headers.clone(),
-                        body: Vec::new(),
                     },
                     None => DerivativeTransportResponse {
                         status: 404,
                         headers: Vec::new(),
-                        body: Vec::new(),
                     },
                 },
                 "DELETE" => {
@@ -826,13 +819,11 @@ mod tests {
                     DerivativeTransportResponse {
                         status: self.delete_status,
                         headers: Vec::new(),
-                        body: Vec::new(),
                     }
                 }
                 _ => DerivativeTransportResponse {
                     status: 500,
                     headers: Vec::new(),
-                    body: Vec::new(),
                 },
             };
             Box::pin(async move { Ok(response) })

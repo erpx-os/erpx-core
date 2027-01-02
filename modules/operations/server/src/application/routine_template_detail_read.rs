@@ -69,7 +69,7 @@ impl TemplateDetailHandler {
             validate_template_id(&id)?;
             let scope = self.scope.fragment(actor);
             if scope.predicate.is_empty()
-                || scope.predicate.len() > 4096
+                || scope.predicate.chars().count() > 4096
                 || !scope
                     .predicate
                     .bytes()
@@ -84,7 +84,7 @@ impl TemplateDetailHandler {
                 || scope
                     .binds
                     .iter()
-                    .any(|value| value.is_empty() || value.len() > MAX_ID_BYTES)
+                    .any(|value| value.is_empty() || value.chars().count() > MAX_ID_BYTES)
             {
                 return Err(BusinessError::invalid(
                     "OPERATIONS_ROUTINE_SCOPE_INVALID",
@@ -99,7 +99,7 @@ impl TemplateDetailHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::routine_template_detail_read::render_detail_sql;
+    use crate::adapters::native_routines_detail_read::render_detail_sql;
     use crate::application::routine_template_read::{TemplateScope, TemplateScopeFragment};
 
     #[derive(Clone)]

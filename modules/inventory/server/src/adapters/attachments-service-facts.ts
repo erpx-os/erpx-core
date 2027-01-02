@@ -9,7 +9,7 @@ const recordVersionTables: Record<string, {
     table: string;
     extra?: string;
 }> = { "landed_cost": { "table": "inventory_landed_costs" }, "stock_count": { "table": "inventory_counts" }, "inventory_stock_count": { "table": "inventory_counts" }, "stock_transfer": { "table": "inventory_transfers" }, "inventory_transfer": { "table": "inventory_transfers" }, "inventory_lot": { "table": "inventory_lots" }, "inventory_transit": { "table": "inventory_transit" } };
-function ownerVersionGuard(db: SqlDatabase, commandId: string, targetType: string, targetId: string, actor: WorkContext, version: number, index: number) {
+function ownerVersionGuard(db: SqlDatabase, commandId: string, targetType: string, targetId: string, actor: WorkContext, version: number, index: number, linkedTransitId?: string, linkedTransitVersion?: number) {
     if (!allowedTargets.has(targetType))
         return null;
     const companyId = actor.companyId;
@@ -23,7 +23,8 @@ function ownerVersionGuard(db: SqlDatabase, commandId: string, targetType: strin
     const kind = attachmentOwnerKinds[item.table];
     if (!kind || item.extra)
         throw new ApiError(422, "ATTACHMENT_TARGET_UNSUPPORTED", "This file target has no fixed native version guard.");
-    return nativeInventoryGuard(kind, commandId, `attachment-owner-${index}`, [targetId, companyId, version]);
+    const transitParent = item.table === "inventory_transfers" && linkedTransitId && linkedTransitVersion !== undefined && Number.isSafeInteger(linkedTransitVersion) && linkedTransitVersion >= 1;
+    return nativeInventoryGuard(transitParent ? 'inventory_guard_attachment_owner_transfers_transit_parent' : kind, commandId, `attachment-owner-${index}`, item.table === "inventory_transit" ? [targetId, companyId, version, actor.assignmentId, actor.userId, actor.role, actor.authority?.assignmentVersion] : [targetId, companyId, version], actor, transitParent ? linkedTransitId : undefined, transitParent ? linkedTransitVersion : undefined);
 }
 const attachmentWriteKinds:Record<string,string>={"inventory_counts":'inventory_write_attachment_version_counts',"inventory_transfers":'inventory_write_attachment_version_transfers',"inventory_transit":'inventory_write_attachment_version_transit',"inventory_lots":'inventory_write_attachment_version_lots',"inventory_landed_costs":'inventory_write_attachment_version_landed_costs'};
 function ownerVersionStep(db: SqlDatabase, targetType: string, targetId: string, expectedVersion: number, now: number) {

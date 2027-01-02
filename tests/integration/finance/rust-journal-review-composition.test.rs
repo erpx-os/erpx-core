@@ -4,11 +4,13 @@
 )]
 #[path = "../../support/finance/review-composition.rs"]
 mod facts;
+use erpx_finance_server::public::journal_batch_wire::normalize_journal_batch;
 use erpx_finance_server::public::journal_review::*;
 use erpx_identity_access_server::public::RequestAudience;
+use erpx_platform_composition::finance_journal_batch::FinanceJournalBatchService;
 use erpx_platform_composition::finance_journal_review::*;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::Clock;
+use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, CompanyId};
 use facts::*;
 use sqlx::PgConnection;
 
@@ -268,7 +270,8 @@ async fn production_release_guard_waits_for_release_writer_before_denial() {
             p.authorizer.clone(),
             config,
             p.system.scenario.clock.clone(),
-        );
+        )
+        .with_admission(Some(p.admission()));
         let proof = p.reviewer.clone();
         let selection = p.reviewer_selection.clone();
         let task = tokio::spawn(async move {
@@ -316,4 +319,339 @@ async fn actual_audit_constraint_and_final_source_or_identity_withdrawal_roll_ba
  assert_eq!(journal(pool,"journal-rollback-origin").await,("draft".into(),1));assert_eq!(counts(pool,"post-rollback").await,(0,0,0));assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*)FROM money_transaction_snapshots WHERE source_type='finance_journal'").fetch_one(pool.raw()).await.unwrap(),0);
  }).await;
     }
+}
+#[tokio::test]
+async fn missing_workflow_admission_denies_review_without_writes() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("missing-policy", false).await.unwrap();
+        let pool = &p.system.holdings[0];
+        business(
+            p.administration_without_admission()
+                .review(
+                    "acme.example.test",
+                    p.reviewer.clone(),
+                    p.reviewer_selection.clone(),
+                    command("journal-missing-policy", "post-missing-policy", post()),
+                )
+                .await,
+            "DEFAULT_WORKFLOW_ABSENT",
+        );
+        assert_eq!(
+            journal(pool, "journal-missing-policy").await,
+            ("draft".into(), 1)
+        );
+        assert_eq!(counts(pool, "post-missing-policy").await, (0, 0, 0));
+    })
+    .await;
+}
+#[tokio::test]
+async fn admitted_review_without_selection_denies_then_valid_selection_posts() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("missing-selection", false).await.unwrap();
+        let pool = &p.system.holdings[0];
+        sqlx::query(
+            "DELETE FROM default_workflow_selections WHERE company_id='company' AND product='finance'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        business(
+            p.review("journal-missing-selection", "post-missing-selection", post())
+                .await,
+            "DEFAULT_WORKFLOW_SELECTION_MISSING",
+        );
+        assert_eq!(
+            journal(pool, "journal-missing-selection").await,
+            ("draft".into(), 1)
+        );
+        assert_eq!(counts(pool, "post-missing-selection").await, (0, 0, 0));
+        sqlx::query("INSERT INTO default_workflow_selections(company_id,product,workflow,version,origin,created_at,updated_at)VALUES('company','finance','approve',3,'default',1,1)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let posted = p
+            .review("journal-missing-selection", "post-missing-selection", post())
+            .await
+            .unwrap();
+        assert!(matches!(
+            posted,
+            JournalReviewResult::Posted { version: 2, .. }
+        ));
+        assert_eq!(
+            journal(pool, "journal-missing-selection").await,
+            ("posted".into(), 2)
+        );
+        assert_eq!(counts(pool, "post-missing-selection").await, (1, 1, 1));
+    })
+    .await;
+}
+fn batch_body(journal_id: &str) -> std::sync::Arc<Vec<u8>> {
+    std::sync::Arc::new(
+        serde_json::json!({
+            "journals": [{ "id": journal_id, "expectedVersion": 1 }],
+            "reason": "Synthetic batch post reason",
+        })
+        .to_string()
+        .into_bytes(),
+    )
+}
+#[tokio::test]
+async fn missing_workflow_admission_denies_batch_without_writes() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("batch-missing-policy-source", false).await.unwrap();
+        let pool = &p.system.holdings[0];
+        let service = FinanceJournalBatchService::new(
+            p.authorizer.clone(),
+            p.configuration.clone(),
+            std::sync::Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+            CompanyId::new("company").unwrap(),
+            p.system.scenario.clock.clone(),
+        );
+        let selection = p.reviewer_selection.clone();
+        let body = batch_body("journal-batch-missing-policy-source");
+        business(
+            service
+                .batch_transport(
+                    "acme.example.test",
+                    p.reviewer.clone(),
+                    move || -> Result<_, BusinessError> { Ok(selection) },
+                    move || {
+                        normalize_journal_batch(&body)
+                            .map_err(|failure| failure.error)?
+                            .into_command(CommandKey::new("batch-missing-policy")?)
+                    },
+                )
+                .await,
+            "DEFAULT_WORKFLOW_ABSENT",
+        );
+        assert_eq!(
+            journal(pool, "journal-batch-missing-policy-source").await,
+            ("draft".into(), 1)
+        );
+        assert_eq!(counts(pool, "batch-missing-policy").await, (0, 0, 0));
+        assert_eq!(counts(pool, "batch-missing-policy:0").await, (0, 0, 0));
+    })
+    .await;
+}
+#[tokio::test]
+async fn admitted_batch_posts_single_journal() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("batch-admitted-source", false).await.unwrap();
+        let pool = &p.system.holdings[0];
+        sqlx::raw_sql("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"workflow.finance_approver\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',1);UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';UPDATE assignments SET valid_from=0,valid_until=4102444800000 WHERE id='finance-fixture-b';INSERT INTO staff_levels(id,company_id,code,name,rank,level_number,active,created_at,updated_at)VALUES('reviewer-level','company','reviewer','Reviewer',1,1,1,0,0);INSERT INTO hr_people(id,user_id,company_id,legal_name,email,country_code,status,version,created_by,created_at,updated_at)VALUES('reviewer-person','fixture-b','company','Synthetic Reviewer','reviewer@example.test','TH','active',1,'fixture-a',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,version,created_by,created_at,updated_at,level_id)VALUES('reviewer-engagement','reviewer-person','company','employee','salaried','active','2020-01-01','Reviewer','THB',1,'fixture-a',0,0,'reviewer-level')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let service = FinanceJournalBatchService::new(
+            p.authorizer.clone(),
+            p.configuration.clone(),
+            std::sync::Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+            CompanyId::new("company").unwrap(),
+            p.system.scenario.clock.clone(),
+        )
+        .with_admission(Some(p.admission()));
+        let selection = p.reviewer_selection.clone();
+        let body = batch_body("journal-batch-admitted-source");
+        let result = service
+            .batch_transport(
+                "acme.example.test",
+                p.reviewer.clone(),
+                move || -> Result<_, BusinessError> { Ok(selection) },
+                move || {
+                    normalize_journal_batch(&body)
+                        .map_err(|failure| failure.error)?
+                        .into_command(CommandKey::new("batch-admitted")?)
+                },
+            )
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(result.as_str()).unwrap();
+        assert_eq!(value["id"], "journal-batch-batch-admitted");
+        assert_eq!(value["status"], "posted");
+        assert_eq!(value["journals"][0]["id"], "journal-batch-admitted-source");
+        assert_eq!(value["journals"][0]["version"], 2);
+        assert_eq!(value["lineCount"], 2);
+        assert_eq!(
+            journal(pool, "journal-batch-admitted-source").await,
+            ("posted".into(), 2)
+        );
+        assert_eq!(counts(pool, "batch-admitted").await, (1, 1, 1));
+        assert_eq!(counts(pool, "batch-admitted:0").await, (1, 1, 1));
+    })
+    .await;
+}
+#[tokio::test]
+async fn admitted_batch_without_selection_denies_503_without_writes() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("batch-missing-selection-source", false).await.unwrap();
+        let pool = &p.system.holdings[0];
+        sqlx::query(
+            "DELETE FROM default_workflow_selections WHERE company_id='company' AND product='finance'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let service = FinanceJournalBatchService::new(
+            p.authorizer.clone(),
+            p.configuration.clone(),
+            std::sync::Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+            CompanyId::new("company").unwrap(),
+            p.system.scenario.clock.clone(),
+        )
+        .with_admission(Some(p.admission()));
+        let body = batch_body("journal-batch-missing-selection-source");
+        let selection = p.reviewer_selection.clone();
+        let first_body = body.clone();
+        match service
+            .batch_transport(
+                "acme.example.test",
+                p.reviewer.clone(),
+                move || -> Result<_, BusinessError> { Ok(selection) },
+                move || {
+                    normalize_journal_batch(&first_body)
+                        .map_err(|failure| failure.error)?
+                        .into_command(CommandKey::new("batch-missing-selection")?)
+                },
+            )
+            .await
+        {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_MISSING");
+                assert_eq!(
+                    error.kind,
+                    erpx_platform_shared_server::public::FailureKind::Unavailable
+                );
+            }
+            Err(PgTransactionError::Persistence(error)) => {
+                panic!("expected 503 DEFAULT_WORKFLOW_SELECTION_MISSING, got persistence {error:?}")
+            }
+            Ok(_) => panic!("expected 503 DEFAULT_WORKFLOW_SELECTION_MISSING, got success"),
+        }
+        assert_eq!(
+            journal(pool, "journal-batch-missing-selection-source").await,
+            ("draft".into(), 1)
+        );
+        assert_eq!(counts(pool, "batch-missing-selection").await, (0, 0, 0));
+        assert_eq!(counts(pool, "batch-missing-selection:0").await, (0, 0, 0));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*)FROM finance_journals WHERE id='journal-batch-batch-missing-selection'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        let selection = p.reviewer_selection.clone();
+        let replay_body = body.clone();
+        business(
+            service
+                .batch_transport(
+                    "acme.example.test",
+                    p.reviewer.clone(),
+                    move || -> Result<_, BusinessError> { Ok(selection) },
+                    move || {
+                        normalize_journal_batch(&replay_body)
+                            .map_err(|failure| failure.error)?
+                            .into_command(CommandKey::new("batch-missing-selection")?)
+                    },
+                )
+                .await,
+            "DEFAULT_WORKFLOW_SELECTION_MISSING",
+        );
+        assert_eq!(
+            journal(pool, "journal-batch-missing-selection-source").await,
+            ("draft".into(), 1)
+        );
+        assert_eq!(counts(pool, "batch-missing-selection").await, (0, 0, 0));
+        assert_eq!(counts(pool, "batch-missing-selection:0").await, (0, 0, 0));
+    })
+    .await;
+}
+#[tokio::test]
+async fn admitted_batch_replay_applies_once() {
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        p.create("batch-admitted-replay-source", false).await.unwrap();
+        let pool = &p.system.holdings[0];
+        sqlx::raw_sql("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',2,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"workflow.finance_approver\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',1);UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';UPDATE assignments SET valid_from=0,valid_until=4102444800000 WHERE id='finance-fixture-b';INSERT INTO staff_levels(id,company_id,code,name,rank,level_number,active,created_at,updated_at)VALUES('reviewer-level','company','reviewer','Reviewer',1,1,1,0,0);INSERT INTO hr_people(id,user_id,company_id,legal_name,email,country_code,status,version,created_by,created_at,updated_at)VALUES('reviewer-person','fixture-b','company','Synthetic Reviewer','reviewer@example.test','TH','active',1,'fixture-a',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,version,created_by,created_at,updated_at,level_id)VALUES('reviewer-engagement','reviewer-person','company','employee','salaried','active','2020-01-01','Reviewer','THB',1,'fixture-a',0,0,'reviewer-level')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let service = FinanceJournalBatchService::new(
+            p.authorizer.clone(),
+            p.configuration.clone(),
+            std::sync::Arc::new(
+                erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+            ),
+            CompanyId::new("company").unwrap(),
+            p.system.scenario.clock.clone(),
+        )
+        .with_admission(Some(p.admission()));
+        let body = batch_body("journal-batch-admitted-replay-source");
+        let selection = p.reviewer_selection.clone();
+        let first_body = body.clone();
+        let first = service
+            .batch_transport(
+                "acme.example.test",
+                p.reviewer.clone(),
+                move || -> Result<_, BusinessError> { Ok(selection) },
+                move || {
+                    normalize_journal_batch(&first_body)
+                        .map_err(|failure| failure.error)?
+                        .into_command(CommandKey::new("batch-admitted-replay")?)
+                },
+            )
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(first.as_str()).unwrap();
+        assert_eq!(value["id"], "journal-batch-batch-admitted-replay");
+        assert_eq!(value["status"], "posted");
+        assert_eq!(value["journals"][0]["id"], "journal-batch-admitted-replay-source");
+        assert_eq!(value["journals"][0]["version"], 2);
+        assert_eq!(value["lineCount"], 2);
+        assert_eq!(
+            journal(pool, "journal-batch-admitted-replay-source").await,
+            ("posted".into(), 2)
+        );
+        assert_eq!(counts(pool, "batch-admitted-replay").await, (1, 1, 1));
+        assert_eq!(counts(pool, "batch-admitted-replay:0").await, (1, 1, 1));
+        let selection = p.reviewer_selection.clone();
+        let replay_body = body.clone();
+        let replayed = service
+            .batch_transport(
+                "acme.example.test",
+                p.reviewer.clone(),
+                move || -> Result<_, BusinessError> { Ok(selection) },
+                move || {
+                    normalize_journal_batch(&replay_body)
+                        .map_err(|failure| failure.error)?
+                        .into_command(CommandKey::new("batch-admitted-replay")?)
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(replayed.as_str()).unwrap(),
+            value
+        );
+        assert_eq!(
+            journal(pool, "journal-batch-admitted-replay-source").await,
+            ("posted".into(), 2)
+        );
+        assert_eq!(counts(pool, "batch-admitted-replay").await, (1, 1, 1));
+        assert_eq!(counts(pool, "batch-admitted-replay:0").await, (1, 1, 1));
+    })
+    .await;
 }

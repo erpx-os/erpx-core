@@ -4,6 +4,7 @@
 //! the immutable evidence row, then writes audit/receipt and verifies readback.
 use super::BillingFuture;
 use super::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
+use super::target_rollout::RolloutFacts;
 use crate::domain::actor::BillingActor;
 use crate::domain::command::{
     CommandReceipt, account_required, holding_not_found, idempotency_conflict, js_trim,
@@ -21,6 +22,17 @@ use crate::domain::target_evidence_command::{
 use crate::domain::target_pricing::month_bounds;
 use crate::domain::target_rollout::{TargetRolloutReadiness, previous_month};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
+
+#[derive(Clone, Copy, Debug)]
+pub struct RolloutApproval<'a> {
+    pub draft: &'a ValidatedTargetRollout,
+    pub holding: &'a HoldingId,
+    pub shadow_month_1: &'a str,
+    pub shadow_month_2: &'a str,
+    pub actor: &'a BillingActor,
+    pub reason: &'a str,
+    pub now: TimestampMillis,
+}
 
 pub trait TargetEvidenceRepository: Send {
     type Error: From<BusinessError> + Send;
@@ -99,24 +111,12 @@ pub trait TargetEvidenceRepository: Send {
     /// and never approves a rollout by itself.
     fn rollout_readiness<'a>(
         &'a mut self,
-        holding: &'a HoldingId,
-        effective_month: &'a str,
-        shadow_month_1: &'a str,
-        shadow_month_2: &'a str,
-        minimum_margin_bps: i64,
-        now: TimestampMillis,
-        storage_limit: i64,
+        facts: RolloutFacts<'a>,
     ) -> BillingFuture<'a, TargetRolloutReadiness, Self::Error>;
 
     fn insert_rollout_approval<'a>(
         &'a mut self,
-        draft: &'a ValidatedTargetRollout,
-        holding: &'a HoldingId,
-        shadow_month_1: &'a str,
-        shadow_month_2: &'a str,
-        actor: &'a BillingActor,
-        reason: &'a str,
-        now: TimestampMillis,
+        approval: RolloutApproval<'a>,
     ) -> BillingFuture<'a, bool, Self::Error>;
 
     fn increment_account_version<'a>(
@@ -258,29 +258,29 @@ pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
             let first = previous_month(&current_month, 32)?;
             repository.lock_rollout_sources().await?;
             let readiness = repository
-                .rollout_readiness(
-                    target,
-                    &draft.target_month,
-                    &first,
-                    &second,
-                    draft.minimum_margin_bps,
+                .rollout_readiness(RolloutFacts {
+                    holding: target,
+                    effective_month: &draft.target_month,
+                    shadow_month_1: &first,
+                    shadow_month_2: &second,
+                    minimum_margin_bps: draft.minimum_margin_bps,
                     now,
                     storage_limit,
-                )
+                })
                 .await?;
             if !readiness.ready {
                 return Err(rollout_evidence_incomplete().into());
             }
             if !repository
-                .insert_rollout_approval(
+                .insert_rollout_approval(RolloutApproval {
                     draft,
-                    target,
-                    &first,
-                    &second,
+                    holding: target,
+                    shadow_month_1: &first,
+                    shadow_month_2: &second,
                     actor,
-                    js_trim(command.reason()),
+                    reason: js_trim(command.reason()),
                     now,
-                )
+                })
                 .await?
             {
                 return Err(rollout_already_approved().into());
@@ -330,4 +330,136 @@ pub async fn execute_target_evidence<R: TargetEvidenceRepository>(
         digest: receipt.digest,
         result_json: receipt.result_json,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::evidence_transfer::evidence_store_unavailable;
+    use std::sync::Mutex;
+
+    trait EvidenceBlobCleanup: Send + Sync {
+        fn remove_if_sha<'a>(
+            &'a self,
+            key: &'a str,
+            sha: &'a str,
+        ) -> BillingFuture<'a, bool, BusinessError>;
+    }
+
+    struct UnavailableEvidenceBlobCleanup;
+
+    impl EvidenceBlobCleanup for UnavailableEvidenceBlobCleanup {
+        fn remove_if_sha<'a>(
+            &'a self,
+            _key: &'a str,
+            _sha: &'a str,
+        ) -> BillingFuture<'a, bool, BusinessError> {
+            Box::pin(async { Err(evidence_store_unavailable()) })
+        }
+    }
+
+    async fn rollback_created_blob<C: EvidenceBlobCleanup + ?Sized>(
+        cleanup: &C,
+        key: &str,
+        sha: &str,
+        created: bool,
+    ) -> Result<bool, BusinessError> {
+        if !created {
+            return Ok(false);
+        }
+        cleanup.remove_if_sha(key, sha).await
+    }
+
+    struct FakeCleanup {
+        head: Option<String>,
+        fail: bool,
+        removed: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FakeCleanup {
+        fn new(head: Option<&str>) -> Self {
+            Self {
+                head: head.map(|value| value.to_owned()),
+                fail: false,
+                removed: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl EvidenceBlobCleanup for FakeCleanup {
+        fn remove_if_sha<'a>(
+            &'a self,
+            key: &'a str,
+            sha: &'a str,
+        ) -> BillingFuture<'a, bool, BusinessError> {
+            Box::pin(async move {
+                if self.fail {
+                    return Err(evidence_store_unavailable());
+                }
+                if self.head.as_deref() == Some(sha) {
+                    self.removed
+                        .lock()
+                        .unwrap()
+                        .push((key.to_owned(), sha.to_owned()));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            })
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Runtime::new().unwrap().block_on(future)
+    }
+
+    #[test]
+    fn rollback_created_blob_removes_only_newly_created_matching_blob() {
+        let cleanup = FakeCleanup::new(Some("sha1"));
+        let removed =
+            block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", true)).unwrap();
+        assert!(removed);
+        let removed_blobs = cleanup.removed.lock().unwrap();
+        assert_eq!(removed_blobs.len(), 1);
+        assert_eq!(removed_blobs[0].0, "h001/q/ev1");
+        assert_eq!(removed_blobs[0].1, "sha1");
+    }
+
+    #[test]
+    fn rollback_created_blob_never_touches_preexisting_blob() {
+        let cleanup = FakeCleanup::new(Some("sha1"));
+        let removed =
+            block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", false)).unwrap();
+        assert!(!removed);
+        assert!(cleanup.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rollback_created_blob_keeps_blob_when_sha_no_longer_matches() {
+        let cleanup = FakeCleanup::new(Some("other-sha"));
+        let removed =
+            block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", true)).unwrap();
+        assert!(!removed);
+        assert!(cleanup.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rollback_created_blob_surfaces_cleanup_error_injection() {
+        let mut cleanup = FakeCleanup::new(Some("sha1"));
+        cleanup.fail = true;
+        let result = block_on(rollback_created_blob(&cleanup, "h001/q/ev1", "sha1", true));
+        assert!(result.is_err());
+        assert!(cleanup.removed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unavailable_cleanup_fails_closed() {
+        let result = block_on(rollback_created_blob(
+            &UnavailableEvidenceBlobCleanup,
+            "h001/q/ev1",
+            "sha1",
+            true,
+        ));
+        assert!(result.is_err());
+    }
 }

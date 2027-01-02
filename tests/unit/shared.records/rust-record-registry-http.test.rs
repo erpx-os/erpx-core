@@ -105,7 +105,7 @@ impl RecordsRegistryHttpBackend for Probe {
                 } => (
                     format!(
                         "mention|{module_id}|{record_id}|{}|{}",
-                        key.as_ref().map_or("", |key| key.as_str()),
+                        key.as_str(),
                         input.target_id
                     ),
                     serde_json::json!({"mentions": [{"targetId": input.target_id}]}),
@@ -118,7 +118,7 @@ impl RecordsRegistryHttpBackend for Probe {
                 } => (
                     format!(
                         "suggest|{module_id}|{record_id}|{}|{}",
-                        key.as_ref().map_or("", |key| key.as_str()),
+                        key.as_str(),
                         input.field_key
                     ),
                     serde_json::json!({"suggestions": []}),
@@ -132,7 +132,7 @@ impl RecordsRegistryHttpBackend for Probe {
                 } => (
                     format!(
                         "decide|{module_id}|{record_id}|{suggestion_id}|{}|{}|{}",
-                        key.as_ref().map_or("", |key| key.as_str()),
+                        key.as_str(),
                         input.expected_version,
                         input.action.as_str()
                     ),
@@ -998,7 +998,7 @@ async fn actual_router_plans_an_allow_listed_read_without_calling_the_backend() 
             "acme.example.test",
             "https://acme.example.test",
             "records:plan-1",
-            r#"{"kind":"records_rd_legal_request_source_image","values":["request","company"]}"#,
+            r#"{"kind":"records_rd_employee_request_row","values":["request","company"],"actorContext":{"userId":"actor-1","assignmentId":"assign-1","role":"recruiter","companyId":"company","modules":["talent"],"permissions":["records.read"]}}"#,
         ),
     )
     .await;

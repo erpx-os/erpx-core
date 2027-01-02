@@ -3,7 +3,7 @@
 //! rules mirror the retired Next route; the People-owned rows are read with
 //! SQLx in `postgres` and the command engine stays a composition port.
 
-use super::application::{RosterCommandPort, RosterFuture, RosterPurchasePort, RosterRead};
+use super::application::{RosterCommandPort, RosterPurchasePort, RosterRead};
 use super::domain::{
     MAX_BODY, MAX_KEY, RosterActor, RosterTarget, configuration_invalid, invalid, not_found,
     origin_forbidden, roster_unavailable, scope_error, valid_id, valid_monday, valid_origin,
@@ -81,8 +81,10 @@ fn apply_purchase(data: &mut Value, purchase: &Value) {
     }
 }
 
+type Targets = BTreeMap<(String, String), (RosterTarget, Arc<RosterPorts>)>;
+
 struct AppState {
-    targets: BTreeMap<(String, String), (RosterTarget, Arc<RosterPorts>)>,
+    targets: Targets,
 }
 
 fn status(kind: FailureKind) -> StatusCode {
@@ -154,7 +156,7 @@ fn actor(headers: &HeaderMap) -> Result<RosterActor, BusinessError> {
 
 fn configure(
     entries: impl IntoIterator<Item = (RosterTarget, Arc<RosterPorts>)>,
-) -> Result<BTreeMap<(String, String), (RosterTarget, Arc<RosterPorts>)>, BusinessError> {
+) -> Result<Targets, BusinessError> {
     let mut configured = BTreeMap::new();
     for (target, ports) in entries {
         if target.host.is_empty()
@@ -177,7 +179,7 @@ fn configure(
     Ok(configured)
 }
 
-fn finish(targets: BTreeMap<(String, String), (RosterTarget, Arc<RosterPorts>)>) -> Router {
+fn finish(targets: Targets) -> Router {
     Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/people/roster",
@@ -351,10 +353,8 @@ async fn command(
     let headers = request.headers().clone();
     let result = async {
         let (target, ports) = ports_for(&state, &headers, &slug)?;
-        if let Some(origin) = unique(&headers, ORIGIN_HEADER)? {
-            if origin != target.origin {
-                return Err(origin_forbidden());
-            }
+        if let Some(origin) = unique(&headers, ORIGIN_HEADER)? && origin != target.origin {
+            return Err(origin_forbidden());
         }
         let key = unique(&headers, KEY_HEADER)?
             .filter(|key| !key.is_empty() && key.len() <= MAX_KEY)
@@ -383,6 +383,7 @@ async fn command(
 
 #[cfg(test)]
 mod tests {
+    use super::super::application::RosterFuture;
     use super::super::domain::unavailable;
     use super::*;
 

@@ -30,6 +30,8 @@ use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
 
+const PERMISSION: &str = "organization.manage";
+
 fn scope() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -82,6 +84,27 @@ impl HoldingWorkSourcePreparation for ApprovalOversightSources {
     }
 }
 
+fn access() -> WorkAuthorizationRequest {
+    WorkAuthorizationRequest {
+        permission: PERMISSION.into(),
+        module: None,
+        destination: "workflow/approvals".into(),
+        api: true,
+    }
+}
+
+fn scope_label(kind: WorkScopeKind) -> &'static str {
+    match kind {
+        WorkScopeKind::Holding => "holding",
+        WorkScopeKind::Branch => "branch",
+        WorkScopeKind::Department => "department",
+    }
+}
+
+fn readiness(actor: &ApprovalOversightActor) -> Result<(), BusinessError> {
+    actor.require_read()
+}
+
 fn approval_actor(
     current: &AuthorizedWorkContext,
 ) -> Result<ApprovalOversightActor, BusinessError> {
@@ -95,12 +118,7 @@ fn approval_actor(
         branch_id: workspace.branch_id.clone(),
         department_id: workspace.department_id.clone(),
         assignment_id: assignment.id.clone(),
-        scope_kind: match assignment.scope_kind {
-            WorkScopeKind::Holding => "holding",
-            WorkScopeKind::Branch => "branch",
-            WorkScopeKind::Department => "department",
-        }
-        .into(),
+        scope_kind: scope_label(assignment.scope_kind).into(),
         permissions: current.command_iam_metadata().permissions.clone(),
     })
 }
@@ -119,11 +137,7 @@ fn context(current: &AuthorizedWorkContext) -> Value {
         "assignmentVersion": assignment.version,
         "revision": selected.revision(),
         "role": assignment.role,
-        "scopeKind": match assignment.scope_kind {
-            WorkScopeKind::Holding => "holding",
-            WorkScopeKind::Branch => "branch",
-            WorkScopeKind::Department => "department",
-        },
+        "scopeKind": scope_label(assignment.scope_kind),
         "permissions": current.command_iam_metadata().permissions,
     })
 }
@@ -149,15 +163,6 @@ impl<C: Clock + Send + Sync + 'static> ApprovalOversightService<C> {
 
     pub fn company(&self) -> &CompanyId {
         self.configuration.company()
-    }
-
-    fn access() -> WorkAuthorizationRequest {
-        WorkAuthorizationRequest {
-            permission: "organization.manage".into(),
-            module: None,
-            destination: "workflow/approvals".into(),
-            api: true,
-        }
     }
 
     fn input<Input>(
@@ -195,7 +200,7 @@ impl<C: Clock + Send + Sync + 'static> ApprovalOversightService<C> {
                 host,
                 proof,
                 self.input(input),
-                Self::access(),
+                access(),
                 ApprovalOversightSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -207,8 +212,9 @@ impl<C: Clock + Send + Sync + 'static> ApprovalOversightService<C> {
                         {
                             return Err(scope().into());
                         }
-                        current.require_permission("organization.manage")?;
+                        current.require_permission(PERMISSION)?;
                         let actor = approval_actor(current)?;
+                        readiness(&actor)?;
                         let mut ports = PgApprovalOversight::new(connection);
                         let data = approval_queue_value(&mut ports, &actor, now.get()).await?;
                         Ok(ApprovalOversightHttpResponse {
@@ -239,7 +245,7 @@ impl<C: Clock + Send + Sync + 'static> ApprovalOversightService<C> {
                 host,
                 proof,
                 self.input(input),
-                Self::access(),
+                access(),
                 ApprovalOversightSources,
                 move |connection, current| {
                     let holding = holding.clone();
@@ -252,8 +258,9 @@ impl<C: Clock + Send + Sync + 'static> ApprovalOversightService<C> {
                         {
                             return Err(scope().into());
                         }
-                        current.require_permission("organization.manage")?;
+                        current.require_permission(PERMISSION)?;
                         let actor = approval_actor(current)?;
+                        readiness(&actor)?;
                         let mut ports = PgApprovalOversight::new(connection);
                         let data = approval_evidence(&mut ports, &actor, &query, now.get())
                             .await?
@@ -338,3 +345,82 @@ impl<C: Clock + Send + Sync + 'static> ApprovalOversightHttpBackend
 // Keep the command type referenced in feature-specific builds.
 #[allow(dead_code)]
 fn _command(_: CommandKey) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
+    use erpx_platform_shared_server::public::{AssignmentId, RecordId, UserId};
+
+    fn readiness_actor(permissions: &[&str]) -> ApprovalOversightActor {
+        ApprovalOversightActor {
+            user_id: UserId::new("actor").unwrap(),
+            holding_id: HoldingId::new("h001").unwrap(),
+            company_id: CompanyId::new("company").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-actor").unwrap(),
+            scope_kind: "holding".into(),
+            permissions: permissions
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn access_requires_exact_organization_manage() {
+        let request = access();
+        assert!(matches!(
+            request.permission,
+            WorkPermissionRequirement::Exact(ref value) if value.as_str() == PERMISSION
+        ));
+        assert_eq!(PERMISSION, "organization.manage");
+        assert!(request.module.is_none());
+        assert_eq!(request.destination, "workflow/approvals");
+        assert!(request.api);
+    }
+
+    #[test]
+    fn readiness_allows_holding_actor_with_permission() {
+        assert!(readiness(&readiness_actor(&[PERMISSION])).is_ok());
+    }
+
+    #[test]
+    fn readiness_denies_actor_without_permission() {
+        let error = readiness(&readiness_actor(&["iam.read"])).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn readiness_denies_non_holding_scope() {
+        let mut actor = readiness_actor(&[PERMISSION]);
+        actor.scope_kind = "branch".into();
+        let error = readiness(&actor).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SCOPE_FORBIDDEN");
+        let mut actor = readiness_actor(&[PERMISSION]);
+        actor.branch_id = Some(RecordId::new("branch-1").unwrap());
+        let error = readiness(&actor).unwrap_err();
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SCOPE_FORBIDDEN");
+        let mut actor = readiness_actor(&[PERMISSION]);
+        actor.department_id = Some(RecordId::new("department-1").unwrap());
+        let error = readiness(&actor).unwrap_err();
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SCOPE_FORBIDDEN");
+    }
+
+    #[test]
+    fn scope_labels_match_owner_scope_kinds() {
+        assert_eq!(scope_label(WorkScopeKind::Holding), "holding");
+        assert_eq!(scope_label(WorkScopeKind::Branch), "branch");
+        assert_eq!(scope_label(WorkScopeKind::Department), "department");
+    }
+
+    #[test]
+    fn scope_mismatch_error_is_typed_forbidden() {
+        let error = scope();
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "APPROVAL_EVIDENCE_SCOPE_REQUIRED");
+    }
+}

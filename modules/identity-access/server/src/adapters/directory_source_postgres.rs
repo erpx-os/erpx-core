@@ -25,7 +25,7 @@ pub async fn read_current_directory_source(
             .into(),
         );
     }
-    if id.is_empty() || id.len() > 200 || company.is_empty() || company.len() > 200 {
+    if id.is_empty() || id.chars().count() > 200 || company.is_empty() || company.chars().count() > 200 {
         return Err(Denial::SourceNotApproved.business().into());
     }
     current_selection(c, id, company).await

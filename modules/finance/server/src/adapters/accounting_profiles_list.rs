@@ -94,7 +94,7 @@ pub async fn lock_financial_events_sources(c: &mut PgConnection) -> Result<(), E
 }
 
 fn valid_company(company: &str) -> Result<(), Error> {
-    if company.is_empty() || company.len() > 200 {
+    if company.is_empty() || company.chars().count() > 200 {
         return Err(list_unavailable());
     }
     Ok(())

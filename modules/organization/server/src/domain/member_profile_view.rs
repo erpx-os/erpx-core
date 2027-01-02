@@ -95,18 +95,29 @@ pub struct ProfileView {
     pub next_before_id: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub struct PresentRequest<'a> {
+    pub holding_slug: &'a str,
+    pub actor_user_id: &'a str,
+    pub user_id: &'a str,
+    pub account_name: Option<&'a str>,
+    pub profile: Option<&'a ProfileRow>,
+    pub work: &'a [ProfileWorkFact],
+    pub post_ids_len: usize,
+    pub posts: &'a [ProfilePostFact],
+}
+
 /// Retained `profilePresentation`: a missing account is unavailable, a
 /// missing profile row presents empty bio/links and version 0.
-pub fn present(
-    holding_slug: &str,
-    actor_user_id: &str,
-    user_id: &str,
-    account_name: Option<&str>,
-    profile: Option<&ProfileRow>,
-    work: &[ProfileWorkFact],
-    post_ids_len: usize,
-    posts: &[ProfilePostFact],
-) -> Result<ProfileView, BusinessError> {
+pub fn present(request: &PresentRequest<'_>) -> Result<ProfileView, BusinessError> {
+    let holding_slug = request.holding_slug;
+    let actor_user_id = request.actor_user_id;
+    let user_id = request.user_id;
+    let account_name = request.account_name;
+    let profile = request.profile;
+    let work = request.work;
+    let post_ids_len = request.post_ids_len;
+    let posts = request.posts;
     let Some(name) = account_name else {
         return Err(not_found());
     };
@@ -201,20 +212,20 @@ mod tests {
 
     #[test]
     fn presents_full_profile_with_media_urls_and_own_flag() {
-        let view = present(
-            "acme",
-            "u1",
-            "u1",
-            Some("Ann Example"),
-            Some(&row()),
-            &work(),
-            2,
-            &[ProfilePostFact {
+        let view = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u1",
+            user_id: "u1",
+            account_name: Some("Ann Example"),
+            profile: Some(&row()),
+            work: &work(),
+            post_ids_len: 2,
+            posts: &[ProfilePostFact {
                 id: "p1".into(),
                 created_at: 42,
                 value: json!({"id": "p1"}),
             }],
-        )
+        })
         .unwrap();
         assert_eq!(view.name, "Ann Example");
         assert_eq!(view.bio, "hello");
@@ -260,7 +271,17 @@ mod tests {
 
     #[test]
     fn presents_missing_profile_row_as_empty_defaults() {
-        let view = present("acme", "u2", "u1", Some("Ann Example"), None, &[], 0, &[]).unwrap();
+        let view = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u2",
+            user_id: "u1",
+            account_name: Some("Ann Example"),
+            profile: None,
+            work: &[],
+            post_ids_len: 0,
+            posts: &[],
+        })
+        .unwrap();
         assert_eq!(view.bio, "");
         assert_eq!(view.links, json!([]));
         assert_eq!(view.avatar_url, None);
@@ -276,23 +297,60 @@ mod tests {
             created_at: 900,
             value: json!({"id": "p9"}),
         }];
-        let more =
-            present("acme", "u1", "u1", Some("Ann"), Some(&row()), &[], 9, &posts).unwrap();
+        let more = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u1",
+            user_id: "u1",
+            account_name: Some("Ann"),
+            profile: Some(&row()),
+            work: &[],
+            post_ids_len: 9,
+            posts: &posts,
+        })
+        .unwrap();
         assert_eq!(more.next_before, Some(900));
         assert_eq!(more.next_before_id.as_deref(), Some("p9"));
-        let exact =
-            present("acme", "u1", "u1", Some("Ann"), Some(&row()), &[], 8, &posts).unwrap();
+        let exact = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u1",
+            user_id: "u1",
+            account_name: Some("Ann"),
+            profile: Some(&row()),
+            work: &[],
+            post_ids_len: 8,
+            posts: &posts,
+        })
+        .unwrap();
         assert_eq!(exact.next_before, None);
         assert_eq!(exact.next_before_id, None);
-        let empty =
-            present("acme", "u1", "u1", Some("Ann"), Some(&row()), &[], 9, &[]).unwrap();
+        let empty = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u1",
+            user_id: "u1",
+            account_name: Some("Ann"),
+            profile: Some(&row()),
+            work: &[],
+            post_ids_len: 9,
+            posts: &[],
+        })
+        .unwrap();
         assert_eq!(empty.next_before, None);
         assert_eq!(empty.next_before_id, None);
     }
 
     #[test]
     fn missing_account_and_inactive_member_share_the_verbatim_error() {
-        let error = present("acme", "u1", "u1", None, Some(&row()), &[], 0, &[]).unwrap_err();
+        let error = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u1",
+            user_id: "u1",
+            account_name: None,
+            profile: Some(&row()),
+            work: &[],
+            post_ids_len: 0,
+            posts: &[],
+        })
+        .unwrap_err();
         assert_eq!(error.kind, FailureKind::NotFound);
         assert_eq!(error.code, "PROFILE_NOT_FOUND");
         assert_eq!(error.message, "This profile is unavailable.");
@@ -307,16 +365,16 @@ mod tests {
     fn urls_encode_slug_and_user_like_encode_uri_component() {
         let mut row = row();
         row.cover_key = Some("key/cover.png".into());
-        let view = present(
-            "acme holding",
-            "u 1",
-            "u 1/x",
-            Some("Ann"),
-            Some(&row),
-            &[],
-            0,
-            &[],
-        )
+        let view = present(&PresentRequest {
+            holding_slug: "acme holding",
+            actor_user_id: "u 1",
+            user_id: "u 1/x",
+            account_name: Some("Ann"),
+            profile: Some(&row),
+            work: &[],
+            post_ids_len: 0,
+            posts: &[],
+        })
         .unwrap();
         assert_eq!(
             view.avatar_url.as_deref(),
@@ -334,8 +392,17 @@ mod tests {
     fn malformed_links_json_fails_closed() {
         let mut row = row();
         row.links_json = "not json".into();
-        let error =
-            present("acme", "u1", "u1", Some("Ann"), Some(&row), &[], 0, &[]).unwrap_err();
+        let error = present(&PresentRequest {
+            holding_slug: "acme",
+            actor_user_id: "u1",
+            user_id: "u1",
+            account_name: Some("Ann"),
+            profile: Some(&row),
+            work: &[],
+            post_ids_len: 0,
+            posts: &[],
+        })
+        .unwrap_err();
         assert_eq!(error.code, "ORGANIZATION_MEMBER_PROFILE_INVALID");
     }
 }

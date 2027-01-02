@@ -338,7 +338,7 @@ pub struct PackReadRow {
 pub struct ReceiptRow {
     pub record_id: String,
     pub request_hash: String,
-    pub result_json: String,
+    pub result_json: Option<String>,
 }
 
 /// Retained progression (`application/people-payroll.ts:948`).

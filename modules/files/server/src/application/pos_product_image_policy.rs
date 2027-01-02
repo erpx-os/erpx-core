@@ -17,9 +17,8 @@ use crate::domain::pos_product_image_policy::{
     pos_product_image_applies, pos_product_image_required_permission, pos_product_image_scope,
     target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the POS product read, mirroring the TypeScript
 /// `readPosProduct({ ... })` facts assembly: the permission travels
@@ -68,12 +67,14 @@ pub fn pos_product_image_query(
 /// branch_id)` and returns `None` when the
 /// product/catalog/assignment/register witness does not hold; a
 /// returned row is data, not a grant.
-pub trait PosProductImageFactsPort: Sync {
+pub type PosProductImageFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PosProductImageFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_pos_product<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a PosProductImageQuery,
-    ) -> PgWorkFuture<'a, Option<PosProductImageFacts>, BusinessError>;
+    ) -> PosProductImageFactsReadFuture<'a, Option<PosProductImageFacts>, E>;
 }
 
 /// Authorize one POS product-image attachment target, mirroring the
@@ -86,18 +87,19 @@ pub trait PosProductImageFactsPort: Sync {
 /// missing row is the branch's only denial; owner read errors
 /// propagate unchanged.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_pos_product_image_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_pos_product_image_attachment_target<E, F>(
+    facts: &mut F,
     actor: &PosProductImageActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
     now: i64,
-) -> Result<Option<PosProductImageScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<PosProductImageScope>, E>
 where
-    F: PosProductImageFactsPort,
+    E: From<BusinessError>,
+    F: PosProductImageFactsReadPort<E>,
+
 {
     if target_kind(target_type, purpose_key).is_none()
         || !pos_product_image_applies(actor, operation)
@@ -105,7 +107,7 @@ where
         return Ok(None);
     }
     let query = pos_product_image_query(actor, target_id, operation, now);
-    let row = facts.read_pos_product(c, &query).await?;
+    let row = facts.read_pos_product(&query).await?;
     Ok(Some(pos_product_image_scope(operation, row.as_ref())?))
 }
 

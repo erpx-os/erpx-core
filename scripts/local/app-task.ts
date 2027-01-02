@@ -1,12 +1,16 @@
 import { resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { appDefinition } from "@erpx/platform-contracts/apps";
+import { scannerEnvironment } from "./scanner-environment";
 
 const root = resolve(import.meta.dirname, "../..");
 export function pinnedNode() {
   const node = process.env.ERPX_NODE_BIN ?? resolve(root, ".runtime/node/node-v26.11.1-darwin-arm64/bin/node");
   if (!existsSync(node) || Bun.spawnSync([node, "--version"]).stdout.toString().trim() !== "v26.11.1") throw new Error("NODE_26_11_1_REQUIRED");
   return node;
+}
+export function scannerEnv(environment: NodeJS.ProcessEnv = process.env) {
+  return scannerEnvironment(root, environment);
 }
 export function appTaskArguments(id: string, mode: "dev" | "build", port?: number, bundler = "webpack") {
   const directory = appDefinition(id).directory;

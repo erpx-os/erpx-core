@@ -166,7 +166,7 @@ pub trait PriceListCommandRepository: Send {
 }
 
 fn key_valid(key: &CommandKey) -> bool {
-    key.as_str().len() <= COMMAND_KEY_MAX
+    key.as_str().chars().count() <= COMMAND_KEY_MAX
 }
 
 async fn verify_sources<R: PriceListCommandRepository>(

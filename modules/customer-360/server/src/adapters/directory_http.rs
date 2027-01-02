@@ -38,11 +38,12 @@ pub struct CustomerDirectoryHttpTarget {
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn CustomerDirectoryHttpBackend>,
 }
 
 struct CustomerDirectoryHttpState {
-    targets: BTreeMap<(String, String), CustomerDirectoryHttpTarget>,
+    targets: BTreeMap<(String, String, String), CustomerDirectoryHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -75,7 +76,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -83,7 +84,7 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
         })
@@ -126,10 +127,34 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    if let Some(target) = requested.and_then(|company| {
+        state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+    }) {
+        return Ok(target);
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if requested.is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before submitting.",
+        ));
+    }
+    if candidates.next().is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
+    }
+    Ok(target)
 }
 fn hex(value: u8) -> Option<u8> {
     match value {
@@ -167,7 +192,7 @@ fn query(request: &Request) -> Result<CustomerDirectoryQuery, BusinessError> {
     let Some(raw) = request.uri().query() else {
         return Ok(CustomerDirectoryQuery::default());
     };
-    if raw.len() > QUERY_LIMIT {
+    if raw.chars().count() > QUERY_LIMIT {
         return Err(request_invalid());
     }
     let mut parsed = CustomerDirectoryQuery::default();
@@ -202,8 +227,16 @@ pub fn customer_directory_http_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
+            || target.company_id.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -245,5 +278,153 @@ async fn read_directory(
     match result {
         Ok(page) => bounded(serde_json::json!({"data": page})),
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe;
+
+    impl CustomerDirectoryHttpBackend for Probe {
+        fn read<'a>(
+            &'a self,
+            _request: CustomerDirectoryHttpReadRequest<'a>,
+        ) -> CustomerDirectoryHttpFuture<'a, CustomerDirectoryPage> {
+            Box::pin(async move {
+                Ok(CustomerDirectoryPage {
+                    items: Vec::new(),
+                    has_more: false,
+                    next_cursor: None,
+                })
+            })
+        }
+    }
+
+    fn dir_target(company_id: &str) -> CustomerDirectoryHttpTarget {
+        CustomerDirectoryHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    fn state(targets: Vec<CustomerDirectoryHttpTarget>) -> CustomerDirectoryHttpState {
+        CustomerDirectoryHttpState {
+            targets: targets
+                .into_iter()
+                .map(|target| {
+                    (
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn err(result: Result<&CustomerDirectoryHttpTarget, BusinessError>) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(customer_directory_http_router(vec![dir_target("company-1")]).is_ok());
+        assert!(
+            customer_directory_http_router(vec![dir_target("company-1"), dir_target("company-2")])
+                .is_ok()
+        );
+        assert!(
+            customer_directory_http_router(vec![dir_target("company-1"), dir_target("company-1")])
+                .is_err()
+        );
+        assert!(customer_directory_http_router(vec![dir_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target_without_header() {
+        let multi = state(vec![dir_target("company-1"), dir_target("company-2")]);
+        assert_eq!(
+            target(&multi, &headers(Some("company-2")), "acme")
+                .unwrap()
+                .company_id,
+            "company-2"
+        );
+        let single = state(vec![dir_target("company-1")]);
+        assert_eq!(
+            target(&single, &headers(None), "acme").unwrap().company_id,
+            "company-1"
+        );
+    }
+
+    #[test]
+    fn selection_fails_closed_on_ambiguous_missing_or_explicit_mismatch() {
+        let multi = state(vec![dir_target("company-1"), dir_target("company-2")]);
+        let missing = err(target(&multi, &headers(None), "acme"));
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        let forged = err(target(&multi, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = state(vec![dir_target("company-1")]);
+        let mismatched = err(target(&single, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        let mut duplicate = headers(Some("company-1"));
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        assert_eq!(
+            err(target(&multi, &duplicate, "acme")).kind,
+            FailureKind::InvalidInput
+        );
+        let mut invalid = HeaderMap::new();
+        invalid.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        invalid.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        assert_eq!(
+            err(target(&multi, &invalid, "acme")).kind,
+            FailureKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = state(vec![dir_target("company-1")]);
+        let mut wrong_host = headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(err(target(&known, &wrong_host, "acme")).code, "NOT_FOUND");
+        assert_eq!(
+            err(target(&known, &headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
     }
 }

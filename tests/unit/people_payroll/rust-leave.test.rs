@@ -6,15 +6,17 @@
 //! the composed Organization/Workflow/Files ports are proven by the sibling
 //! integration target.
 use erpx_people_payroll_server::public::leave::{
-    LeaveAccrualDue, LeaveAccrualWrite, LeaveApprovalInstance, LeaveApprovalPort,
+    CreateLeave, DecideCancellation, DecideLeave, LeaveAccrualDue, LeaveAccrualWrite,
+    LeaveApprovalInstance, LeaveApprovalPort,
     LeaveApprovalView, LeaveBalance, LeaveBalanceWrite, LeaveCancelWrite, LeaveCancellationInsert,
     LeaveCancellationWrite, LeaveCommandFuture, LeaveCommandRepository, LeaveDecisionFact,
     LeaveDecisionWrite, LeaveEmployeeInsert, LeaveEvidenceBindRequest, LeaveEvidenceManifest,
     LeaveEvidenceManifestWrite, LeaveEvidencePolicyRule, LeaveInsert, LeaveLedgerEntry,
-    LeaveRequestRow, LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort,
+    LeaveRequestRow, LeaveReservationWrite, LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort,
     LeaveUpdate,
-    NoLeaveApprovalPort, NoLeaveEvidencePort, StoredLeaveReceipt, create_leave, decide_leave,
-    decide_leave_cancellation, run_leave_accruals, save_or_submit_leave, transition_leave,
+    NoLeaveApprovalPort, NoLeaveEvidencePort, SaveLeave, StoredLeaveReceipt, TransitionLeave,
+    create_leave, decide_leave, decide_leave_cancellation, run_leave_accruals, save_or_submit_leave,
+    transition_leave,
 };
 use erpx_people_payroll_server::public::workforce::WorkforceCommandActor;
 use erpx_platform_shared_server::public::{
@@ -124,6 +126,7 @@ struct FakeRepo {
     cancellation_calls: usize,
     manifest_calls: usize,
     balance_calls: usize,
+    reservation_calls: usize,
     accrual_keys: Vec<String>,
 }
 
@@ -289,6 +292,10 @@ impl LeaveCommandRepository for FakeRepo {
         &'a mut self,
         _: &'a str,
         _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
     ) -> LeaveCommandFuture<'a, Option<LeaveEvidencePolicyRule>, Self::Error> {
         Box::pin(async move { Ok(self.rule.clone()) })
     }
@@ -307,6 +314,15 @@ impl LeaveCommandRepository for FakeRepo {
     ) -> LeaveCommandFuture<'a, u64, Self::Error> {
         Box::pin(async move {
             self.balance_calls += 1;
+            Ok(1)
+        })
+    }
+    fn insert_reservation<'a>(
+        &'a mut self,
+        _: &'a LeaveReservationWrite<'a>,
+    ) -> LeaveCommandFuture<'a, u64, Self::Error> {
+        Box::pin(async move {
+            self.reservation_calls += 1;
             Ok(1)
         })
     }
@@ -568,30 +584,32 @@ async fn create_is_idempotent_and_writes_once() {
     let mut route = FakeRoute(LeaveRoute::default());
     let mut approval = FakeApproval::default();
     let mut evidence = FakeEvidence::default();
-    let first = create_leave(
-        &actor(),
-        &create_body(),
-        &key("leave-create-1"),
-        &mut repo,
-        &mut staff,
-        &mut route,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let first = create_leave(CreateLeave {
+        actor: &actor(),
+        raw: &create_body(),
+        key: &key("leave-create-1"),
+        repository: &mut repo,
+        staff: &mut staff,
+        route: &mut route,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        reservation_accounts: &[],
+        now: NOW,
+    })
     .await
     .unwrap();
-    let second = create_leave(
-        &actor(),
-        &create_body(),
-        &key("leave-create-1"),
-        &mut repo,
-        &mut staff,
-        &mut route,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let second = create_leave(CreateLeave {
+        actor: &actor(),
+        raw: &create_body(),
+        key: &key("leave-create-1"),
+        repository: &mut repo,
+        staff: &mut staff,
+        route: &mut route,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        reservation_accounts: &[],
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(first.id, "leave-leave-create-1");
@@ -604,6 +622,7 @@ async fn create_is_idempotent_and_writes_once() {
 #[tokio::test]
 async fn submit_requires_the_requester_and_current_version() {
     let mut repo = FakeRepo::with_row(row());
+    repo.rule = Some(balance_rule(true));
     let mut staff_port = FakeStaff(Some(staff()));
     let mut route = FakeRoute(LeaveRoute {
         steps: vec![LeaveRouteStep {
@@ -620,18 +639,19 @@ async fn submit_requires_the_requester_and_current_version() {
     });
     let mut approval = FakeApproval::default();
     let mut evidence = FakeEvidence::default();
-    let result = save_or_submit_leave(
-        &actor(),
-        "leave-request-1",
-        &draft_body(false),
-        &key("leave-submit-1"),
-        &mut repo,
-        &mut staff_port,
-        &mut route,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let result = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-submit-1"),
+        repository: &mut repo,
+        staff: &mut staff_port,
+        route: &mut route,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        reservation_accounts: &[],
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.state, "pending_approval");
@@ -650,18 +670,19 @@ async fn submit_requires_the_requester_and_current_version() {
         created_by: "other".into(),
         ..row()
     });
-    let error = save_or_submit_leave(
-        &actor(),
-        "leave-request-1",
-        &draft_body(false),
-        &key("leave-submit-2"),
-        &mut foreign,
-        &mut FakeStaff(Some(staff())),
-        &mut FakeRoute(LeaveRoute::default()),
-        &mut FakeApproval::default(),
-        &mut FakeEvidence::default(),
-        NOW,
-    )
+    let error = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-submit-2"),
+        repository: &mut foreign,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "REQUESTER_REQUIRED");
@@ -670,21 +691,128 @@ async fn submit_requires_the_requester_and_current_version() {
         version: 2,
         ..row()
     });
-    let error = save_or_submit_leave(
-        &actor(),
-        "leave-request-1",
-        &draft_body(false),
-        &key("leave-submit-3"),
-        &mut stale,
-        &mut FakeStaff(Some(staff())),
-        &mut FakeRoute(LeaveRoute::default()),
-        &mut FakeApproval::default(),
-        &mut FakeEvidence::default(),
-        NOW,
-    )
+    let error = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-submit-3"),
+        repository: &mut stale,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "LEAVE_CHANGED");
+}
+
+fn balance_rule(allow_negative: bool) -> LeaveEvidencePolicyRule {
+    LeaveEvidencePolicyRule {
+        evidence_min_units: None,
+        evidence_purpose: None,
+        evidence_min_count: 0,
+        evidence_due_stage: "before_final_approval".into(),
+        evidence_grace_days: 0,
+        evidence_note: String::new(),
+        evidence_privacy: "requester_approvers_hr".into(),
+        allow_negative,
+        tracked: true,
+    }
+}
+
+#[tokio::test]
+async fn submit_blocks_insufficient_balance_and_replay_skips_the_guard() {
+    let mut repo = FakeRepo {
+        rule: Some(balance_rule(false)),
+        balance: Some(LeaveBalance {
+            available: 2.0,
+            reserved: 0.0,
+            used: 1.0,
+            accrued: 3.0,
+        }),
+        ..FakeRepo::with_row(row())
+    };
+    let blocked = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-blocked-1"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(blocked.code, "LEAVE_BLOCKED");
+    assert_eq!(blocked.kind, FailureKind::Conflict);
+    assert_eq!(repo.reservation_calls, 0);
+    assert_eq!(repo.ledger.len(), 0);
+    let competing = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-blocked-2"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(competing.code, "LEAVE_BLOCKED");
+    assert_eq!(repo.reservation_calls, 0);
+    repo.rule = Some(balance_rule(true));
+    let submitted = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-allowed-1"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap();
+    assert_eq!(submitted.state, "pending_approval");
+    assert_eq!(repo.reservation_calls, 1);
+    repo.rule = Some(balance_rule(false));
+    repo.balance = Some(LeaveBalance {
+        available: 0.0,
+        reserved: 3.0,
+        used: 1.0,
+        accrued: 3.0,
+    });
+    let replayed = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-allowed-1"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap();
+    assert_eq!(replayed.id, submitted.id);
+    assert_eq!(repo.reservation_calls, 1);
 }
 
 #[tokio::test]
@@ -703,34 +831,34 @@ async fn final_approval_requires_clean_evidence_and_commits_usage() {
         },
         ..FakeEvidence::default()
     };
-    let error = decide_leave(
-        &actor(),
-        "leave-request-1",
-        &decision_body(),
-        &key("leave-approve-1"),
-        true,
-        &mut repo,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let error = decide_leave(DecideLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &decision_body(),
+        key: &key("leave-approve-1"),
+        approve: true,
+        repository: &mut repo,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "LEAVE_EVIDENCE_SCANNING");
 
     let mut repo = FakeRepo::with_row(pending.clone());
     let mut evidence = FakeEvidence::default();
-    let error = decide_leave(
-        &actor(),
-        "leave-request-1",
-        &decision_body(),
-        &key("leave-approve-2"),
-        true,
-        &mut repo,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let error = decide_leave(DecideLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &decision_body(),
+        key: &key("leave-approve-2"),
+        approve: true,
+        repository: &mut repo,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "LEAVE_EVIDENCE_REQUIRED");
@@ -740,17 +868,17 @@ async fn final_approval_requires_clean_evidence_and_commits_usage() {
         available: 1,
         ..FakeEvidence::default()
     };
-    let result = decide_leave(
-        &actor(),
-        "leave-request-1",
-        &decision_body(),
-        &key("leave-approve-3"),
-        true,
-        &mut repo,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let result = decide_leave(DecideLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &decision_body(),
+        key: &key("leave-approve-3"),
+        approve: true,
+        repository: &mut repo,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.state, "approved");
@@ -777,17 +905,17 @@ async fn reject_releases_the_reservation_without_evidence() {
         final_decision: false,
         ..FakeApproval::default()
     };
-    let result = decide_leave(
-        &actor(),
-        "leave-request-1",
-        &decision_body(),
-        &key("leave-reject-1"),
-        false,
-        &mut repo,
-        &mut approval,
-        &mut FakeEvidence::default(),
-        NOW,
-    )
+    let result = decide_leave(DecideLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &decision_body(),
+        key: &key("leave-reject-1"),
+        approve: false,
+        repository: &mut repo,
+        approval: &mut approval,
+        evidence: &mut FakeEvidence::default(),
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.state, "rejected");
@@ -804,17 +932,17 @@ async fn approved_cancellation_opens_review_and_reverses_usage() {
     let mut approval = FakeApproval::default();
     let mut evidence = FakeEvidence::default();
     let body = json!({"action": "cancel", "expectedVersion": 1, "note": "Plans changed"});
-    let result = transition_leave(
-        &actor(),
-        "leave-request-1",
-        &body,
-        &key("leave-cancel-1"),
-        &mut repo,
-        &mut route,
-        &mut approval,
-        &mut evidence,
-        NOW,
-    )
+    let result = transition_leave(TransitionLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &body,
+        key: &key("leave-cancel-1"),
+        repository: &mut repo,
+        route: &mut route,
+        approval: &mut approval,
+        evidence: &mut evidence,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.state, "approved");
@@ -827,16 +955,16 @@ async fn approved_cancellation_opens_review_and_reverses_usage() {
         ..row()
     });
     let mut approval = FakeApproval::default();
-    let result = decide_leave_cancellation(
-        &actor(),
-        "leave-request-1",
-        &decision_body(),
-        &key("leave-cancel-approve-1"),
-        true,
-        &mut repo,
-        &mut approval,
-        NOW,
-    )
+    let result = decide_leave_cancellation(DecideCancellation {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &decision_body(),
+        key: &key("leave-cancel-approve-1"),
+        approve: true,
+        repository: &mut repo,
+        approval: &mut approval,
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.state, "cancelled");
@@ -860,17 +988,17 @@ async fn cancel_of_pending_closes_with_sealed_actor() {
     });
     let mut approval = FakeApproval::default();
     let body = json!({"action": "cancel", "expectedVersion": 1, "note": "Plans changed"});
-    let result = transition_leave(
-        &actor(),
-        "leave-request-1",
-        &body,
-        &key("leave-cancel-pending-1"),
-        &mut repo,
-        &mut FakeRoute(LeaveRoute::default()),
-        &mut approval,
-        &mut FakeEvidence::default(),
-        NOW,
-    )
+    let result = transition_leave(TransitionLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &body,
+        key: &key("leave-cancel-pending-1"),
+        repository: &mut repo,
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut approval,
+        evidence: &mut FakeEvidence::default(),
+        now: NOW,
+    })
     .await
     .unwrap();
     assert_eq!(result.state, "cancelled");
@@ -884,34 +1012,36 @@ async fn default_ports_fail_closed() {
         state: "pending_approval".into(),
         ..row()
     });
-    let error = decide_leave(
-        &actor(),
-        "leave-request-1",
-        &decision_body(),
-        &key("leave-approve-closed"),
-        true,
-        &mut repo,
-        &mut NoLeaveApprovalPort,
-        &mut NoLeaveEvidencePort,
-        NOW,
-    )
+    let error = decide_leave(DecideLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &decision_body(),
+        key: &key("leave-approve-closed"),
+        approve: true,
+        repository: &mut repo,
+        approval: &mut NoLeaveApprovalPort,
+        evidence: &mut NoLeaveEvidencePort,
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
 
     let mut repo = FakeRepo::with_row(row());
-    let error = save_or_submit_leave(
-        &actor(),
-        "leave-request-1",
-        &draft_body(false),
-        &key("leave-submit-closed"),
-        &mut repo,
-        &mut FakeStaff(Some(staff())),
-        &mut FakeRoute(LeaveRoute::default()),
-        &mut NoLeaveApprovalPort,
-        &mut NoLeaveEvidencePort,
-        NOW,
-    )
+    repo.rule = Some(balance_rule(true));
+    let error = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-submit-closed"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut NoLeaveApprovalPort,
+        evidence: &mut NoLeaveEvidencePort,
+        reservation_accounts: &[],
+        now: NOW,
+    })
     .await
     .unwrap_err();
     assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");

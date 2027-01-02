@@ -148,7 +148,7 @@ pub fn configuration_invalid() -> BusinessError {
 
 pub fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -156,7 +156,7 @@ pub fn valid_slug(slug: &str) -> bool {
 
 pub fn valid_id(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= 200
+        && value.chars().count() <= 200
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -174,7 +174,7 @@ pub fn validate_company(company: &str) -> Result<(), BusinessError> {
 /// The legacy statement bound a JSON text array. Validate it strictly so an
 /// arbitrary SQL string can never be expanded by `$2::jsonb`.
 pub fn parse_ids(raw: &str) -> Result<Vec<String>, BusinessError> {
-    if raw.is_empty() || raw.len() > 65_536 {
+    if raw.is_empty() || raw.chars().count() > 65_536 {
         return Err(invalid());
     }
     let values: Value = serde_json::from_str(raw).map_err(|_| invalid())?;

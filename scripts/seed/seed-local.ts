@@ -1,5 +1,5 @@
 import {reservedWorkspaceSlug} from '@erpx/platform-contracts/holding-hosts';
-import type { SqlDatabase, SqlStatement } from "@erpx/platform-runtime-server/adapters/runtime/types";
+import { isTransactionalSqlDatabase, type SqlDatabase, type SqlStatement } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { businessRoles,type BusinessRole } from "@erpx/identity-access-ui/lib/business-roles";
 import { seedWorker } from "./seed-roster";
 import { getLocalProxy } from "../local/fixtures";
@@ -299,7 +299,7 @@ function financeStatements(db: Db, holding: string) {
       ["1100", "Operating cash", "asset", 1, "bank"], ["1200", "Trade receivables", "asset", 1, "receivable"], ["1300", "Inventory", "asset", 1, "none"], ["1500", "Equipment", "asset", 0, "none"],
       ["2100", "Trade payables", "liability", 1, "payable"], ["2200", "Tax payable", "liability", 1, "none"], ["3000", "Retained earnings", "equity", 0, "none"], ["4000", "Product revenue", "revenue", 0, "none"], ["5000", "Cost of sales", "expense", 0, "none"], ["5100", "Operating expenses", "expense", 0, "none"],
     ] as const;
-    statements.push(db.prepare("INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING").bind(chart, company.id, `${company.name} IFRS`, "USD", "IFRS", actor, now, now));
+    statements.push(db.prepare("INSERT INTO finance_charts(id,company_id,name,base_currency,accounting_basis,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET base_currency=excluded.base_currency").bind(chart, company.id, `${company.name} IFRS`, currency, "IFRS", actor, now, now));
     statements.push(db.prepare("INSERT INTO finance_periods(id,company_id,name,start_date,end_date,state,created_at) VALUES(?,?,?,?,?,'open',?) ON CONFLICT DO NOTHING").bind(period, company.id, "September 2026", "2026-09-01", "2026-09-30", now));
     for (const [code, name, category, control, controlKind] of accounts) statements.push(db.prepare("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,is_control,control_kind,currency,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET is_control=excluded.is_control,control_kind=excluded.control_kind,updated_at=excluded.updated_at").bind(`acct-${company.id}-${code}`, chart, company.id, code, name, category, control, controlKind, currency, now, now));
     const revenue = `acct-${company.id}-4000`, expense = `acct-${company.id}-5100`, ar = `acct-${company.id}-1200`, ap = `acct-${company.id}-2100`;
@@ -488,6 +488,45 @@ async function seedEvents(env: SeedEnv, holding: "h001" | "h002") {
   console.log(`[seed:${holding}] ${events.length} outbox events projected`);
 }
 
+async function seedService(db: Db, holding: string) {
+  if (!isTransactionalSqlDatabase(db)) throw new Error("SEED_SERVICE_TRANSACTION_REQUIRED");
+  const actor = holdingActor(holding);
+  const reviewer = holdingReviewer(holding);
+  for (const company of companies.filter((item) => item.holding === holding && ["acme-co", "northstar-co"].includes(item.id))) {
+    for (const packageId of ["service", "service-parts-assets"] as const) {
+      const existingGrant = await db.prepare("SELECT package_id FROM company_package_grants WHERE company_id=? AND package_id=?").bind(company.id, packageId).first();
+      if (existingGrant) continue;
+      const image = { companyId: company.id, packageId, packageVersion: 1, state: "active", startsAt: now - 1000, endsAt: null, version: 1, reason: "Local seed Service purchase visibility.", evidence: "Local seed fixture only; no installed Commercial purchase." };
+      const eventId = `seed-${packageId}-grant-${company.id}`;
+      const requestHash = await digest(JSON.stringify([eventId, image]));
+      await db.transaction(async (tx) => {
+        await tx.prepare("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(image.companyId, image.packageId, image.packageVersion, image.state, image.startsAt, image.endsAt, image.version, image.reason, image.evidence, now).run();
+        await tx.prepare("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) VALUES(?,?,?,?,?,NULL,?::jsonb,?)").bind(eventId, company.id, packageId, actor, requestHash, JSON.stringify(image), now).run();
+      });
+    }
+    const orderId = `service-order-${company.id}-001`;
+    const existingOrder = await db.prepare("SELECT id FROM field_service_orders WHERE id=?").bind(orderId).first();
+    if (existingOrder) continue;
+    const partyCustomer = company.id === "acme-co" ? "party_customer_demo" : `party-${company.id}-customer`;
+    const currency = company.id === "northstar-co" ? "EUR" : "USD";
+    const branch = company.branches[0][0];
+    const agreementId = `service-agreement-${company.id}`;
+    const ticketId = `service-ticket-${company.id}-001`;
+    const issue = `${company.name} scheduled site visit`;
+    const site = `${company.branches[0][1]} customer site`;
+    const scheduledAt = now + 86_400_000;
+    const dueDate = new Date(scheduledAt).toISOString().slice(0, 10);
+    await db.transaction(async (tx) => {
+      await tx.prepare("INSERT INTO finance_parties(id,company_id,kind,code,name,currency,payment_terms_days,credit_limit_minor,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING").bind(partyCustomer, company.id, "customer", company.id === "acme-co" ? "CUS-001" : `CUS-${company.id.toUpperCase()}`, `${company.name} Retail Customer`, currency, 30, 25000000, now, now).run();
+      await tx.prepare("INSERT INTO field_service_agreements(id,company_id,branch_id,customer_id,title,start_date,end_date,currency,visit_rate_minor,status,created_by,reviewed_by,reviewed_at,version,created_at,updated_at) VALUES(?,?,?,?,?,'2026-01-01','2027-12-31',?,10000,'active',?,?,?,2,?,?)").bind(agreementId, company.id, branch, partyCustomer, `${company.name} Field Service agreement`, currency, actor, reviewer, now, now, now).run();
+      await tx.prepare("INSERT INTO field_service_agreement_events(id,agreement_id,version,action,actor_id,reason,status,created_at) VALUES(?,2,'activate',?,?,'active',?)").bind(`${agreementId}-review`, agreementId, reviewer, "Independent seed approval", now).run();
+      await tx.prepare("INSERT INTO support_tickets(id,company_id,branch_id,customer_id,title,issue,owner_id,due_date,created_by,created_at,updated_at,source_kind,service_agreement_id,service_order_id,service_order_version) VALUES(?,?,?,?,?,?,?,?,?,?,?,'field_service',?,?,1)").bind(ticketId, company.id, branch, partyCustomer, `${company.name} field visit`, issue, actor, dueDate, actor, now, now, agreementId, orderId).run();
+      await tx.prepare("INSERT INTO field_service_orders(id,company_id,branch_id,ticket_id,ticket_version,agreement_id,agreement_version,issue,site,technician_id,scheduled_at,status,created_by,created_at,updated_at) VALUES(?,?,?,?,1,?,2,?,?,?,?, 'scheduled',?,?,?)").bind(orderId, company.id, branch, ticketId, agreementId, issue, site, actor, scheduledAt, actor, now, now).run();
+      await tx.prepare("INSERT INTO field_service_order_events(id,order_id,version,action,actor_id,reason,status,technician_id,scheduled_at,details_json,created_at) VALUES(?,1,'create',?,?,?,?,?::jsonb,?)").bind(`service-order-event-${company.id}-001`, orderId, actor, issue, "scheduled", actor, scheduledAt, JSON.stringify({ site }), now).run();
+    });
+  }
+}
+
 async function seedHolding(env: SeedEnv, holding: "h001" | "h002") {
   const db = holding === "h001" ? env.H001_DB : env.H002_DB;
   console.log(`[seed:${holding}] organization and access`);
@@ -505,6 +544,8 @@ async function seedHolding(env: SeedEnv, holding: "h001" | "h002") {
   await seedLocalFinanceJournals(db, companies.filter(company => company.holding === holding), holdingActor(holding), holdingReviewer(holding), now);
   console.log(`[seed:${holding}] social and workflows`);
   await batch(db, socialStatements(db, holding));
+  console.log(`[seed:${holding}] service purchase and visit`);
+  await seedService(db, holding);
   console.log(`[seed:${holding}] private files`);
   await seedFiles(env, holding, db);
   await seedHomeImagePost(env, holding, db);
@@ -514,7 +555,7 @@ async function seedHolding(env: SeedEnv, holding: "h001" | "h002") {
 async function verify(env: SeedEnv) {
   const output: Record<string, Record<string, number>> = {};
   for (const [id, db] of [["h001", env.H001_DB], ["h002", env.H002_DB]] as const) {
-    const tables = ["organization_nodes", "employees", "leave_requests", "workspace_records", "hr_people", "hr_engagements", "hr_payroll_runs", "hr_payroll_items", "finance_journals", "finance_invoices", "finance_payments", "finance_bank_transactions", "social_posts", "social_stories", "attachments", "hr_payment_batches"];
+    const tables = ["organization_nodes", "employees", "leave_requests", "workspace_records", "hr_people", "hr_engagements", "hr_payroll_runs", "hr_payroll_items", "finance_journals", "finance_invoices", "finance_payments", "finance_bank_transactions", "social_posts", "social_stories", "attachments", "hr_payment_batches", "company_package_grants", "field_service_orders", "field_service_agreements"];
     output[id] = {};
     for (const table of tables) output[id][table] = Number((await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${table === "workspace_records" ? "id LIKE ?" : table === "organization_nodes" ? "id LIKE ? OR id IN ('acme-co','beacon-co','northstar-co')" : "1=1"}`).bind(...(table === "workspace_records" ? [`seed-${id}-%`] : table === "organization_nodes" ? [`%`] : [])).first<{ count: number }>())?.count ?? 0);
     const bad = await db.prepare("SELECT COUNT(*) AS count FROM finance_journals j JOIN finance_journal_lines l ON l.journal_id=j.id WHERE j.status IN ('posted','reversed') GROUP BY j.id HAVING SUM(l.base_debit_minor) != SUM(l.base_credit_minor)").all();
@@ -523,11 +564,13 @@ async function verify(env: SeedEnv) {
   console.log(JSON.stringify(output, null, 2));
 }
 
+const seedHoldingFilter = process.env.ERPX_SEED_HOLDING;
+if (seedHoldingFilter !== undefined && seedHoldingFilter !== "h001" && seedHoldingFilter !== "h002") throw new Error("SEED_HOLDING_INVALID");
 const platform = await getLocalProxy({ configPath: "wrangler.jsonc", persist: true, remoteBindings: false });
 try {
-  await seedControl(platform.env.CONTROL_DB);
-  await seedHolding(platform.env, "h001");
-  await seedHolding(platform.env, "h002");
+  if (seedHoldingFilter !== "h002") await seedControl(platform.env.CONTROL_DB);
+  if (seedHoldingFilter === undefined || seedHoldingFilter === "h001") await seedHolding(platform.env, "h001");
+  if (seedHoldingFilter === undefined || seedHoldingFilter === "h002") await seedHolding(platform.env, "h002");
   await verify(platform.env);
   console.log("Local ERPX rich seed reconciled. Existing rows and objects were preserved.");
 } finally {

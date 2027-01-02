@@ -3,11 +3,8 @@
 //! No SQL, HTTP or authority resolution lives here. The owner port executes
 //! the retained SQL on one caller-owned Holding transaction; this layer only
 //! validates command facts and composes the exact browser wire value.
-use crate::adapters::work_capability_probes::InventoryPreparation;
-use crate::adapters::work_navigation_read::NativeWorkNavigationRequest;
 use crate::domain::navigation_wire::canonical_envelope;
 use crate::domain::work_navigation_wire::navigation_snapshot_json;
-use erpx_identity_access_server::public::effective_authority::AuthorizedWorkContext;
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use serde_json::Value;
 use std::future::Future;
@@ -43,12 +40,29 @@ pub struct NavigationQuery {
     pub now: TimestampMillis,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NavigationInventory {
+    pub can_prepare_counts: bool,
+    pub can_prepare_transfers: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NavigationRequest {
+    pub beta: bool,
+    pub inventory: NavigationInventory,
+    pub expense_available: bool,
+    pub unavailable_owner_facts: &'static [&'static str],
+    pub home_unread: i64,
+    pub include_attention: bool,
+    pub routing_attention: bool,
+}
+
 /// Owner facts the composition gate must supply; they are never invented here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NavigationFacts<'a> {
     pub workspace_base: &'a str,
     pub beta: bool,
-    pub inventory: InventoryPreparation,
+    pub inventory: NavigationInventory,
     pub expense_available: bool,
     /// Owner facts without a wired native port; never filled with placeholders.
     pub unavailable_owner_facts: &'static [&'static str],
@@ -67,13 +81,13 @@ impl MarkHomeReadCommand {
     /// Validate the key used to admit one cursor update per workspace and user.
     pub fn validate(&self) -> Result<(), BusinessError> {
         let key = &self.idempotency_key;
-        if !(8..=180).contains(&key.len())
+        if !(8..=180).contains(&key.chars().count())
             || !key.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'-')
             })
             || self.read_through <= 0
             || self.workspace_base.is_empty()
-            || self.workspace_base.len() > 120
+            || self.workspace_base.chars().count() > 120
         {
             return Err(invalid());
         }
@@ -83,19 +97,20 @@ impl MarkHomeReadCommand {
 
 /// Owner SQL port. Both methods run on the same caller-held transaction.
 pub trait WorkNavigationPort {
+    type Context;
     type Error: From<BusinessError> + Send;
 
     fn unread_home<'a>(
         &'a mut self,
-        current: &'a AuthorizedWorkContext,
+        current: &'a Self::Context,
         workspace_base: &'a str,
         now: i64,
     ) -> impl Future<Output = Result<i64, Self::Error>> + Send + 'a;
 
     fn snapshot<'a>(
         &'a mut self,
-        current: &'a AuthorizedWorkContext,
-        request: NativeWorkNavigationRequest,
+        current: &'a Self::Context,
+        request: NavigationRequest,
         now: TimestampMillis,
     ) -> impl Future<
         Output = Result<crate::domain::work_navigation::WorkNavigationFact, Self::Error>,
@@ -104,7 +119,7 @@ pub trait WorkNavigationPort {
 
     fn mark_home_read<'a>(
         &'a mut self,
-        current: &'a AuthorizedWorkContext,
+        current: &'a Self::Context,
         command: &'a MarkHomeReadCommand,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'a;
 }
@@ -113,7 +128,7 @@ pub trait WorkNavigationPort {
 pub async fn read_navigation<P: WorkNavigationPort>(
     port: &mut P,
     query: NavigationQuery,
-    current: &AuthorizedWorkContext,
+    current: &P::Context,
     facts: NavigationFacts<'_>,
 ) -> Result<Value, P::Error> {
     let home_unread = port
@@ -122,7 +137,7 @@ pub async fn read_navigation<P: WorkNavigationPort>(
     let snapshot = port
         .snapshot(
             current,
-            NativeWorkNavigationRequest {
+            NavigationRequest {
                 beta: facts.beta,
                 inventory: facts.inventory,
                 expense_available: facts.expense_available,
@@ -145,7 +160,7 @@ pub async fn read_navigation<P: WorkNavigationPort>(
 pub async fn mark_home_read<P: WorkNavigationPort>(
     port: &mut P,
     command: &MarkHomeReadCommand,
-    current: &AuthorizedWorkContext,
+    current: &P::Context,
     now: TimestampMillis,
 ) -> Result<Value, P::Error> {
     command.validate().map_err(P::Error::from)?;

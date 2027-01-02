@@ -9,6 +9,7 @@
 //! `supplierInvoicePolicy` payload without inventing fields.
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, TimestampMillis};
 use serde::Serialize;
+use std::cmp::Reverse;
 
 /// Current Company policy row, already joined to the active HR person name.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -176,7 +177,7 @@ pub fn project_policy(
             .iter()
             .map(|row| event(row, company.as_str()))
             .collect::<Result<Vec<_>, _>>()?;
-        projected.sort_by(|left, right| right.version.cmp(&left.version));
+        projected.sort_by_key(|row| Reverse(row.version));
         projected
     } else {
         Vec::new()

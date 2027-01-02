@@ -21,9 +21,8 @@ use crate::domain::messaging_room_policy::{
     MessagingRoomActor, MessagingRoomFacts, MessagingRoomScope, Operation, messaging_room_scope,
     target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the Messaging room read, mirroring the
 /// TypeScript `messagingRoom(actor, id)` inputs the Files branch
@@ -54,12 +53,14 @@ pub fn messaging_room_query(actor: &MessagingRoomActor, target_id: &str) -> Mess
 /// refusals) unchanged. There is no missing-row/`None` outcome: the
 /// owner fn throws instead of returning null, and the port mirrors
 /// that.
-pub trait MessagingRoomFactsPort: Sync {
+pub type MessagingRoomFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait MessagingRoomFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_messaging_room<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a MessagingRoomQuery,
-    ) -> PgWorkFuture<'a, MessagingRoomFacts, BusinessError>;
+    ) -> MessagingRoomFactsReadFuture<'a, MessagingRoomFacts, E>;
 }
 
 /// Authorize one messaging-room attachment target, mirroring the
@@ -69,22 +70,23 @@ pub trait MessagingRoomFactsPort: Sync {
 /// the next branch. Otherwise the owner access read runs first and
 /// its denials propagate unchanged; on allow the proven row
 /// projects onto the Files scope.
-pub async fn authorize_messaging_room_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_messaging_room_attachment_target<E, F>(
+    facts: &mut F,
     actor: &MessagingRoomActor,
     target_type: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<MessagingRoomScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<MessagingRoomScope>, E>
 where
-    F: MessagingRoomFactsPort,
+    E: From<BusinessError>,
+    F: MessagingRoomFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let query = messaging_room_query(actor, target_id);
-    let row = facts.read_messaging_room(c, &query).await?;
+    let row = facts.read_messaging_room(&query).await?;
     Ok(Some(messaging_room_scope(operation, &row)))
 }
 

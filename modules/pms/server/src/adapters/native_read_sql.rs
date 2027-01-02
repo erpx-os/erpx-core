@@ -845,9 +845,7 @@ const SQL_PMS_CHOICES: &str = r#"WITH matched AS (
   SELECT id FROM pms_records WHERE property_id=? AND kind=? 
   AND (?='' OR position(lower(?) in lower(concat_ws(' ',data_json::jsonb->>'name',data_json::jsonb->>'email',id)))>0)
   ORDER BY data_json::jsonb->>'name',id LIMIT 50
- ) SELECT id,kind,version,updated_at,
- CASE WHEN kind='guest' THEN jsonb_build_object('name',data_json::jsonb->>'name','email',COALESCE(data_json::jsonb->>'email',''),'phone','')
- ELSE jsonb_build_object('name',data_json::jsonb->>'name','kind','group','state','active') END::text data_json
+ ) SELECT id,kind,version,updated_at,data_json
  FROM pms_records WHERE property_id=? AND kind=? 
  AND (id IN (SELECT id FROM matched) OR id=?) ORDER BY data_json::jsonb->>'name',id"#;
 const READ_PMS_CHOICES: NativeReadStatement = NativeReadStatement {
@@ -859,9 +857,7 @@ const SQL_PMS_CHOICES_BLOCK: &str = r#"WITH matched AS (
   SELECT id FROM pms_records WHERE property_id=? AND kind=? AND data_json::jsonb->>'kind'='group' AND data_json::jsonb->>'state'='active' AND COALESCE(data_json::jsonb->>'bookingChangeId','')=''
   AND (?='' OR position(lower(?) in lower(concat_ws(' ',data_json::jsonb->>'name',data_json::jsonb->>'email',id)))>0)
   ORDER BY data_json::jsonb->>'name',id LIMIT 50
- ) SELECT id,kind,version,updated_at,
- CASE WHEN kind='guest' THEN jsonb_build_object('name',data_json::jsonb->>'name','email',COALESCE(data_json::jsonb->>'email',''),'phone','')
- ELSE jsonb_build_object('name',data_json::jsonb->>'name','kind','group','state','active') END::text data_json
+ ) SELECT id,kind,version,updated_at,data_json
  FROM pms_records WHERE property_id=? AND kind=? AND data_json::jsonb->>'kind'='group' AND data_json::jsonb->>'state'='active' AND COALESCE(data_json::jsonb->>'bookingChangeId','')=''
  AND (id IN (SELECT id FROM matched) OR id=?) ORDER BY data_json::jsonb->>'name',id"#;
 const READ_PMS_CHOICES_BLOCK: NativeReadStatement = NativeReadStatement {
@@ -1408,11 +1404,17 @@ pub const PMS_LOCK_PROVIDER_ASSIGNMENT: &str = "pms_lock_provider_assignment";
 pub const PMS_LOCK_SCHEDULED_FEATURE_SOURCES: &str = "pms_lock_scheduled_feature_sources";
 pub const PMS_LOCK_PACKAGE_OBLIGATION_SOURCES: &str = "pms_lock_package_obligation_sources";
 pub const PMS_LOCK_FEATURE_ROLLOUT: &str = "pms_lock_feature_rollout";
+#[cfg(test)]
 pub const PMS_LOCK_ATTACHMENT_READ_SOURCES: &str = "pms_lock_attachment_read_sources";
+#[cfg(test)]
 pub const PMS_LOCK_CRM_HOTEL_SOURCES: &str = "pms_lock_crm_hotel_sources";
+#[cfg(test)]
 pub const PMS_LOCK_SOCIAL_SOURCES: &str = "pms_lock_social_sources";
+#[cfg(test)]
 pub const PMS_LOCK_SOCIAL_ATTACHMENT_SOURCES: &str = "pms_lock_social_attachment_sources";
+#[cfg(test)]
 pub const PMS_LOCK_FINANCE_RECORD_SOURCES: &str = "pms_lock_finance_record_sources";
+#[cfg(test)]
 pub const PMS_LOCK_CRM_ATTACHMENT_SOURCES: &str = "pms_lock_crm_attachment_sources";
 
 const SQL_LOCK_STRIPE_PAYMENT_BY_ID: &str =
@@ -1560,6 +1562,7 @@ fn contract_locks() -> &'static [NativeLockStatement] {
 }
 
 /// Whether a kind is an allow-listed fixed lock statement.
+#[cfg(test)]
 pub fn is_lock(kind: &str) -> bool {
     lock_statement(kind).is_some()
 }
@@ -1621,18 +1624,23 @@ const GUARDS: &[NativeGuardStatement] = &[
 /// Administration-owned release/engineering fragments arrive as typed
 /// fill values. The render helpers below pin these bytes to the Rust
 /// port in `feature_availability.rs`.
+#[cfg(test)]
 pub const PMS_SCHEDULED_FEATURE_EXISTS: &str = "EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND {active})";
+#[cfg(test)]
 pub const PMS_SCHEDULED_FEATURE_ENG_WRAP: &str = "(SELECT ({accepted} OR {engineering}) FROM (SELECT {company}::text company_id) engineering_subject)";
+#[cfg(test)]
 pub const PMS_SCHEDULED_ACTIVE_ROLLOUT: &str = "(CASE WHEN {alias}.module_id='legal' THEN {alias}.rollout_state IN ('pilot','available') AND {legal} ELSE ({alias}.rollout_state='pilot' OR ({alias}.rollout_state='available' AND {prod})) END)";
 
 /// Fill one bundled scheduled-feature fragment slot. Single-pass per slot:
 /// callers fill in fragment order (active/accepted/engineering last) so a
 /// fill value is never re-scanned for slots.
+#[cfg(test)]
 fn fill_scheduled_slot(template: &str, slot: &str, value: &str) -> String {
     template.replace(&format!("{{{slot}}}"), value)
 }
 
 /// Render the plain rollout EXISTS fragment from the bundled contract.
+#[cfg(test)]
 pub fn render_scheduled_feature_exists(company: &str, module: &str, active: &str) -> String {
     let filled = fill_scheduled_slot(PMS_SCHEDULED_FEATURE_EXISTS, "company", company);
     let filled = fill_scheduled_slot(&filled, "module", module);
@@ -1640,6 +1648,7 @@ pub fn render_scheduled_feature_exists(company: &str, module: &str, active: &str
 }
 
 /// Render the engineering-subject wrapper fragment from the bundled contract.
+#[cfg(test)]
 pub fn render_scheduled_feature_eng_wrap(
     company: &str,
     accepted: &str,
@@ -1651,6 +1660,7 @@ pub fn render_scheduled_feature_eng_wrap(
 }
 
 /// Render the active-rollout CASE fragment from the bundled contract.
+#[cfg(test)]
 pub fn render_scheduled_active_rollout(alias: &str, legal: &str, prod: &str) -> String {
     let filled = fill_scheduled_slot(PMS_SCHEDULED_ACTIVE_ROLLOUT, "legal", legal);
     let filled = fill_scheduled_slot(&filled, "prod", prod);
@@ -2532,6 +2542,7 @@ const READS: &[NativeReadStatement] = &[
 ];
 
 /// Whether a kind is an allow-listed owner read (never a write command).
+#[cfg(test)]
 pub fn is_read(kind: &str) -> bool {
     read_statement(kind).is_some() || crate::adapters::native_read_dynamic::is_dynamic_read(kind)
 }
@@ -2541,7 +2552,55 @@ pub fn read_statement(kind: &str) -> Option<&'static NativeReadStatement> {
     READS.iter().find(|statement| statement.kind == kind)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PmsReadMode {
+    LegacyShared,
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PmsForeignOwner {
+    Finance,
+    Inventory,
+    Marketing,
+}
+
+pub fn foreign_owner(kind: &str) -> Option<PmsForeignOwner> {
+    match kind {
+        PMS_RD_COMMAND_INVENTORY_LEDGER => Some(PmsForeignOwner::Inventory),
+        PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_CURSOR
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY_CURSOR
+        | PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_READ => {
+            Some(PmsForeignOwner::Finance)
+        }
+        PMS_RD_COMMAND_FX_RATE | PMS_RD_COMMAND_MONEY_SNAPSHOT => {
+            Some(PmsForeignOwner::Finance)
+        }
+        PMS_RD_COMMAND_MARKETING_CAMPAIGN => Some(PmsForeignOwner::Marketing),
+        _ => None,
+    }
+}
+
+pub fn read_statement_for_mode(
+    kind: &str,
+    mode: PmsReadMode,
+) -> Option<&'static NativeReadStatement> {
+    match mode {
+        PmsReadMode::LegacyShared => read_statement(kind),
+        PmsReadMode::Split => {
+            if foreign_owner(kind).is_some() {
+                None
+            } else {
+                read_statement(kind)
+            }
+        }
+    }
+}
+
 /// Whether a kind is an allow-listed caller-unit guard condition.
+#[cfg(test)]
 pub fn is_guard(kind: &str) -> bool {
     guard_statement(kind).is_some()
 }
@@ -2552,6 +2611,7 @@ pub fn guard_statement(kind: &str) -> Option<&'static NativeGuardStatement> {
 }
 
 /// Whether a kind is an allow-listed caller-unit write (never a read).
+#[cfg(test)]
 pub fn is_write(kind: &str) -> bool {
     write_statement(kind).is_some()
 }
@@ -2578,6 +2638,69 @@ mod tests {
         assert!(is_read(PMS_RD_INVENTORY_COMMAND));
         assert!(!is_read("pms_stmt_1"));
         assert!(read_statement("not_a_native_read").is_none());
+    }
+
+    #[test]
+    fn split_mode_blocks_foreign_reads_and_legacy_keeps_exact_sql() {
+        let inventory = [
+            PMS_RD_COMMAND_INVENTORY_LEDGER,
+        ];
+        let finance = [
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_CURSOR,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_SEARCH_QUERY_CURSOR,
+            PMS_RD_EXEC_EVIDENCE_HOTEL_GUEST_ACCOUNT_BALANCE_READ,
+        ];
+        for kind in inventory {
+            assert_eq!(foreign_owner(kind), Some(PmsForeignOwner::Inventory));
+            let legacy = read_statement_for_mode(kind, PmsReadMode::LegacyShared)
+                .expect("legacy inventory ledger read");
+            assert!(legacy.sql.contains("inventory_ledger"), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_none(), "{kind}");
+        }
+        for kind in finance {
+            assert_eq!(foreign_owner(kind), Some(PmsForeignOwner::Finance));
+            let legacy = read_statement_for_mode(kind, PmsReadMode::LegacyShared)
+                .expect("legacy guest account balance read");
+            assert!(legacy.sql.contains("finance_journals"), "{kind}");
+            assert!(legacy.sql.contains("finance_journal_lines"), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_none(), "{kind}");
+        }
+        for (kind, table, owner) in [
+            (
+                PMS_RD_COMMAND_FX_RATE,
+                "company_fx_rates",
+                PmsForeignOwner::Finance,
+            ),
+            (
+                PMS_RD_COMMAND_MARKETING_CAMPAIGN,
+                "marketing_campaigns",
+                PmsForeignOwner::Marketing,
+            ),
+            (
+                PMS_RD_COMMAND_MONEY_SNAPSHOT,
+                "money_transaction_snapshots",
+                PmsForeignOwner::Finance,
+            ),
+        ] {
+            assert_eq!(foreign_owner(kind), Some(owner), "{kind}");
+            let legacy = read_statement_for_mode(kind, PmsReadMode::LegacyShared)
+                .expect("legacy foreign read");
+            assert!(legacy.sql.contains(table), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_none(), "{kind}");
+        }
+        for kind in [
+            PMS_RD_INVENTORY_COMMAND,
+            PMS_RD_SECTION_RELATED_RECORDS,
+            PMS_RD_BOOKING_CHANGE,
+        ] {
+            assert_eq!(foreign_owner(kind), None, "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::Split).is_some(), "{kind}");
+            assert!(read_statement_for_mode(kind, PmsReadMode::LegacyShared).is_some(), "{kind}");
+        }
+        assert!(read_statement_for_mode("pms_rd_unknown", PmsReadMode::Split).is_none());
+        assert!(read_statement_for_mode("pms_rd_unknown", PmsReadMode::LegacyShared).is_none());
     }
 
     #[test]
@@ -3697,7 +3820,7 @@ ORDER BY id"
     }
 
     #[test]
-    fn record_detail_and_choices_reads_match_retired_typescript_templates() {
+    fn record_detail_and_choices_reads_return_full_records() {
         let detail = read_statement(PMS_RD_RECORD_DETAIL).expect("record detail read");
         let choices = read_statement(PMS_RD_PMS_CHOICES).expect("choices read");
         let block = read_statement(PMS_RD_PMS_CHOICES_BLOCK).expect("block choices read");
@@ -3716,6 +3839,14 @@ ORDER BY id"
         assert_eq!(block.bind_count, 7);
         assert_eq!(block.sql.matches('?').count(), 7);
         assert!(block.sql.contains("AND data_json::jsonb->>'kind'='group' AND data_json::jsonb->>'state'='active' AND COALESCE(data_json::jsonb->>'bookingChangeId','')=''"));
+        for read in [&choices, &block] {
+            assert!(
+                read.sql.contains("SELECT id,kind,version,updated_at,data_json"),
+                "{}",
+                read.kind
+            );
+            assert!(!read.sql.contains("jsonb_build_object"), "{}", read.kind);
+        }
         for read in [detail, choices, block] {
             let upper = read.sql.to_ascii_uppercase();
             assert!(upper.starts_with("WITH "));

@@ -53,11 +53,12 @@ pub struct CustomerNotesHttpTarget {
     pub host: String,
     pub holding_slug: String,
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn CustomerNotesHttpBackend>,
 }
 
 struct CustomerNotesHttpState {
-    targets: BTreeMap<(String, String), CustomerNotesHttpTarget>,
+    targets: BTreeMap<(String, String, String), CustomerNotesHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -101,7 +102,7 @@ fn valid_origin(origin: &str) -> bool {
                 .bytes()
                 .any(|byte| matches!(byte, b'/' | b'?' | b'#' | b'@' | b':'))
             && port.is_none_or(|port| {
-                (1..=5).contains(&port.len())
+                (1..=5).contains(&port.chars().count())
                     && port.bytes().all(|byte| byte.is_ascii_digit())
                     && port.parse::<u16>().is_ok_and(|value| value > 0)
             })
@@ -109,13 +110,13 @@ fn valid_origin(origin: &str) -> bool {
 }
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
-        && slug.len() <= 128
+        && slug.chars().count() <= 128
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 fn valid_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+    !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
 fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, BusinessError> {
     let mut values = headers.get_all(name).iter();
@@ -168,11 +169,43 @@ fn target<'a>(
     headers: &HeaderMap,
     slug: &str,
 ) -> Result<&'a CustomerNotesHttpTarget, BusinessError> {
-    let host = unique_header(headers, header::HOST)?.ok_or_else(missing)?;
-    state
+    let host = unique_header(headers, header::HOST)?
+        .filter(|value| !value.is_empty())
+        .ok_or_else(missing)?;
+    let requested = unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    if let Some(company) = requested {
+        if let Some(target) = state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+        {
+            return Ok(target);
+        }
+        if state
+            .targets
+            .keys()
+            .any(|(h, s, _)| h == host && s == slug)
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ));
+        }
+        return Err(missing());
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
+    }
+    Ok(target)
 }
 fn require_origin(
     target: &CustomerNotesHttpTarget,
@@ -198,7 +231,7 @@ async fn read(
     let result: Result<CustomerNotesView, BusinessError> = async move {
         let target = target(&state, &headers, &slug)?;
         require_origin(target, &headers, false)?;
-        if query.len() > QUERY_LIMIT {
+        if query.chars().count() > QUERY_LIMIT {
             return Err(malformed());
         }
         let mut customer_id = None;
@@ -256,7 +289,7 @@ async fn command(
         require_origin(target, &headers, true)?;
         let key = unique_header(&headers, HeaderName::from_static("idempotency-key"))?
             .ok_or_else(key_required)?;
-        if key.len() < 8 || key.len() > KEY_LIMIT || key.chars().any(char::is_control) {
+        if key.chars().count() < 8 || key.chars().count() > KEY_LIMIT || key.chars().any(char::is_control) {
             return Err(key_required());
         }
         if unique_header(&headers, header::CONTENT_TYPE)?
@@ -328,8 +361,16 @@ pub fn customer_notes_http_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
+            || target.company_id.is_empty()
             || map
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -341,4 +382,144 @@ pub fn customer_notes_http_router(
             get(read).post(command),
         )
         .with_state(Arc::new(CustomerNotesHttpState { targets: map })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe;
+
+    impl CustomerNotesHttpBackend for Probe {
+        fn read<'a>(
+            &'a self,
+            _request: CustomerNotesHttpReadRequest<'a>,
+        ) -> CustomerNotesHttpFuture<'a, CustomerNotesView> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn command<'a>(
+            &'a self,
+            _request: CustomerNotesHttpCommandRequest<'a>,
+        ) -> CustomerNotesHttpFuture<'a, CustomerNoteCommandResult> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    fn note_target(company_id: &str) -> CustomerNotesHttpTarget {
+        CustomerNotesHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    fn state(targets: Vec<CustomerNotesHttpTarget>) -> CustomerNotesHttpState {
+        CustomerNotesHttpState {
+            targets: targets
+                .into_iter()
+                .map(|target| {
+                    (
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn err(result: Result<&CustomerNotesHttpTarget, BusinessError>) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(customer_notes_http_router(vec![note_target("company-1")]).is_ok());
+        assert!(
+            customer_notes_http_router(vec![note_target("company-1"), note_target("company-2")])
+                .is_ok()
+        );
+        assert!(
+            customer_notes_http_router(vec![note_target("company-1"), note_target("company-1")])
+                .is_err()
+        );
+        assert!(customer_notes_http_router(vec![note_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target() {
+        let multi = state(vec![note_target("company-1"), note_target("company-2")]);
+        assert_eq!(
+            target(&multi, &headers(Some("company-2")), "acme")
+                .unwrap()
+                .company_id,
+            "company-2"
+        );
+        let single = state(vec![note_target("company-1")]);
+        assert_eq!(
+            target(&single, &headers(None), "acme").unwrap().company_id,
+            "company-1"
+        );
+    }
+
+    #[test]
+    fn selection_fails_closed_on_explicit_mismatch_or_missing_multi_company() {
+        let multi = state(vec![note_target("company-1"), note_target("company-2")]);
+        let missing_company = err(target(&multi, &headers(None), "acme"));
+        assert_eq!(missing_company.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing_company.kind, FailureKind::Conflict);
+        let forged = err(target(&multi, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = state(vec![note_target("company-1")]);
+        let mismatched = err(target(&single, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        let mut duplicate = headers(Some("company-1"));
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        assert_eq!(
+            err(target(&multi, &duplicate, "acme")).kind,
+            FailureKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = state(vec![note_target("company-1")]);
+        let mut wrong_host = headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(err(target(&known, &wrong_host, "acme")).code, "NOT_FOUND");
+        assert_eq!(
+            err(target(&known, &headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
+        assert_eq!(err(target(&known, &headers(None), "unknown")).code, "NOT_FOUND");
+    }
 }
