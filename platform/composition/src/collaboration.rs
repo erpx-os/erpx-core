@@ -3811,6 +3811,12 @@ type InboxAppFuture<'a, T> = std::pin::Pin<
 /// owner2) statement for statement on the caller's connection.
 struct InboxAudience;
 
+#[cfg(feature = "private-development-api")]
+pub fn development_inbox_audience()
+-> Arc<dyn erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate> {
+    Arc::new(InboxAudience)
+}
+
 impl erpx_collaboration_server::public::inbox_post_http::InboxAudienceDelegate for InboxAudience {
     fn broadcast_permission<'a>(
         &'a self,
