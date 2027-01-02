@@ -35,7 +35,6 @@ pub mod native_command_http;
 pub mod native_command_postgres;
 pub mod native_command_sql;
 pub mod native_guard_sql;
-pub mod native_lane_29;
 pub mod native_lock_sql;
 pub mod native_read_access_sql;
 pub mod native_read_analytics_sql;

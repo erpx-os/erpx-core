@@ -25,7 +25,6 @@ pub mod rfq_target_source;
 pub mod rfq_request_status;
 pub mod rfq_transition_normalization;
 pub mod rfq_request_allocations;
-pub mod native_lane_27;
 pub mod native_r3_supplier_bill_workspace;
 pub mod native_r3_rfq;
 pub mod procurement_work;

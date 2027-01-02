@@ -28,4 +28,3 @@ pub mod attachment_descriptor;
 
 pub mod portal_commerce_locks;
 
-pub mod native_lane_34;

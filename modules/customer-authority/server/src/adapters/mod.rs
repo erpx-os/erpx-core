@@ -34,5 +34,4 @@ pub mod sales_review_counts_postgres;
 
 pub(crate) mod customer_authority_wave3_http;
 pub(crate) mod customer_authority_wave3_postgres;
-pub mod native_lane_35;
 pub(crate) mod portal_commerce_locks;
