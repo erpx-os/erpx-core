@@ -10,6 +10,7 @@ pub(crate) mod leave_gate;
 pub(crate) mod native_command;
 pub(crate) mod native_r3_people_evaluation;
 pub mod native_r3_people_hr_settings;
+pub(crate) mod payroll_calculate;
 pub(crate) mod payroll_run;
 pub(crate) mod payroll_summary;
 pub(crate) mod roster_position_exit;

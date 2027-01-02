@@ -10,7 +10,7 @@ use crate::application::quality::{QualityInspection, QualityMeasurement};
 use crate::application::quality_commands::{
     QualityDispositionCommand, QualityHoldCommand, QualityHoldReceipt, QualityInspectionCommand,
     QualityInspectionReceipt, QualityReleaseCommand, QualityReleaseReceipt, QualitySpecAction,
-    QualitySpecActionCommand, QualitySpecCommand, QualitySpecMetricInput, QualitySpecReceipt,
+    QualitySpecActionCommand, QualitySpecReceipt,
 };
 use crate::domain::quality::QualityMetric;
 use crate::domain::quality::{
@@ -25,21 +25,23 @@ use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind,
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, PgConnection, Row};
 
+pub use super::quality_spec_save::{PreparedQualitySpecSave, prepare_quality_spec_save};
+
 type Error = PgTransactionError<BusinessError>;
 
-const MAX_SPEC_METRICS: usize = 50;
+pub(super) const MAX_SPEC_METRICS: usize = 50;
 const MAX_INSPECTION_MEASUREMENTS: usize = 100;
 const MAX_INSPECTION_ATTACHMENTS: usize = 10;
 
-fn invalid(code: &'static str, message: &'static str) -> BusinessError {
+pub(super) fn invalid(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::invalid(code, message)
 }
 
-fn conflict(code: &'static str, message: &'static str) -> BusinessError {
+pub(super) fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
 }
 
-fn spec_not_found() -> BusinessError {
+pub(super) fn spec_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
         "QUALITY_SPEC_NOT_FOUND",
@@ -47,14 +49,14 @@ fn spec_not_found() -> BusinessError {
     )
 }
 
-fn version_required() -> BusinessError {
+pub(super) fn version_required() -> BusinessError {
     invalid(
         "VERSION_REQUIRED",
         "Refresh the draft specification before editing.",
     )
 }
 
-fn spec_changed() -> BusinessError {
+pub(super) fn spec_changed() -> BusinessError {
     conflict(
         "QUALITY_SPEC_CHANGED",
         "The specification changed. Reload and review before submitting.",
@@ -170,7 +172,7 @@ pub async fn lock_quality_command_sources(c: &mut PgConnection) -> Result<(), Er
     Ok(())
 }
 
-async fn require_quality_command_locks(c: &mut PgConnection) -> Result<(), Error> {
+pub(super) async fn require_quality_command_locks(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     let held: bool = sqlx::query_scalar("SELECT count(DISTINCT relation)=6 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='relation' AND granted AND mode IN ('ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock') AND relation IN ('inventory_quality_specs'::regclass,'inventory_quality_spec_metrics'::regclass,'inventory_quality_holds'::regclass,'inventory_quality_inspections'::regclass,'inventory_quality_measurements'::regclass,'inventory_quality_inspection_attachments'::regclass)")
         .fetch_one(&mut *c)
@@ -197,7 +199,7 @@ pub struct QualitySpecRecord {
     pub activated_at: Option<i64>,
 }
 
-async fn read_spec_record(
+pub(super) async fn read_spec_record(
     c: &mut PgConnection,
     company: &CompanyId,
     id: &str,
@@ -266,212 +268,12 @@ async fn read_active_spec(
     .transpose()
 }
 
-async fn spec_metrics(
+pub(super) async fn spec_metrics(
     c: &mut PgConnection,
     company: &CompanyId,
     spec_id: &str,
 ) -> Result<Vec<QualityMetric>, Error> {
     read_specification_metrics(c, company.as_str(), Some(spec_id)).await
-}
-
-fn expected_metrics(command: &QualitySpecCommand, record: &RecordId) -> Vec<QualityMetric> {
-    command
-        .input
-        .metrics
-        .iter()
-        .enumerate()
-        .map(
-            |(index, metric): (usize, &QualitySpecMetricInput)| QualityMetric {
-                id: format!("{}-metric-{}", record.as_str(), index),
-                spec_id: Some(record.as_str().to_owned()),
-                code: metric.code.clone(),
-                label: metric.label.clone(),
-                unit: metric.unit.clone(),
-                minimum: metric.minimum.clone(),
-                maximum: metric.maximum.clone(),
-                ordinal: index as i64,
-            },
-        )
-        .collect()
-}
-
-/// Prepare a draft insert/update against the current scoped row.
-pub struct PreparedQualitySpecSave {
-    unit: Unit,
-    company: CompanyId,
-    source: Option<QualitySpecRecord>,
-    pre_metrics: Vec<QualityMetric>,
-    expected: QualitySpecRecord,
-    expected_metrics: Vec<QualityMetric>,
-    receipt: QualitySpecReceipt,
-}
-
-impl PreparedQualitySpecSave {
-    pub fn receipt(&self) -> &QualitySpecReceipt {
-        &self.receipt
-    }
-
-    pub async fn require_before(&self, c: &mut PgConnection) -> Result<(), Error> {
-        require_quality_command_locks(c).await?;
-        if unit(c).await? != self.unit {
-            return Err(spec_changed().into());
-        }
-        if read_spec_record(c, &self.company, &self.expected.id).await? != self.source
-            || match &self.source {
-                Some(source) => spec_metrics(c, &self.company, &source.id).await?,
-                None => Vec::new(),
-            } != self.pre_metrics
-        {
-            return Err(spec_changed().into());
-        }
-        Ok(())
-    }
-
-    pub async fn apply(&self, c: &mut PgConnection) -> Result<(), Error> {
-        self.require_before(c).await?;
-        if let Some(source) = &self.source {
-            sqlx::query("DELETE FROM inventory_quality_spec_metrics WHERE spec_id=$1")
-                .bind(&source.id)
-                .execute(&mut *c)
-                .await?;
-            let updated = sqlx::query("UPDATE inventory_quality_specs SET name=$2,version=$3,updated_at=$4 WHERE id=$1 AND company_id=$5 AND version=$6 AND status='draft'")
-                .bind(&source.id)
-                .bind(&self.expected.name)
-                .bind(self.expected.version)
-                .bind(self.expected.updated_at)
-                .bind(self.company.as_str())
-                .bind(source.version)
-                .execute(&mut *c)
-                .await?;
-            if updated.rows_affected() != 1 {
-                return Err(spec_changed().into());
-            }
-        } else {
-            sqlx::query("INSERT INTO inventory_quality_specs(id,company_id,product_id,name,created_by,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                .bind(&self.expected.id)
-                .bind(&self.expected.company_id)
-                .bind(&self.expected.product_id)
-                .bind(&self.expected.name)
-                .bind(&self.expected.created_by)
-                .bind(self.expected.created_at)
-                .bind(self.expected.updated_at)
-                .execute(&mut *c)
-                .await?;
-        }
-        for metric in &self.expected_metrics {
-            sqlx::query("INSERT INTO inventory_quality_spec_metrics(id,spec_id,code,label,unit,minimum_value,maximum_value,ordinal) VALUES($1,$2,$3,$4,$5,$6::numeric,$7::numeric,$8)")
-                .bind(&metric.id)
-                .bind(&self.expected.id)
-                .bind(&metric.code)
-                .bind(&metric.label)
-                .bind(&metric.unit)
-                .bind(&metric.minimum)
-                .bind(&metric.maximum)
-                .bind(metric.ordinal)
-                .execute(&mut *c)
-                .await?;
-        }
-        self.require_after(c).await
-    }
-
-    pub async fn require_after(&self, c: &mut PgConnection) -> Result<(), Error> {
-        require_quality_command_locks(c).await?;
-        if unit(c).await? != self.unit
-            || read_spec_record(c, &self.company, &self.expected.id)
-                .await?
-                .as_ref()
-                != Some(&self.expected)
-            || spec_metrics(c, &self.company, &self.expected.id).await? != self.expected_metrics
-        {
-            return Err(spec_changed().into());
-        }
-        Ok(())
-    }
-}
-
-pub async fn prepare_quality_spec_save(
-    c: &mut PgConnection,
-    command: &QualitySpecCommand,
-    company: &CompanyId,
-    actor: &UserId,
-    now: i64,
-) -> Result<PreparedQualitySpecSave, Error> {
-    require_quality_command_locks(c).await?;
-    let command =
-        crate::application::quality_commands::normalize_quality_spec_save(command.clone())?;
-    if command.input.metrics.len() > MAX_SPEC_METRICS {
-        return Err(invalid(
-            "QUALITY_METRICS_REQUIRED",
-            "Add at most fifty measurements.",
-        )
-        .into());
-    }
-    let record = command.record_id()?;
-    let source = read_spec_record(c, company, record.as_str()).await?;
-    if command.id.is_some() && source.is_none() {
-        return Err(spec_not_found().into());
-    }
-    if let Some(source) = &source {
-        if source.status != SpecStatus::Draft {
-            return Err(conflict(
-                "QUALITY_SPEC_LOCKED",
-                "Create a new specification after activation.",
-            )
-            .into());
-        }
-        if source.product_id != command.input.product_id.as_str() {
-            return Err(invalid(
-                "QUALITY_SPEC_PRODUCT_LOCKED",
-                "Create a separate specification for another product.",
-            )
-            .into());
-        }
-        let expected = command
-            .input
-            .expected_version
-            .ok_or_else(version_required)?;
-        if expected != source.version {
-            return Err(spec_changed().into());
-        }
-    } else if command.id.is_none() && source.is_some() {
-        return Err(spec_changed().into());
-    }
-    let pre_metrics = match &source {
-        Some(source) => spec_metrics(c, company, &source.id).await?,
-        None => Vec::new(),
-    };
-    let expected_metrics = expected_metrics(&command, &record);
-    let next = source.as_ref().map_or(1, |source| source.version + 1);
-    let expected = QualitySpecRecord {
-        id: record.as_str().to_owned(),
-        company_id: company.as_str().to_owned(),
-        product_id: command.input.product_id.as_str().to_owned(),
-        name: command.input.name.clone(),
-        status: SpecStatus::Draft,
-        version: next,
-        created_by: source
-            .as_ref()
-            .map(|source| source.created_by.clone())
-            .unwrap_or_else(|| actor.as_str().to_owned()),
-        approved_by: None,
-        approval_reason: None,
-        created_at: source.as_ref().map_or(now, |source| source.created_at),
-        updated_at: now,
-        activated_at: None,
-    };
-    Ok(PreparedQualitySpecSave {
-        unit: unit(c).await?,
-        company: company.clone(),
-        source,
-        pre_metrics,
-        receipt: QualitySpecReceipt {
-            id: expected.id.clone(),
-            status: expected.status,
-            version: expected.version,
-        },
-        expected,
-        expected_metrics,
-    })
 }
 
 /// Prepare an activate/cancel decision against the current draft.

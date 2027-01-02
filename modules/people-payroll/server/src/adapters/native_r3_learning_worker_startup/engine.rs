@@ -1818,7 +1818,7 @@ mod tests {
             id: "case-1".into(),
             status: "scheduled".into(),
             version: 1,
-            effective_at: 1798761600000,
+            effective_at: now_ms() + 86_400_000,
             source_command_id: Some("cmd-1".into()),
         }];
         let (engine, _) = engine(Fake::new(vec![state.clone(), state]));

@@ -12,7 +12,7 @@ Deps in `server/Cargo.toml`: `erpx-platform-shared-server`, `erpx-platform-runti
 ## Business invariants
 Separate prepare/approve/post duties, company scope + currency check on every actor gate (`require_prepare/approve/post/read` in `src/domain/payroll_run.rs`), calculation-ready and statutory-basis checks; leave/expense never read other owners' tables directly.
 ## Transaction boundaries
-Payroll domain never reads foreign tables; adapter receives one serializable Holding transaction and Finance journal persists via composition port in the same unit (`src/application/payroll_run.rs`); no remote call inside the transaction. Absence is explicit: unbound ports fail loud.
+Payroll domain never reads foreign tables; adapter receives one serializable Holding transaction and Finance journal persists via composition port in the same unit (`src/application/payroll_run.rs` for create/cancel/approve/post, `src/application/payroll_calculate.rs` for calculate); no remote call inside the transaction. Absence is explicit: unbound ports fail loud.
 ## Relevant tests
 `tests/unit/people_payroll/rust-payroll-run-command.test.rs`, `rust-payroll-accounting.test.rs`, `rust-leave.test.rs`, `rust-expense.test.rs`; Postgres `tests/integration/people_payroll/rust-payroll-run-postgres.test.rs`, `rust-people-lifecycle-drain-postgres.test.rs` (registered in `server/Cargo.toml`).
 ## How to extend

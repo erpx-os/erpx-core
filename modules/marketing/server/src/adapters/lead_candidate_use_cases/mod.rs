@@ -12,7 +12,7 @@ use crate::domain::lead_candidate::{
     MarketingCrmLeadResult, MarketingEngagementRow, MarketingFormAssetFacts, MarketingLeadAction,
     MarketingLeadActionInput, MarketingLeadActor, MarketingLeadCandidateInput,
     MarketingLeadCandidateRow, MarketingLeadDetail, asset_changed, asset_not_found,
-    campaign_code_taken, candidate_changed, candidate_not_found, crm_request,
+    candidate_changed, candidate_not_found, crm_request,
     form_configuration_allows_capture, form_not_ready, form_requires_files_readiness,
     idempotency_conflict, independent_asset_review_required,
     independent_review_required, js_trim, permission_required, readback_invalid, request_invalid,
@@ -21,6 +21,10 @@ use crate::domain::lead_candidate::{
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
 use sqlx::PgConnection;
+
+mod create_campaign;
+
+pub use create_campaign::create_campaign;
 
 pub struct MarketingStoredReceipt {
     pub request_hash: String,
@@ -315,13 +319,13 @@ async fn replay<R: MarketingLeadRepository + ?Sized>(
         .map_err(Into::into)
 }
 
-struct CommandStart {
-    prior: Option<MarketingCommandReceipt>,
-    request_hash: String,
+pub(crate) struct CommandStart {
+    pub(crate) prior: Option<MarketingCommandReceipt>,
+    pub(crate) request_hash: String,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn begin<R: MarketingLeadRepository + ?Sized>(
+pub(crate) async fn begin<R: MarketingLeadRepository + ?Sized>(
     repository: &mut R,
     c: &mut PgConnection,
     actor: &MarketingLeadActor,
@@ -358,7 +362,7 @@ async fn begin<R: MarketingLeadRepository + ?Sized>(
 /// Insert the command receipt only after every owner effect and readback in the
 /// same transaction. `authority_json` is the current selected projection.
 #[allow(clippy::too_many_arguments)]
-async fn finish<R: MarketingLeadRepository + ?Sized>(
+pub(crate) async fn finish<R: MarketingLeadRepository + ?Sized>(
     repository: &mut R,
     c: &mut PgConnection,
     actor: &MarketingLeadActor,
@@ -426,79 +430,6 @@ async fn finish<R: MarketingLeadRepository + ?Sized>(
         .await?;
     Ok(())
 }
-
-pub async fn create_campaign<R: MarketingLeadRepository + ?Sized>(
-    actor: &MarketingLeadActor,
-    input: &MarketingCampaignCreateInput,
-    key: &str,
-    repository: &mut R,
-    c: &mut PgConnection,
-    now: TimestampMillis,
-) -> Result<MarketingCommandReceipt, PgTransactionError<BusinessError>> {
-    actor.require_write(now)?;
-    input.validate()?;
-    let id = format!("campaign-{key}");
-    let identity = serde_json::json!({
-        "operation": "marketing.campaign.create",
-        "actor": actor.user_id,
-        "company": actor.company_id,
-        "code": input.code(),
-        "name": input.name(),
-    })
-    .to_string();
-    let start = begin(
-        repository,
-        c,
-        actor,
-        key,
-        &identity,
-        "marketing.campaign.create",
-        &id,
-        now,
-    )
-    .await?;
-    if let Some(prior) = start.prior {
-        return Ok(prior);
-    }
-    if !repository
-        .campaign_create(c, &id, actor, input, now.get())
-        .await?
-    {
-        return Err(campaign_code_taken().into());
-    }
-    let readback = repository
-        .campaign_readback(c, &actor.company_id, &id)
-        .await?
-        .ok_or_else(readback_invalid)?;
-    if readback.code != input.code() || readback.name != input.name() || readback.version != 1 {
-        return Err(readback_invalid().into());
-    }
-    let receipt = MarketingCommandReceipt {
-        id: id.clone(),
-        status: String::new(),
-        version: 1,
-        crm_lead_id: None,
-        code: Some(readback.code),
-        name: Some(readback.name),
-    };
-    finish(
-        repository,
-        c,
-        actor,
-        key,
-        "marketing.campaign.create",
-        "marketing_campaign",
-        &id,
-        "created",
-        1,
-        &start.request_hash,
-        &receipt,
-        now,
-    )
-    .await?;
-    Ok(receipt)
-}
-
 pub async fn create_candidate<R: MarketingLeadRepository + ?Sized>(
     actor: &MarketingLeadActor,
     input: &MarketingLeadCandidateInput,

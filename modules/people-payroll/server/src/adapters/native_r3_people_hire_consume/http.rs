@@ -277,6 +277,7 @@ mod tests {
     use super::super::application::{HireConsumeReads, HireConsumeUnit, HireFuture};
     use super::super::domain::{
         ConsumePlan, ConsumeResult, HireActor, HireInput, PayGroupRow, PersonRow, SourceRow,
+        today_of,
     };
     use super::*;
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
@@ -372,7 +373,7 @@ mod tests {
             job_title: "Engineer".into(),
             candidate_version: 3,
             candidate_status: "active".into(),
-            retention_until: "2026-12-31".into(),
+            retention_until: today_of(now_ms() + 315_360_000_000).into(),
             legal_name: "Ada".into(),
             email: "ada@example.com".into(),
             phone: None,

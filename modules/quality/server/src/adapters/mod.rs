@@ -21,6 +21,7 @@ pub mod quality_purchase_source;
 pub mod quality_work;
 pub mod quality_alerts;
 pub mod quality_commands;
+pub mod quality_spec_save;
 pub(crate) mod purchase_lineage;
 pub(crate) mod purchase_lineage_join;
 pub(crate) mod quality_inspection_attachment_refs;
