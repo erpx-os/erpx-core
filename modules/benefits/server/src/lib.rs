@@ -19,5 +19,5 @@ mod native_lane_32;
 mod native_owner_read_sql;
 mod native_settlement_events;
 mod payroll_source { pub mod domain; pub mod application; pub mod postgres; pub mod public; }
-mod workspace { pub mod domain; pub mod application; pub mod postgres; pub mod http; pub mod public; pub mod http_public; }
+mod workspace;
 pub mod public;
