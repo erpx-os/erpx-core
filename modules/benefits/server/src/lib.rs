@@ -14,7 +14,7 @@ mod benefit_work;
 mod benefits_plan_execute;
 mod command;
 mod executive_evidence;
-mod native_benefit_lock_sql { pub mod locks; pub mod public; }
+mod native_benefit_lock_sql;
 mod native_lane_32;
 mod native_owner_read_sql;
 mod native_settlement_events;
