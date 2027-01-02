@@ -145,3 +145,7 @@ path = "../../../tests/integration/people_payroll/rust-payroll-schedule-postgres
 [[test]]
 name = "rfq_request_people_postgres"
 path = "../../../tests/integration/people_payroll/rust-rfq-request-people-postgres.test.rs"
+
+[[test]]
+name = "payroll_other_remittances_postgres"
+path = "../../../tests/integration/people_payroll/rust-payroll-other-remittances-postgres.test.rs"

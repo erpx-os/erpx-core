@@ -95,7 +95,7 @@ pub const GUARD_LIABILITY: &str = "(SELECT COALESCE(SUM(credit_minor-debit_minor
 /// Guard `finance_guard_payroll_remittance_bank_match`.
 pub const GUARD_BANK_MATCH: &str = "EXISTS(SELECT 1 FROM finance_bank_transactions t JOIN finance_bank_statements s ON s.id=t.statement_id WHERE t.id=$1 AND t.company_id=$2 AND t.version=$3 AND t.match_status IN ('unmatched','proposed') AND t.amount_minor=$4 AND t.currency=$5 AND t.external_id=$6 AND t.transaction_date>=$7 AND s.bank_account=$8)";
 /// `pp_payroll_other_remittance_stmt_1` remittance insert.
-pub const SQL_REMIT_INSERT: &str = "INSERT INTO hr_payroll_other_remittances(id,company_id,run_id,kind,amount_minor,liability_account_id,bank_account_id,bank_transaction_id,journal_id,bank_reference,recorded_by,recorded_at,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)";
+pub const SQL_REMIT_INSERT: &str = "INSERT INTO hr_payroll_statutory_remittances(id,company_id,run_id,kind,amount_minor,liability_account_id,bank_account_id,bank_transaction_id,journal_id,bank_reference,recorded_by,recorded_at,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)";
 /// Statutory remittance insert (native `people_statutory_remittance` binds).
 pub const SQL_STATUTORY_INSERT: &str = "INSERT INTO hr_payroll_statutory_remittances(id,company_id,run_id,kind,amount_minor,account_id,bank_account_id,bank_transaction_id,journal_id,bank_reference,remitted_by,remitted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)";
 /// `finance_payroll_other_match` update.
@@ -699,7 +699,7 @@ impl RemitUnit for PgOtherRemittances {
                 &key,
                 &hash,
                 OP_REMIT_OTHER,
-                Some(&format!("payroll-remit-{key}")),
+                None,
             )
             .await
         })
@@ -807,11 +807,12 @@ impl RemitUnit for PgOtherRemittances {
                 let hash = hash.clone();
                 let result = result.clone();
                 Box::pin(async move {
+                    let run_id = source.run_id();
                     if let Some(prior) = replay_in_tx::<RemitOtherResult>(
                         &mut *connection,
                         &actor,
                         OP_REMIT_OTHER,
-                        &result.id,
+                        &run_id,
                         &key,
                         &hash,
                     )
@@ -878,6 +879,7 @@ impl RemitUnit for PgOtherRemittances {
                         .execute(&mut *connection)
                         .await
                         .map_err(|_| biz(unavailable()))?;
+                    let run_id = source.run_id();
                     insert_ledger(
                         &mut *connection,
                         LedgerInsert {
@@ -886,7 +888,7 @@ impl RemitUnit for PgOtherRemittances {
                             operation: OP_REMIT_OTHER,
                             record_type: "hr_payroll_other_remittances",
                             audit_stem: "people-payroll-remittance",
-                            record_id: &result.id,
+                            record_id: &run_id,
                             version: 1,
                             result: &result,
                             state: &result.kind.clone(),
@@ -1552,7 +1554,7 @@ mod tests {
 
     #[test]
     fn statements_keep_retained_shape() {
-        assert!(SQL_REMIT_INSERT.contains("hr_payroll_other_remittances"));
+        assert!(SQL_REMIT_INSERT.contains("hr_payroll_statutory_remittances"));
         assert!(SQL_MATCH_OTHER.contains("payroll_remittance"));
         assert!(SQL_EVIDENCE.contains("__payrollOtherLiabilityBankEvidence"));
         assert_eq!(ALL_STATEMENTS.len(), 27);
