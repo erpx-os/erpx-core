@@ -27,31 +27,19 @@
 //!
 //! Interview material, attachments, package obligations, the talent workspace
 //! merge, offer documents and the People hire intake itself remain with their
-#[path = "attachment-lease/mod.rs"]
 mod attachment_lease;
 mod candidate;
-#[path = "native-lane-38/mod.rs"]
 mod native_lane_38;
-#[path = "native-talent-detail/mod.rs"]
 mod native_talent_detail;
-#[path = "native-talent-evidence/mod.rs"]
 mod native_talent_evidence;
-#[path = "native-talent-owner-read/mod.rs"]
 mod native_talent_owner_read;
-#[path = "native-talent-read-sql/mod.rs"]
 mod native_talent_read_sql;
 mod offer;
-#[path = "plan-execute/mod.rs"]
 mod plan_execute;
 mod requisition;
-#[path = "talent-application/mod.rs"]
 mod talent_application;
-#[path = "talent-http/mod.rs"]
 mod talent_http;
-#[path = "talent-purchase/mod.rs"]
 mod talent_purchase;
-#[path = "talent-work/mod.rs"]
 mod talent_work;
-#[path = "talent-workspace/mod.rs"]
 mod talent_workspace;
 pub mod public;
