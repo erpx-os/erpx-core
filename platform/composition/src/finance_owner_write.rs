@@ -294,6 +294,42 @@ pub fn finance_actor(test_or_development: bool) -> Arc<dyn FinanceActorContextPo
     }
 }
 
+pub struct CompanySystemFinanceActorContextPort;
+
+impl FinanceActorContextPort for CompanySystemFinanceActorContextPort {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> FinanceActorContextFuture<'a> {
+        Box::pin(async move {
+            let company = claimed_company(headers)?;
+            if host.is_empty() && !holding_slug.is_empty() && holding_slug != company {
+                return Err(scope_mismatch());
+            }
+            let branch = optional_header(headers, CONTEXT_BRANCH)?;
+            let department = optional_header(headers, CONTEXT_DEPARTMENT)?;
+            Ok(FinanceActorContext::new(
+                "system",
+                "system",
+                &company,
+                branch.as_deref(),
+                department.as_deref(),
+                vec!["finance.read".to_owned(), "finance.write".to_owned()],
+            ))
+        })
+    }
+}
+
+pub fn finance_company_actor(test_or_development: bool) -> Arc<dyn FinanceActorContextPort> {
+    if test_or_development {
+        Arc::new(CompanySystemFinanceActorContextPort)
+    } else {
+        Arc::new(DenyFinanceActorContext)
+    }
+}
+
 pub struct FinanceOwnerWriteBackendImpl {
     holding: DatabasePool,
     companies: BTreeMap<String, DatabasePool>,
@@ -493,6 +529,111 @@ mod tests {
                 .await
                 .unwrap_err()
                 .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+    }
+
+    #[tokio::test]
+    async fn finance_development_actor_company_system_resolves_without_user_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("acme-co"));
+        let actor = resolve_actor(
+            &CompanySystemFinanceActorContextPort,
+            "",
+            "acme-co",
+            &headers,
+            "finance.write",
+        )
+        .await
+        .unwrap();
+        assert_eq!(actor.user_id, "system");
+        assert_eq!(actor.assignment_id, "system");
+        assert_eq!(actor.company_id, "acme-co");
+        assert_eq!(actor.branch_id, None);
+        assert_eq!(actor.department_id, None);
+        assert!(actor.has_permission("finance.read"));
+        assert!(actor.has_permission("finance.write"));
+        let selected = resolve_actor(
+            finance_company_actor(true).as_ref(),
+            "",
+            "acme-co",
+            &headers,
+            "finance.write",
+        )
+        .await
+        .unwrap();
+        assert_eq!(selected.user_id, "system");
+        assert_eq!(selected.assignment_id, "system");
+        assert!(selected.validate().is_ok());
+        assert_eq!(
+            resolve_actor(
+                &DevelopmentFinanceActorContextPort,
+                "",
+                "acme-co",
+                &headers,
+                "finance.write",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        assert_eq!(
+            resolve_actor(
+                &CompanySystemFinanceActorContextPort,
+                "",
+                "acme-co",
+                &HeaderMap::new(),
+                "finance.write",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        assert_eq!(
+            resolve_actor(
+                &CompanySystemFinanceActorContextPort,
+                "",
+                "other-co",
+                &headers,
+                "finance.write",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SCOPE_MISMATCH"
+        );
+    }
+
+    #[tokio::test]
+    async fn finance_development_actor_company_system_denies_outside_test_and_development() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTEXT_COMPANY, HeaderValue::from_static("acme-co"));
+        assert_eq!(
+            resolve_actor(
+                finance_company_actor(false).as_ref(),
+                "",
+                "acme-co",
+                &headers,
+                "finance.write",
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "FINANCE_ACTOR_SESSION_REQUIRED"
+        );
+        assert_eq!(
+            resolve_actor(
+                finance_company_actor(false).as_ref(),
+                "",
+                "acme-co",
+                &seeded_headers(),
+                "finance.write",
+            )
+            .await
+            .unwrap_err()
+            .code,
             "FINANCE_ACTOR_SESSION_REQUIRED"
         );
     }

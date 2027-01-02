@@ -28576,7 +28576,8 @@ if !finance_payment_export_targets.is_empty() {
             if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
                 let registered = finance_companies.keys().cloned().collect::<Vec<_>>();
                 let missing = preregistered_missing(
-                    std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
+                    config.profile == Profile::Test
+                        || std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
                     &raw,
                     &registered,
                 );
@@ -28600,7 +28601,7 @@ if !finance_payment_export_targets.is_empty() {
                 crate::finance_owner_write::finance_owner_write_companies_with_actor(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     finance_companies,
-                    crate::finance_owner_write::finance_actor(matches!(
+                    crate::finance_owner_write::finance_company_actor(matches!(
                         config.profile,
                         Profile::Test | Profile::Development
                     )),
