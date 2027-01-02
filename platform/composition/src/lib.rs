@@ -38,65 +38,24 @@ pub mod legal_destruction_worker;
 #[cfg(feature = "legal-queue")]
 pub mod legal_queue_administration;
 
+pub mod mods_finance;
+pub use mods_finance::*;
+#[cfg(feature = "field-service")]
+pub(crate) use mods_finance::finance_field_service_lineage;
+#[cfg(feature = "field-service")]
+pub(crate) use mods_finance::finance_journal_actor;
+#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
+pub(crate) use mods_finance::finance_service_no_charge_read;
+#[cfg(feature = "field-service")]
+pub(crate) use mods_finance::finance_field_journal_history;
+pub(crate) use mods_finance::finance_generic_history;
+#[cfg(feature = "field-service")]
+pub(crate) use mods_finance::finance_service_invoice_history;
 #[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_workspace_reads;
-pub mod finance_accounting_profiles_command;
-pub mod finance_accrual_command;
-pub mod finance_asset_command;
-pub mod finance_bank_match_command;
-pub mod finance_collection_command;
-pub mod finance_configuration_command;
-pub mod finance_consolidation_command;
-pub mod finance_intercompany_command;
-pub mod finance_refund_command;
-pub mod finance_starter_command;
-pub mod finance_expense_setup_command;
-pub mod finance_tax_identity_command;
-pub mod finance_payment_export_stub;
-pub mod finance_payment_export;
-pub mod finance_export_workspace;
-pub mod finance_company_workspace;
-#[cfg(feature = "existing-business")]
-pub mod finance_ops_workspace;
-pub mod finance_tax_workspace;
-#[cfg(feature = "existing-business")]
-pub mod finance_group_edition_workspace;
-pub mod finance_refund_workspace;
-pub mod finance_refund_export_recovery;
-pub mod finance_withholding_month_workspace;
-#[cfg(feature = "existing-business")]
-pub mod finance_accrual_workspace;
-pub mod finance_aging;
-pub mod finance_calculation_run_detail;
-pub mod finance_charts_list;
-#[cfg(feature = "existing-business")]
-pub mod finance_intercompany_workspace;
-pub mod finance_periods_list;
-pub mod finance_statement_package;
-pub mod finance_today;
+pub(crate) use mods_finance::finance_field_journal_files_bind;
 pub mod people_ports;
 #[cfg(feature = "existing-business")]
 pub mod front_catchall;
-pub mod finance_instrument_command;
-pub mod finance_asset_policy_command;
-pub mod finance_book_adjustment_command;
-pub mod finance_business_contract_command;
-pub mod finance_billing_correction_command;
-pub mod finance_book_rule_command;
-pub mod finance_company_tool_command;
-pub mod finance_dimension_command;
-pub mod finance_acquisition_edition_command;
-pub mod finance_recognition_command;
-pub mod finance_group_edition_command;
-pub mod finance_ownership_edition_command;
-pub mod finance_plan_command;
-pub mod finance_year_closing_command;
-pub mod finance_calculation_run_command;
-pub mod finance_fx_revaluation_command;
-pub mod finance_period_close_check_command;
-pub mod finance_zero_usage_bill_command;
-#[cfg(any(feature = "existing-business", feature = "field-service"))]
-pub mod finance_journal_review;
 
 #[cfg(feature = "legal-queue")]
 pub mod legal_processing_status;
@@ -188,8 +147,6 @@ pub mod billing_r3;
 #[cfg(feature = "private-field-api")]
 pub mod attestation_r3;
 #[cfg(feature = "private-field-api")]
-pub mod finance_root_r3;
-#[cfg(feature = "private-field-api")]
 pub mod media_r3;
 #[cfg(feature = "private-field-api")]
 pub mod account_r3;
@@ -230,13 +187,7 @@ pub mod company_money;
 #[cfg(feature = "existing-business")]
 mod company_plugins;
 #[cfg(feature = "existing-business")]
-pub mod finance_owner_write;
-#[cfg(feature = "existing-business")]
 pub mod financial_asset_ports;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_payments_list;
-#[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod finance_supplier_batch_read;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod procurement_request_progress;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
@@ -331,20 +282,6 @@ pub mod executive_seams;
 #[cfg(feature = "existing-business")]
 pub mod files;
 pub mod files_wave1b;
-#[cfg(any(feature = "existing-business", feature = "field-service"))]
-pub mod finance_attachment_binding;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_bank_http;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_bank_workspace;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_generic_payment;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_generic_payment_http;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_journal_detail;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_supplier_batch;
 #[cfg(feature = "existing-business")]
 pub mod handbook;
 #[cfg(feature = "existing-business")]
@@ -584,43 +521,6 @@ pub mod talent_detail_browser;
 pub mod catalog_verify;
 pub mod user_management_worker;
 
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_presentation;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-pub mod finance_service_invoice_flow;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_invoice_flow_command;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_field_journal_flow;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_field_journal_flow_command;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_field_work;
-
-#[cfg(any(
-    feature = "existing-business",
-    feature = "field-service",
-    feature = "finance-field-read"
-))]
-pub mod finance_journal_environment;
-
-#[cfg(any(
-    feature = "existing-business",
-    feature = "field-service",
-    feature = "finance-field-read",
-    feature = "finance-field-write"
-))]
-pub mod finance_production_release;
-
-#[cfg(feature = "field-service")]
-#[path = "finance_journal_review/field_service_parts.rs"]
-mod finance_field_service_lineage;
-
-#[cfg(any(feature = "business-http", feature = "finance-field-read"))]
-pub mod finance_journal_detail_http;
 
 #[cfg(feature = "existing-business")]
 pub mod maintenance_parts;
@@ -672,35 +572,6 @@ mod field_service_http_wire;
 #[cfg(feature = "field-service-http")]
 mod field_service_http_core;
 
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_journal_batch;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_journal_create;
-
-#[cfg(feature = "field-service")]
-mod finance_journal_actor;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_invoice_post;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_invoice_post_http;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_due_draft_schedule_command;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_due_draft_schedule_http;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_no_charge;
-#[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
-mod finance_service_no_charge_read;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_journal_edit;
-
-#[cfg(any(feature = "business-http", feature = "finance-field-write"))]
-pub mod finance_journal_create_http;
-
-#[cfg(any(feature = "business-http", feature = "finance-field-write"))]
-pub mod finance_journal_edit_http;
 
 #[cfg(feature = "field-service")]
 pub mod field_service_reservation_read;
@@ -758,9 +629,6 @@ pub mod field_executive_read;
 pub mod field_inbox_command;
 #[cfg(feature = "field-service")]
 pub mod field_support_read;
-#[cfg(feature = "field-service")]
-mod finance_field_journal_history;
-mod finance_generic_history;
 #[cfg(feature = "existing-business")]
 mod messaging_attachment_content;
 #[cfg(feature = "existing-business")]
@@ -815,8 +683,6 @@ pub mod supplier_bill_attachment_leases;
 pub mod supplier_bill_attachment_sources;
 #[cfg(feature = "existing-business")]
 mod supplier_bill_attachment_content;
-#[cfg(feature = "field-service")]
-mod finance_service_invoice_history;
 
 #[cfg(feature = "existing-business")]
 pub mod graph_event;
@@ -984,34 +850,6 @@ pub mod native_account_preferences;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod native_session_context;
 
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_receipt_create;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_receipt_http;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_receipt_review;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_receipt_bank;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_receipt_confirm;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_payment_allocate;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_payment_reverse;
-
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_field_files_intake_command;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_field_journal_files;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-mod finance_field_journal_files_bind;
-#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
-pub mod finance_service_receipt_files;
 
 #[cfg(feature = "existing-business")]
 pub mod portal_support_commands;

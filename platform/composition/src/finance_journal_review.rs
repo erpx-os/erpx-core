@@ -1,8 +1,10 @@
 //! Development-only actual Finance/Identity/Commercial assembly. This library
 //! mounts no route and cannot substitute Legal acceptance for Finance release.
 pub(crate) use crate::finance_field_service_lineage as field_service_parts;
+#[path = "finance_journal_review/journal_post_flow.rs"]
 mod journal_post_flow;
 #[cfg(feature = "existing-business")]
+#[path = "finance_journal_review/maintenance_parts.rs"]
 mod maintenance_parts;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
